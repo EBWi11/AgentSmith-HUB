@@ -236,11 +236,7 @@ func (r *Ruleset) CopyDownstream() map[string]*chan map[string]interface{} {
 	r.downstreamMu.RLock()
 	defer r.downstreamMu.RUnlock()
 
-	result := make(map[string]*chan map[string]interface{}, len(r.DownStream))
-	for id, ch := range r.DownStream {
-		result[id] = ch
-	}
-	return result
+	return common.CloneMap(r.DownStream)
 }
 
 func (r *Ruleset) SetDownstream(downstreamID string, ch *chan map[string]interface{}) {

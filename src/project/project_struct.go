@@ -381,11 +381,7 @@ func GetAllProjects() map[string]*Project {
 	common.GlobalMu.RLock()
 	defer common.GlobalMu.RUnlock()
 	// Return a copy to avoid external modification
-	projects := make(map[string]*Project)
-	for id, proj := range GlobalProject.Projects {
-		projects[id] = proj
-	}
-	return projects
+	return common.CloneMap(GlobalProject.Projects)
 }
 
 func GetProjectsCount() int {
@@ -421,11 +417,7 @@ func GetAllInputs() map[string]*input.Input {
 	common.GlobalMu.RLock()
 	defer common.GlobalMu.RUnlock()
 	// Return a copy to avoid external modification
-	inputs := make(map[string]*input.Input)
-	for id, inp := range GlobalProject.Inputs {
-		inputs[id] = inp
-	}
-	return inputs
+	return common.CloneMap(GlobalProject.Inputs)
 }
 
 // Output accessors
@@ -455,11 +447,7 @@ func GetAllOutputs() map[string]*output.Output {
 	common.GlobalMu.RLock()
 	defer common.GlobalMu.RUnlock()
 	// Return a copy to avoid external modification
-	outputs := make(map[string]*output.Output)
-	for id, out := range GlobalProject.Outputs {
-		outputs[id] = out
-	}
-	return outputs
+	return common.CloneMap(GlobalProject.Outputs)
 }
 
 // Ruleset accessors
@@ -489,11 +477,7 @@ func GetAllRulesets() map[string]*rules_engine.Ruleset {
 	common.GlobalMu.RLock()
 	defer common.GlobalMu.RUnlock()
 	// Return a copy to avoid external modification
-	rulesets := make(map[string]*rules_engine.Ruleset)
-	for id, rs := range GlobalProject.Rulesets {
-		rulesets[id] = rs
-	}
-	return rulesets
+	return common.CloneMap(GlobalProject.Rulesets)
 }
 
 // PNS Output accessors
@@ -568,11 +552,7 @@ func DeleteAgent(id string) {
 func GetAllAgents() map[string]*agent.Agent {
 	common.GlobalMu.RLock()
 	defer common.GlobalMu.RUnlock()
-	agents := make(map[string]*agent.Agent)
-	for id, a := range GlobalProject.Agents {
-		agents[id] = a
-	}
-	return agents
+	return common.CloneMap(GlobalProject.Agents)
 }
 
 func GetAgentsCount() int {
@@ -630,11 +610,7 @@ func DeleteAgentNew(id string) {
 func GetAllAgentsNew() map[string]string {
 	common.GlobalMu.RLock()
 	defer common.GlobalMu.RUnlock()
-	result := make(map[string]string)
-	for id, content := range GlobalProject.AgentsNew {
-		result[id] = content
-	}
-	return result
+	return common.CloneMap(GlobalProject.AgentsNew)
 }
 
 func SafeDeleteAgentDownstream(agentPNS, downstreamID string) {
@@ -946,11 +922,7 @@ func DeleteSkill(id string) {
 func GetAllSkills() map[string]*skill.Skill {
 	common.GlobalMu.RLock()
 	defer common.GlobalMu.RUnlock()
-	skills := make(map[string]*skill.Skill)
-	for id, s := range GlobalProject.Skills {
-		skills[id] = s
-	}
-	return skills
+	return common.CloneMap(GlobalProject.Skills)
 }
 
 func GetSkillsCount() int {
@@ -984,11 +956,7 @@ func DeleteSkillNew(id string) {
 func GetAllSkillsNew() map[string]string {
 	common.GlobalMu.RLock()
 	defer common.GlobalMu.RUnlock()
-	result := make(map[string]string)
-	for id, content := range GlobalProject.SkillsNew {
-		result[id] = content
-	}
-	return result
+	return common.CloneMap(GlobalProject.SkillsNew)
 }
 
 func ForEachSkill(fn func(id string, s *skill.Skill) bool) {
@@ -1284,11 +1252,7 @@ func GetAllProjectsNew() map[string]string {
 	common.GlobalMu.RLock()
 	defer common.GlobalMu.RUnlock()
 
-	result := make(map[string]string)
-	for id, content := range GlobalProject.ProjectsNew {
-		result[id] = content
-	}
-	return result
+	return common.CloneMap(GlobalProject.ProjectsNew)
 }
 
 // GetAllInputsNew returns a copy of all inputs new map
@@ -1296,11 +1260,7 @@ func GetAllInputsNew() map[string]string {
 	common.GlobalMu.RLock()
 	defer common.GlobalMu.RUnlock()
 
-	result := make(map[string]string)
-	for id, content := range GlobalProject.InputsNew {
-		result[id] = content
-	}
-	return result
+	return common.CloneMap(GlobalProject.InputsNew)
 }
 
 // GetAllOutputsNew returns a copy of all outputs new map
@@ -1308,11 +1268,7 @@ func GetAllOutputsNew() map[string]string {
 	common.GlobalMu.RLock()
 	defer common.GlobalMu.RUnlock()
 
-	result := make(map[string]string)
-	for id, content := range GlobalProject.OutputsNew {
-		result[id] = content
-	}
-	return result
+	return common.CloneMap(GlobalProject.OutputsNew)
 }
 
 // GetAllRulesetsNew returns a copy of all rulesets new map
@@ -1320,11 +1276,7 @@ func GetAllRulesetsNew() map[string]string {
 	common.GlobalMu.RLock()
 	defer common.GlobalMu.RUnlock()
 
-	result := make(map[string]string)
-	for id, content := range GlobalProject.RulesetsNew {
-		result[id] = content
-	}
-	return result
+	return common.CloneMap(GlobalProject.RulesetsNew)
 }
 
 // GetInputsCount returns the count of inputs

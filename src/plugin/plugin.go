@@ -1405,11 +1405,7 @@ func GetAllPluginsNew() map[string]string {
 	PluginsMu.RLock()
 	defer PluginsMu.RUnlock()
 
-	result := make(map[string]string)
-	for id, content := range PluginsNew {
-		result[id] = content
-	}
-	return result
+	return common.CloneMap(PluginsNew)
 }
 
 func GetPlugin(id string) (*Plugin, bool) {
@@ -1430,11 +1426,7 @@ func GetAllPlugins() map[string]*Plugin {
 	PluginsMu.RLock()
 	defer PluginsMu.RUnlock()
 
-	result := make(map[string]*Plugin, len(Plugins))
-	for id, p := range Plugins {
-		result[id] = p
-	}
-	return result
+	return common.CloneMap(Plugins)
 }
 
 // SetPluginErrorIfAbsent records startup load failures without replacing a

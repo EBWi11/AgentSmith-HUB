@@ -262,11 +262,7 @@ func (a *Agent) CopyDownstream() map[string]*chan map[string]interface{} {
 	a.downstreamMu.RLock()
 	defer a.downstreamMu.RUnlock()
 
-	result := make(map[string]*chan map[string]interface{}, len(a.DownStream))
-	for id, ch := range a.DownStream {
-		result[id] = ch
-	}
-	return result
+	return common.CloneMap(a.DownStream)
 }
 
 func (a *Agent) SetDownstream(downstreamID string, ch *chan map[string]interface{}) {

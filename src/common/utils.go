@@ -3,6 +3,7 @@ package common
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/url"
 	"os"
@@ -110,39 +111,37 @@ func ParseDurationToSecondsInt(input string) (int, error) {
 	return int(seconds), nil
 }
 
+// CloneMap returns a shallow, writable copy, including when m is nil.
+func CloneMap[M ~map[K]V, K comparable, V any](m M) M {
+	if len(m) == 0 {
+		return make(M)
+	}
+	return maps.Clone(m)
+}
+
 func MapDeepCopy(m map[string]interface{}) map[string]interface{} {
 	return MapDeepCopyAction(m).(map[string]interface{})
 }
 
 func MapDeepCopyAction(m interface{}) interface{} {
-	vm, ok := m.(map[string]interface{})
-	if ok {
-		cp := make(map[string]interface{}, len(vm))
-		for k, v := range vm {
-			vm, ok := v.(map[string]interface{})
-			if ok {
-				cp[k] = MapDeepCopyAction(vm)
-			} else {
-				vm, ok := v.([]interface{})
-				if ok {
-					cp[k] = MapDeepCopyAction(vm)
-				} else {
-					cp[k] = v
-				}
+	switch m := m.(type) {
+	case map[string]interface{}:
+		cloned := CloneMap(m)
+		for key, value := range m {
+			switch value.(type) {
+			case map[string]interface{}, []interface{}:
+				cloned[key] = MapDeepCopyAction(value)
 			}
 		}
-		return cp
-	} else {
-		vm, ok := m.([]interface{})
-		if ok {
-			cp := make([]interface{}, 0, len(vm))
-			for _, v := range vm {
-				cp = append(cp, MapDeepCopyAction(v))
-			}
-			return cp
-		} else {
-			return m
+		return cloned
+	case []interface{}:
+		cloned := make([]interface{}, 0, len(m))
+		for _, value := range m {
+			cloned = append(cloned, MapDeepCopyAction(value))
 		}
+		return cloned
+	default:
+		return m
 	}
 }
 

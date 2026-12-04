@@ -1,6 +1,7 @@
 package rules_engine
 
 import (
+	"AgentSmith-HUB/common"
 	"sync"
 	"time"
 )
@@ -194,16 +195,9 @@ func (c *localClassifyCounter) Get(key string) (map[string]bool, bool) {
 			delete(c.entries, key)
 			return nil, false
 		}
-		cp := make(map[string]bool, len(entry.keys))
-		for k, v := range entry.keys {
-			cp[k] = v
-		}
-		return cp, true
+		return common.CloneMap(entry.keys), true
 	}
-	cp := make(map[string]bool, len(entry.keys))
-	for k, v := range entry.keys {
-		cp[k] = v
-	}
+	cp := common.CloneMap(entry.keys)
 	c.mu.RUnlock()
 	return cp, true
 }
