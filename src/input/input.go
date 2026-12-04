@@ -3,6 +3,7 @@ package input
 import (
 	"AgentSmith-HUB/common"
 	"AgentSmith-HUB/logger"
+	"context"
 	"fmt"
 	"os"
 	"regexp"
@@ -73,13 +74,11 @@ type Input struct {
 	Type                InputType
 	DownStream          map[string]*chan map[string]interface{}
 	downstreamMu        sync.RWMutex
+	routes              map[string]*inputRoute
 
 	// runtime
 	kafkaConsumer *common.KafkaConsumer
 	slsConsumer   *common.AliyunSLSConsumer
-
-	// internal message channel for monitoring during shutdown
-	internalMsgChan chan map[string]interface{}
 
 	// config cache
 	kafkaCfg     *KafkaInputConfig
@@ -98,8 +97,8 @@ type Input struct {
 	grokParser *grok.Grok
 
 	// goroutine management
-	wg       sync.WaitGroup
-	stopChan chan struct{}
+	deliveryMu sync.Mutex
+	stopChan   chan struct{}
 
 	// OwnerProjects field removed - project usage is now calculated dynamically
 }
@@ -297,12 +296,6 @@ func (in *Input) cleanup() {
 		in.slsConsumer = nil
 	}
 
-	// Clear internal message channel reference
-	in.internalMsgChan = nil
-
-	// Clear grok parser
-	in.grokParser = nil
-
 	// Reset atomic counter
 	atomic.StoreUint64(&in.consumeTotal, 0)
 	atomic.StoreUint64(&in.lastReportedTotal, 0)
@@ -312,7 +305,7 @@ func (in *Input) cleanup() {
 }
 
 func (in *Input) hasRuntimeState() bool {
-	return in.stopChan != nil || in.kafkaConsumer != nil || in.slsConsumer != nil || in.internalMsgChan != nil
+	return in.stopChan != nil || in.kafkaConsumer != nil || in.slsConsumer != nil
 }
 
 func (in *Input) resetToStoppedForRestart() {
@@ -401,7 +394,6 @@ func (in *Input) Start() error {
 			in.SetStatus(common.StatusError, fmt.Errorf("kafka configuration missing for input %s", in.Id))
 			return fmt.Errorf("kafka configuration missing for input %s", in.Id)
 		}
-		msgChan := make(chan map[string]interface{}, common.InputInternalMessageBuffer)
 		cons, err := common.NewKafkaConsumer(
 			in.kafkaCfg.Brokers,
 			in.kafkaCfg.Group,
@@ -411,49 +403,13 @@ func (in *Input) Start() error {
 			in.kafkaCfg.TLS,
 			in.kafkaCfg.OffsetReset,
 			in.kafkaCfg.Balancer,
-			msgChan,
+			in.deliver,
 		)
 		if err != nil {
 			in.SetStatus(common.StatusError, fmt.Errorf("failed to create kafka consumer for input %s: %v", in.Id, err))
 			return fmt.Errorf("failed to create kafka consumer for input %s: %v", in.Id, err)
 		}
 		in.kafkaConsumer = cons
-		in.internalMsgChan = msgChan // Store reference for monitoring during shutdown only after successful creation
-
-		// Start consumer goroutine with proper management
-		in.wg.Add(1)
-		go func() {
-			defer in.wg.Done()
-			defer func() {
-				if r := recover(); r != nil {
-					logger.Error("Panic in kafka consumer goroutine", "input", in.Id, "panic", r)
-					// Set input status to error on panic
-					in.SetStatus(common.StatusError, fmt.Errorf("kafka consumer goroutine panic: %v", r))
-				}
-			}()
-
-			for {
-				select {
-				case <-in.stopChan:
-					logger.Info("Kafka consumer goroutine stopping", "input", in.Id)
-					return
-				case msg, ok := <-msgChan:
-					if !ok {
-						logger.Info("Kafka message channel closed", "input", in.Id)
-						return
-					}
-					// Only increment total count - QPS calculation removed
-					atomic.AddUint64(&in.consumeTotal, 1)
-
-					// Sample the message
-					if in.sampler != nil {
-						in.sampler.Sample(msg, in.ProjectNodeSequence)
-					}
-
-					in.dispatchMessage(in.prepareMessage(msg))
-				}
-			}
-		}()
 
 	case InputTypeAliyunSLS:
 		if in.slsConsumer != nil {
@@ -465,7 +421,6 @@ func (in *Input) Start() error {
 			return fmt.Errorf("sls configuration missing for input %s", in.Id)
 		}
 
-		msgChan := make(chan map[string]interface{}, common.InputInternalMessageBuffer)
 		cons, err := common.NewAliyunSLSConsumer(
 			in.aliyunSLSCfg.Endpoint,
 			in.aliyunSLSCfg.AccessKeyID,
@@ -477,51 +432,14 @@ func (in *Input) Start() error {
 			in.aliyunSLSCfg.CursorPosition,
 			in.aliyunSLSCfg.CursorStartTime,
 			in.aliyunSLSCfg.Query,
-			msgChan,
+			in.deliver,
 		)
 		if err != nil {
 			in.SetStatus(common.StatusError, fmt.Errorf("failed to create sls consumer for input %s: %v", in.Id, err))
 			return fmt.Errorf("failed to create sls consumer for input %s: %v", in.Id, err)
 		}
 		in.slsConsumer = cons
-		in.internalMsgChan = msgChan // Store reference for monitoring during shutdown only after successful creation
-
 		cons.Start()
-
-		// Start consumer goroutine with proper management
-		in.wg.Add(1)
-		go func() {
-			defer in.wg.Done()
-			defer func() {
-				if r := recover(); r != nil {
-					logger.Error("Panic in sls consumer goroutine", "input", in.Id, "panic", r)
-					// Set input status to error on panic
-					in.SetStatus(common.StatusError, fmt.Errorf("sls consumer goroutine panic: %v", r))
-				}
-			}()
-
-			for {
-				select {
-				case <-in.stopChan:
-					logger.Info("SLS consumer goroutine stopping", "input", in.Id)
-					return
-				case msg, ok := <-msgChan:
-					if !ok {
-						logger.Info("SLS message channel closed", "input", in.Id)
-						return
-					}
-
-					atomic.AddUint64(&in.consumeTotal, 1)
-
-					// Sample the message
-					if in.sampler != nil {
-						in.sampler.Sample(msg, in.ProjectNodeSequence)
-					}
-
-					in.dispatchMessage(in.prepareMessage(msg))
-				}
-			}
-		}()
 
 	default:
 		in.SetStatus(common.StatusError, fmt.Errorf("unsupported input type %s", in.Type))
@@ -565,71 +483,142 @@ func (in *Input) prepareMessage(msg map[string]interface{}) map[string]interface
 	return in.parseWithGrok(msg)
 }
 
-func (in *Input) dispatchMessage(msg map[string]interface{}) {
-	downstreams := in.downstreamSnapshot()
+func (in *Input) deliver(ctx context.Context, msg map[string]interface{}) (delivered bool) {
+	defer func() {
+		if err := recover(); err != nil {
+			logger.Error("Input event processing failed", "input", in.Id, "error", err)
+			delivered = false
+		}
+	}()
+	// SLS invokes callbacks from multiple shards. Keep input processing serial.
+	in.deliveryMu.Lock()
+	defer in.deliveryMu.Unlock()
+	if ctx.Err() != nil {
+		return false
+	}
+	if in.sampler != nil {
+		in.sampler.Sample(msg, in.ProjectNodeSequence)
+	}
+	if !in.dispatch(ctx, in.prepareMessage(msg)) {
+		return false
+	}
+	atomic.AddUint64(&in.consumeTotal, 1)
+	return true
+}
 
-	switch len(downstreams) {
-	case 0:
-		return
-	case 1:
-		for _, ch := range downstreams {
-			*ch <- msg
-			return
-		}
+func (in *Input) dispatchMessage(msg map[string]interface{}) {
+	in.dispatch(context.Background(), msg)
+}
+
+type inputRoute struct {
+	channel *chan map[string]interface{}
+	removed chan struct{}
+	sendMu  sync.Mutex
+}
+
+func (r *inputRoute) send(ctx context.Context, msg map[string]interface{}) (delivered, proceed bool) {
+	r.sendMu.Lock()
+	defer r.sendMu.Unlock()
+	select {
+	case <-r.removed:
+		return false, true
 	default:
-		for _, ch := range downstreams {
-			*ch <- msg
-		}
+	}
+	select {
+	case <-ctx.Done():
+		return false, false
+	case <-r.removed:
+		return false, true
+	case *r.channel <- msg:
+		return true, true
 	}
 }
 
-func (in *Input) downstreamSnapshot() []*chan map[string]interface{} {
-	in.downstreamMu.RLock()
-	defer in.downstreamMu.RUnlock()
+func (in *Input) dispatch(ctx context.Context, msg map[string]interface{}) (delivered bool) {
+	defer func() {
+		if err := recover(); err != nil {
+			logger.Error("Input downstream send failed", "input", in.Id, "error", err)
+			delivered = false
+		}
+	}()
+	for _, route := range in.downstreamSnapshot() {
+		sent, proceed := route.send(ctx, msg)
+		if !proceed {
+			return false
+		}
+		delivered = delivered || sent
+	}
+	return delivered
+}
 
+func (in *Input) downstreamSnapshot() []*inputRoute {
+	in.downstreamMu.Lock()
+	defer in.downstreamMu.Unlock()
 	if len(in.DownStream) == 0 {
 		return nil
 	}
-
-	downstreams := make([]*chan map[string]interface{}, 0, len(in.DownStream))
-	for _, ch := range in.DownStream {
-		if ch != nil {
-			downstreams = append(downstreams, ch)
+	out := make([]*inputRoute, 0, len(in.DownStream))
+	for id, ch := range in.DownStream {
+		if ch == nil {
+			continue
 		}
+		// Existing callers may initialize the DownStream map when constructing Input.
+		route := in.routes[id]
+		if route == nil {
+			route = &inputRoute{channel: ch, removed: make(chan struct{})}
+			if in.routes == nil {
+				in.routes = make(map[string]*inputRoute)
+			}
+			in.routes[id] = route
+		}
+		out = append(out, route)
 	}
-
-	return downstreams
+	return out
 }
 
 func (in *Input) DownstreamCount() int {
 	in.downstreamMu.RLock()
 	defer in.downstreamMu.RUnlock()
-
 	return len(in.DownStream)
 }
 
-func (in *Input) SetDownstream(downstreamID string, ch *chan map[string]interface{}) {
+func (in *Input) SetDownstream(id string, ch *chan map[string]interface{}) {
 	in.downstreamMu.Lock()
 	defer in.downstreamMu.Unlock()
-
 	if in.DownStream == nil {
 		in.DownStream = make(map[string]*chan map[string]interface{})
 	}
-	in.DownStream[downstreamID] = ch
+	if in.DownStream[id] != ch {
+		in.removeRoute(id)
+	}
+	in.DownStream[id] = ch
 }
 
-func (in *Input) DeleteDownstream(downstreamID string) {
+func (in *Input) DeleteDownstream(id string) {
 	in.downstreamMu.Lock()
 	defer in.downstreamMu.Unlock()
+	in.removeRoute(id)
+	delete(in.DownStream, id)
+}
 
-	delete(in.DownStream, downstreamID)
+// removeRoute waits for any sender that has already taken a snapshot so the
+// project can close the channel after DeleteDownstream returns.
+func (in *Input) removeRoute(id string) {
+	if route := in.routes[id]; route != nil {
+		delete(in.routes, id)
+		close(route.removed)
+		route.sendMu.Lock()
+		route.sendMu.Unlock()
+	}
 }
 
 func (in *Input) ResetDownstream() {
 	in.downstreamMu.Lock()
 	defer in.downstreamMu.Unlock()
-
-	in.DownStream = make(map[string]*chan map[string]interface{})
+	for id := range in.routes {
+		in.removeRoute(id)
+	}
+	clear(in.DownStream)
 }
 
 // StopForTesting stops the input component quickly for testing purposes
@@ -676,103 +665,19 @@ func (in *Input) Stop() error {
 	}
 	in.SetStatus(common.StatusStopping, nil)
 
-	// Step 1: Stop consumers first to prevent new messages from flowing in
-	logger.Info("Stopping input consumers to prevent new data", "input", in.Id)
-	if in.kafkaConsumer != nil {
-		in.kafkaConsumer.Close()
-		in.kafkaConsumer = nil
-	}
+	// Stop source callbacks before clearing the input runtime.
+	var stopErr error
 	if in.slsConsumer != nil {
-		if err := in.slsConsumer.Close(); err != nil {
-			logger.Error("Failed to close sls consumer", "input", in.Id, "error", err)
-		}
+		stopErr = in.slsConsumer.Close()
 		in.slsConsumer = nil
 	}
-
-	// Step 2: Signal goroutines to stop consuming from internal channel
-	// This prevents them from processing more messages while we wait for drain
-	if in.stopChan != nil {
-		close(in.stopChan)
-		in.stopChan = nil // Prevent double close
-	}
-
-	// Step 3: Wait for internal message channel to be drained by downstream consumers
-	// This ensures no data loss during shutdown - all buffered data is processed
-	var stopError error
-	if in.internalMsgChan != nil {
-		logger.Info("Waiting for internal message channel to be drained", "input", in.Id)
-
-		channelDrainTimeout := 30 * time.Second // Configurable timeout
-		drainStartTime := time.Now()
-		lastLogTime := time.Time{} // Track last log time to avoid spam
-
-		for {
-			// Safely check channel length - if channel is closed, len() will return 0
-			var channelLen int
-			func() {
-				defer func() {
-					if r := recover(); r != nil {
-						// Channel is closed or nil, treat as drained
-						channelLen = 0
-					}
-				}()
-				channelLen = len(in.internalMsgChan)
-			}()
-
-			if channelLen == 0 {
-				logger.Info("Internal message channel fully drained", "input", in.Id)
-				break
-			}
-
-			// Check for timeout
-			if time.Since(drainStartTime) > channelDrainTimeout {
-				logger.Error("Timeout waiting for internal channel to drain, proceeding with shutdown",
-					"input", in.Id, "remaining_messages", channelLen)
-				stopError = fmt.Errorf("timeout waiting for internal channel to drain")
-				break
-			}
-
-			// Log progress every 5 seconds to avoid spam
-			if time.Since(lastLogTime) >= 5*time.Second {
-				logger.Info("Still waiting for internal channel to drain",
-					"input", in.Id, "remaining_messages", channelLen,
-					"elapsed", time.Since(drainStartTime).String())
-				lastLogTime = time.Now()
-			}
-
-			// Short sleep to avoid busy waiting
-			time.Sleep(100 * time.Millisecond)
-		}
-	}
-
-	// Step 4: Wait for goroutines to finish with timeout
-	waitDone := make(chan struct{})
-	go func() {
-		in.wg.Wait()
-		close(waitDone)
-	}()
-
-	select {
-	case <-waitDone:
-		logger.Info("Input stopped gracefully", "id", in.Id)
-	case <-time.After(10 * time.Second):
-		logger.Error("Input stop timeout, forcing cleanup", "id", in.Id)
-		if stopError == nil {
-			stopError = fmt.Errorf("timeout waiting for goroutines to finish")
-		}
-	}
-
-	// Use cleanup to ensure all resources are properly released
 	in.cleanup()
-
-	// Set final status based on whether there were any errors during stop
-	if stopError != nil {
-		in.SetStatus(common.StatusError, fmt.Errorf("stop operation failed: %w", stopError))
-		return stopError
-	} else {
-		in.SetStatus(common.StatusStopped, nil)
-		return nil
+	if stopErr != nil {
+		in.SetStatus(common.StatusError, stopErr)
+		return stopErr
 	}
+	in.SetStatus(common.StatusStopped, nil)
+	return nil
 }
 
 // QPS calculation and GetConsumeQPS method removed
@@ -1027,7 +932,7 @@ func NewFromExisting(existing *Input, newProjectNodeSequence string) (*Input, er
 		aliyunSLSCfg:        existing.aliyunSLSCfg,
 		Config:              existing.Config,
 		Status:              common.StatusStopped,
-		// Note: Runtime fields (kafkaConsumer, slsConsumer, wg, stopChan) are intentionally not copied
+		// Note: Runtime fields (kafkaConsumer, slsConsumer, stopChan) are intentionally not copied
 		// as they will be initialized when the input starts
 		// Metrics fields (consumeTotal) are also not copied as they are instance-specific
 	}

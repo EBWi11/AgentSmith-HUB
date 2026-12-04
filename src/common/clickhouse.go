@@ -1,7 +1,6 @@
 package common
 
 import (
-	"AgentSmith-HUB/logger"
 	"bytes"
 	"context"
 	"crypto/tls"
@@ -40,11 +39,9 @@ type ClickHouseProducer struct {
 	table      string
 	auth       *ClickHouseAuthConfig
 	MsgChan    chan map[string]interface{}
-	batchSize  int
-	flushDur   time.Duration
 	maxRetries int
 	retryDelay time.Duration
-	stopChan   chan struct{}
+	writer     *batchOutput
 	hostIndex  uint64 // for round-robin host selection
 }
 
@@ -128,14 +125,11 @@ func NewClickHouseProducer(
 		table:      table,
 		auth:       auth,
 		MsgChan:    msgChan,
-		batchSize:  batchSize,
-		flushDur:   flushDur,
 		maxRetries: 3,
 		retryDelay: 1 * time.Second,
-		stopChan:   make(chan struct{}),
 	}
 
-	go prod.run()
+	prod.writer = startBatchOutput("ClickHouse", msgChan, batchSize, flushDur, prod.sendBatch)
 	return prod, nil
 }
 
@@ -182,136 +176,59 @@ func (p *ClickHouseProducer) buildRequest(ctx context.Context, method, reqURL st
 	return req, nil
 }
 
-func (p *ClickHouseProducer) run() {
-	batch := make([]map[string]interface{}, 0, p.batchSize)
-	timer := time.NewTimer(p.flushDur)
-	defer timer.Stop()
-
-	for {
-		select {
-		case <-p.stopChan:
-			if !timer.Stop() {
-				select {
-				case <-timer.C:
-				default:
-				}
-			}
-			// Don't flush remaining batch during shutdown to avoid blocking
-			return
-		case msg, ok := <-p.MsgChan:
-			if !ok {
-				// Channel is closed, check if stop signal was received
-				select {
-				case <-p.stopChan:
-					return
-				default:
-					if len(batch) > 0 {
-						p.flush(batch)
-					}
-					return
-				}
-			}
-			batch = append(batch, msg)
-			if len(batch) >= p.batchSize {
-				p.flush(batch)
-				batch = batch[:0]
-				if !timer.Stop() {
-					<-timer.C
-				}
-				timer.Reset(p.flushDur)
-			}
-		case <-timer.C:
-			if len(batch) > 0 {
-				p.flush(batch)
-				batch = batch[:0]
-			}
-			timer.Reset(p.flushDur)
-		}
-	}
-}
-
-// sendBatch sends a batch of documents to ClickHouse via HTTP with retry logic
-func (p *ClickHouseProducer) sendBatch(batch []map[string]interface{}) {
-	if len(batch) == 0 {
-		return
-	}
-
-	// Encode batch as JSONEachRow (newline-delimited JSON)
+func (p *ClickHouseProducer) sendBatch(ctx context.Context, batch []map[string]interface{}) error {
 	var buf bytes.Buffer
+	var encodeErr error
+	encoder := json.NewEncoder(&buf)
 	for _, doc := range batch {
-		if err := json.NewEncoder(&buf).Encode(doc); err != nil {
-			logger.Error("ClickHouse failed to encode document", "error", err)
-			continue
+		if err := encoder.Encode(doc); err != nil {
+			encodeErr = fmt.Errorf("encode ClickHouse document: %w", err)
 		}
 	}
+	if buf.Len() == 0 {
+		return encodeErr
+	}
 
-	for i := 0; i <= p.maxRetries; i++ {
-		// Check stop signal before each attempt
+	for attempt := 0; ; attempt++ {
+		err := p.insert(ctx, buf.Bytes())
+		if err == nil {
+			return encodeErr
+		}
+		if attempt == p.maxRetries {
+			return err
+		}
 		select {
-		case <-p.stopChan:
-			return
-		default:
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(p.retryDelay):
 		}
-
-		host := p.nextHost()
-		reqURL := p.buildInsertURL(host)
-
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		req, err := p.buildRequest(ctx, http.MethodPost, reqURL, bytes.NewReader(buf.Bytes()))
-		if err != nil {
-			cancel()
-			logger.Error("ClickHouse failed to build request", "error", err)
-			return
-		}
-
-		resp, err := p.httpClient.Do(req)
-		cancel()
-
-		if err != nil {
-			if i == p.maxRetries {
-				logger.Error("ClickHouse failed to send batch after retries", "retries", p.maxRetries, "error", err)
-				return
-			}
-			select {
-			case <-p.stopChan:
-				return
-			case <-time.After(p.retryDelay):
-			}
-			continue
-		}
-
-		body, _ := io.ReadAll(resp.Body)
-		resp.Body.Close()
-
-		if resp.StatusCode != http.StatusOK {
-			if i == p.maxRetries {
-				logger.Error("ClickHouse returned error after retries", "retries", p.maxRetries, "status", resp.StatusCode, "response", string(body))
-				return
-			}
-			select {
-			case <-p.stopChan:
-				return
-			case <-time.After(p.retryDelay):
-			}
-			continue
-		}
-
-		// Success
-		return
 	}
 }
 
-// flush batch writes to ClickHouse
-func (p *ClickHouseProducer) flush(batch []map[string]interface{}) {
-	p.sendBatch(batch)
+func (p *ClickHouseProducer) insert(ctx context.Context, data []byte) error {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	req, err := p.buildRequest(ctx, http.MethodPost, p.buildInsertURL(p.nextHost()), bytes.NewReader(data))
+	if err != nil {
+		return err
+	}
+	response, err := p.httpClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		return fmt.Errorf("read ClickHouse insert response: %w", err)
+	}
+	if response.StatusCode != http.StatusOK {
+		return fmt.Errorf("ClickHouse insert returned HTTP %d: %s", response.StatusCode, body)
+	}
+	return nil
 }
 
-// Close closes the producer
-// Note: We don't close MsgChan here because it's owned by the caller
-func (p *ClickHouseProducer) Close() {
-	if p.stopChan != nil {
-		close(p.stopChan)
-	}
+func (p *ClickHouseProducer) Close() error {
+	return p.writer.close()
 }
 
 // --- Connection test utilities ---

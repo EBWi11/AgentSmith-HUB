@@ -272,9 +272,9 @@ func (p *KafkaProducer) Close() {
 
 // KafkaConsumer wraps a franz-go consumer with a channel-based interface.
 type KafkaConsumer struct {
-	Client   *kgo.Client
-	MsgChan  chan map[string]interface{}
-	stopChan chan struct{}
+	Client *kgo.Client
+	cancel context.CancelFunc
+	done   chan struct{}
 }
 
 // getCompression returns the appropriate compression option based on the compression type
@@ -331,12 +331,13 @@ func getSASLMechanism(cfg *KafkaSASLConfig) (sasl.Mechanism, error) {
 }
 
 // NewKafkaConsumer creates a new high-performance Kafka consumer with compression and SASL support.
-func NewKafkaConsumer(brokers []string, group, topic string, compression KafkaCompressionType, saslCfg *KafkaSASLConfig, tlsCfg *KafkaTLSConfig, offsetReset string, balancer string, msgChan chan map[string]interface{}) (*KafkaConsumer, error) {
+func NewKafkaConsumer(brokers []string, group, topic string, compression KafkaCompressionType, saslCfg *KafkaSASLConfig, tlsCfg *KafkaTLSConfig, offsetReset string, balancer string, deliver func(context.Context, map[string]interface{}) bool) (*KafkaConsumer, error) {
 	opts := []kgo.Opt{
 		kgo.SeedBrokers(brokers...),
 		kgo.ConsumerGroup(group),
 		kgo.ConsumeTopics(topic),
-		kgo.DisableAutoCommit(), // manual commit for perf
+		kgo.DisableAutoCommit(),
+		kgo.BlockRebalanceOnPoll(),
 	}
 
 	// Set offset reset strategy based on configuration
@@ -427,130 +428,68 @@ func NewKafkaConsumer(brokers []string, group, topic string, compression KafkaCo
 		return nil, err
 	}
 
-	cons := &KafkaConsumer{
-		Client:   cl,
-		MsgChan:  msgChan,
-		stopChan: make(chan struct{}),
-	}
-	go cons.run()
+	ctx, cancel := context.WithCancel(context.Background())
+	cons := &KafkaConsumer{Client: cl, cancel: cancel, done: make(chan struct{})}
+	go cons.run(ctx, deliver)
 	return cons, nil
 }
 
-// run continuously polls for messages from Kafka and forwards them to the message channel
-// It handles message deserialization and error reporting
-func (c *KafkaConsumer) run() {
-	defer func() {
-		// Ensure msgChan is drained when stopping
-		logger.Info("[KafkaConsumer] Consumer goroutine exiting, draining remaining messages")
-		close(c.MsgChan)
-	}()
-
-	for {
-		select {
-		case <-c.stopChan:
-			logger.Info("[KafkaConsumer] Stop signal received, processing remaining messages")
-			// Process any remaining messages before exiting
-			c.drainRemainingMessages()
-			return
-		default:
-			// Use blocking poll without timeout to avoid busy waiting
-			// This will block until messages are available or client is closed
-			fetches := c.Client.PollFetches(context.Background())
-
-			if errs := fetches.Errors(); len(errs) > 0 {
-				for _, err := range errs {
-					if err.Err.Error() == "client closed" {
-						return
-					}
-					logger.Error("[KafkaConsumer] fetch error", "error", err.Err)
-				}
-				continue // skip errored fetches
-			}
-
-			// Process messages immediately when available
-			fetches.EachRecord(func(rec *kgo.Record) {
-				var m map[string]interface{}
-				if err := sonic.Unmarshal(rec.Value, &m); err != nil {
-					logger.Error("[KafkaConsumer] failed to deserialize message", "error", err.Error())
-					return
-				}
-
-				// Blocking send to ensure no data loss
-				// If downstream is full, this will block and prevent further consumption
-				c.MsgChan <- m
-			})
-			// manual commit for batch performance
-			if err := c.Client.CommitUncommittedOffsets(context.Background()); err != nil {
-				logger.Error("[KafkaConsumer] failed to commit offsets", "err", err.Error())
-			}
-		}
-	}
-}
-
-// drainRemainingMessages processes any remaining messages in the Kafka client
-func (c *KafkaConsumer) drainRemainingMessages() {
-	// Set a timeout for draining
-	drainDeadline := time.Now().Add(5 * time.Second)
-	drainCount := 0
-
-	for {
-		if time.Now().After(drainDeadline) {
-			if drainCount > 0 {
-				logger.Info("[KafkaConsumer] Drain timeout reached", "processed_messages", drainCount)
-			}
-			return
-		}
-
-		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+func (c *KafkaConsumer) run(ctx context.Context, deliver func(context.Context, map[string]interface{}) bool) {
+	defer close(c.done)
+	defer c.Client.CloseAllowingRebalance()
+	for ctx.Err() == nil {
 		fetches := c.Client.PollFetches(ctx)
-		cancel()
-
-		if fetches.Empty() {
-			if drainCount > 0 {
-				logger.Info("[KafkaConsumer] Finished draining messages", "processed_messages", drainCount)
-			}
+		if ctx.Err() != nil || fetches.IsClientClosed() {
+			c.Client.AllowRebalance()
 			return
 		}
-
-		allDelivered := true
-		fetches.EachRecord(func(rec *kgo.Record) {
-			var m map[string]interface{}
-			if err := sonic.Unmarshal(rec.Value, &m); err != nil {
-				logger.Error("[KafkaConsumer] failed to deserialize message during drain", "error", err.Error())
-				return
+		delivered := deliverKafkaFetches(ctx, fetches, deliver, c.Client.CommitUncommittedOffsets)
+		c.Client.AllowRebalance()
+		if !delivered {
+			if ctx.Err() == nil {
+				logger.Error("[KafkaConsumer] pipeline rejected a fetched record; stopping without committing the batch")
 			}
-
-			for {
-				if time.Now().After(drainDeadline) {
-					logger.Error("[KafkaConsumer] drain deadline reached before message could be forwarded, skipping offset commit")
-					allDelivered = false
-					return
-				}
-
-				select {
-				case c.MsgChan <- m:
-					drainCount++
-					return
-				case <-time.After(50 * time.Millisecond):
-				}
-			}
-		})
-
-		if !allDelivered {
 			return
-		}
-
-		// Commit only after every drained message has been forwarded to MsgChan.
-		if err := c.Client.CommitUncommittedOffsets(context.Background()); err != nil {
-			logger.Error("[KafkaConsumer] failed to commit offsets during drain", "err", err.Error())
 		}
 	}
 }
 
-// Close gracefully shuts down the Kafka consumer
+func deliverKafkaFetches(ctx context.Context, fetches kgo.Fetches, deliver func(context.Context, map[string]interface{}) bool, commit func(context.Context) error) bool {
+	for _, fetchErr := range fetches.Errors() {
+		logger.Error("[KafkaConsumer] fetch error", "topic", fetchErr.Topic, "partition", fetchErr.Partition, "error", fetchErr.Err)
+	}
+
+	records := fetches.RecordIter()
+	hasRecords := !records.Done()
+	for !records.Done() {
+		if ctx.Err() != nil {
+			return false
+		}
+		record := records.Next()
+		var message map[string]interface{}
+		if err := sonic.Unmarshal(record.Value, &message); err != nil {
+			logger.Error("[KafkaConsumer] failed to deserialize message", "topic", record.Topic, "partition", record.Partition, "offset", record.Offset, "error", err)
+			continue
+		}
+		if !deliver(ctx, message) {
+			return false
+		}
+	}
+
+	if ctx.Err() != nil {
+		return false
+	}
+	if hasRecords {
+		if err := commit(ctx); err != nil && ctx.Err() == nil {
+			logger.Error("[KafkaConsumer] failed to commit offsets", "error", err)
+		}
+	}
+	return true
+}
+
 func (c *KafkaConsumer) Close() {
-	close(c.stopChan)
-	c.Client.Close()
+	c.cancel()
+	<-c.done
 }
 
 // TestKafkaConnection tests the connection to Kafka brokers

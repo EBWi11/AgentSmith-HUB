@@ -4,6 +4,7 @@ import (
 	"AgentSmith-HUB/common"
 	"AgentSmith-HUB/logger"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"regexp"
@@ -122,7 +123,8 @@ type Output struct {
 	sampler *common.Sampler
 
 	// for stopping goroutines - unified stop signal for all output types
-	stopChan chan struct{}
+	stopChan    chan struct{}
+	bridgeAbort chan struct{}
 
 	// for testing
 	testCollectionMu   sync.RWMutex
@@ -528,6 +530,8 @@ func (out *Output) processOutputMessage(msg map[string]interface{}, hasTestColle
 
 func (out *Output) startProducerBridge(msgChan chan map[string]interface{}, producerType string, hasTestCollector bool) {
 	stopCh := out.ensureStopChan()
+	abort := make(chan struct{})
+	out.bridgeAbort = abort
 	var forwarderWG sync.WaitGroup
 
 	for _, up := range out.UpStream {
@@ -537,20 +541,36 @@ func (out *Output) startProducerBridge(msgChan chan map[string]interface{}, prod
 			defer out.wg.Done()
 			defer forwarderWG.Done()
 
+			forward := func(msg map[string]interface{}) bool {
+				enhanced := out.processOutputMessage(msg, hasTestCollector, producerType)
+				select {
+				case <-abort:
+					return false
+				case msgChan <- enhanced:
+					return true
+				}
+			}
 			for {
 				select {
-				case <-stopCh:
+				case <-abort:
 					return
-				case msg, ok := <-*up:
-					if !ok {
-						return
+				case <-stopCh:
+					// Upstream has stopped. Finish items already in this queue.
+					for {
+						select {
+						case <-abort:
+							return
+						case msg, ok := <-*up:
+							if !ok || !forward(msg) {
+								return
+							}
+						default:
+							return
+						}
 					}
-
-					enhancedMsg := out.processOutputMessage(msg, hasTestCollector, producerType)
-					select {
-					case <-stopCh:
+				case msg, ok := <-*up:
+					if !ok || !forward(msg) {
 						return
-					case msgChan <- enhancedMsg:
 					}
 				}
 			}
@@ -908,7 +928,12 @@ func (out *Output) Stop() error {
 		logger.Error("Output stop timeout details", "id", out.Id, "type", out.Type, "pending_messages", pendingCount)
 
 		stopError = fmt.Errorf("timeout waiting for goroutines to finish")
+		if out.bridgeAbort != nil {
+			close(out.bridgeAbort)
+		}
 	}
+
+	out.bridgeAbort = nil
 
 	// Step 3: Close producers after bridge goroutines have stopped sending into producer channels.
 	logger.Info("Stopping output producers", "id", out.Id)
@@ -919,7 +944,9 @@ func (out *Output) Stop() error {
 	}
 	if out.elasticsearchProducer != nil {
 		logger.Debug("Closing elasticsearch producer", "id", out.Id)
-		out.elasticsearchProducer.Close()
+		if err := out.elasticsearchProducer.Close(); err != nil {
+			stopError = errors.Join(stopError, err)
+		}
 		out.elasticsearchProducer = nil
 	}
 	if out.aliyunSLSProducer != nil {
@@ -929,7 +956,9 @@ func (out *Output) Stop() error {
 	}
 	if out.clickhouseProducer != nil {
 		logger.Debug("Closing clickhouse producer", "id", out.Id)
-		out.clickhouseProducer.Close()
+		if err := out.clickhouseProducer.Close(); err != nil {
+			stopError = errors.Join(stopError, err)
+		}
 		out.clickhouseProducer = nil
 	}
 

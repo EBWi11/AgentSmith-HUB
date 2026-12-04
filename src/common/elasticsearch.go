@@ -6,11 +6,11 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"time"
 
-	"AgentSmith-HUB/logger"
 	es7 "github.com/elastic/go-elasticsearch/v7"
 	es8 "github.com/elastic/go-elasticsearch/v8"
 	es9 "github.com/elastic/go-elasticsearch/v9"
@@ -34,11 +34,9 @@ type ElasticsearchProducer struct {
 	MsgChan       chan map[string]interface{}
 	Index         string
 	IndexTemplate string // Store the original index template for time pattern replacement
-	batchSize     int
-	flushDur      time.Duration
 	maxRetries    int
 	retryDelay    time.Duration
-	stopChan      chan struct{} // Add stop channel for graceful shutdown
+	writer        *batchOutput
 }
 
 // replaceTimePatterns replaces time patterns in index name with actual values
@@ -317,208 +315,94 @@ func NewElasticsearchProducer(hosts []string, index string, version string, msgC
 		MsgChan:       msgChan,
 		Index:         resolvedIndex,
 		IndexTemplate: index, // Store original template for potential future use
-		batchSize:     batchSize,
-		flushDur:      flushDur,
 		maxRetries:    3,
 		retryDelay:    1 * time.Second,
-		stopChan:      make(chan struct{}),
 	}
 
-	go prod.run()
+	prod.writer = startBatchOutput("Elasticsearch", msgChan, batchSize, flushDur, prod.sendBatch)
 	return prod, nil
 }
 
-func (p *ElasticsearchProducer) run() {
-	batch := make([]map[string]interface{}, 0, p.batchSize)
-	timer := time.NewTimer(p.flushDur)
-	defer timer.Stop()
-
-	for {
-		select {
-		case <-p.stopChan:
-			// Stop timer to prevent any further timer events
-			if !timer.Stop() {
-				select {
-				case <-timer.C:
-				default:
-				}
-			}
-			// Flush any remaining batch before shutdown so that short-lived
-			// test runs (e.g. /test-output) still send their data to ES.
-			if len(batch) > 0 {
-				p.flush(batch)
-			}
-			return
-		case msg, ok := <-p.MsgChan:
-			if !ok {
-				// Channel is closed, check if we should still flush
-				// First check if stop signal was received
-				select {
-				case <-p.stopChan:
-					// Stop signal received, skip flushing and return immediately
-					return
-				default:
-					// No stop signal, flush remaining batch
-					if len(batch) > 0 {
-						p.flush(batch)
-					}
-					return
-				}
-			}
-			batch = append(batch, msg)
-			if len(batch) >= p.batchSize {
-				p.flush(batch)
-				batch = batch[:0]
-				if !timer.Stop() {
-					<-timer.C
-				}
-				timer.Reset(p.flushDur)
-			}
-		case <-timer.C:
-			if len(batch) > 0 {
-				p.flush(batch)
-				batch = batch[:0]
-			}
-			timer.Reset(p.flushDur)
-		}
-	}
-}
-
-// sendBatch sends a batch of documents to Elasticsearch with retry logic
-func (p *ElasticsearchProducer) sendBatch(batch []map[string]interface{}) {
-	if len(batch) == 0 {
-		return
-	}
-
+func (p *ElasticsearchProducer) sendBatch(ctx context.Context, batch []map[string]interface{}) error {
 	var buf bytes.Buffer
+	var encodeErr error
+	encoder := json.NewEncoder(&buf)
 	for _, doc := range batch {
-		// Add index action
-		meta := map[string]interface{}{
-			"index": map[string]interface{}{
-				"_index": p.Index,
-			},
-		}
-		if err := json.NewEncoder(&buf).Encode(meta); err != nil {
-			logger.Error("Elasticsearch failed to encode bulk meta", "error", err)
-			continue
-		}
-		// Add document
-		if err := json.NewEncoder(&buf).Encode(doc); err != nil {
-			logger.Error("Elasticsearch failed to encode document", "error", err)
-			continue
-		}
-	}
-
-	// Try to send with retries and timeout control
-	for i := 0; i <= p.maxRetries; i++ {
-		// Check if we should stop before each retry
-		select {
-		case <-p.stopChan:
-			// Stop signal received, abort sending
-			return
-		default:
-		}
-
-		// Create context with shorter timeout for faster shutdown (reduced from 5s to 2s)
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-
-		// Use context for bulk request based on client version
-		var (
-			res interface {
-				IsError() bool
-				String() string
-			}
-			err error
-		)
-
-		switch p.Version {
-		case "v7":
-			if p.Client7 == nil {
-				cancel()
-				logger.Error("Elasticsearch v7 client is not initialized")
-				return
-			}
-			r, errBulk := p.Client7.Bulk(bytes.NewReader(buf.Bytes()), p.Client7.Bulk.WithContext(ctx))
-			err = errBulk
-			res = r
-		case "v8":
-			if p.Client8 == nil {
-				cancel()
-				logger.Error("Elasticsearch v8 client is not initialized")
-				return
-			}
-			r, errBulk := p.Client8.Bulk(bytes.NewReader(buf.Bytes()), p.Client8.Bulk.WithContext(ctx))
-			err = errBulk
-			res = r
-		default: // "v9"
-			if p.Client9 == nil {
-				cancel()
-				logger.Error("Elasticsearch v9 client is not initialized")
-				return
-			}
-			r, errBulk := p.Client9.Bulk(bytes.NewReader(buf.Bytes()), p.Client9.Bulk.WithContext(ctx))
-			err = errBulk
-			res = r
-		}
-
-		cancel() // Always cancel context
-
+		data, err := json.Marshal(doc)
 		if err != nil {
-			if i == p.maxRetries {
-				logger.Error("Elasticsearch failed to send batch after retries", "retries", p.maxRetries, "error", err)
-				return
-			}
-			// Check stop signal before retry delay
-			select {
-			case <-p.stopChan:
-				return
-			case <-time.After(p.retryDelay):
-			}
+			encodeErr = fmt.Errorf("encode Elasticsearch document: %w", err)
 			continue
 		}
-		if res != nil && res.IsError() {
-			if i == p.maxRetries {
-				logger.Error("Elasticsearch returned error after retries", "retries", p.maxRetries, "response", res.String())
-				return
-			}
-			// Check stop signal before retry delay
-			select {
-			case <-p.stopChan:
-				return
-			case <-time.After(p.retryDelay):
-			}
-			continue
+		if err := encoder.Encode(map[string]any{"index": map[string]string{"_index": p.Index}}); err != nil {
+			return err
 		}
+		buf.Write(data)
+		buf.WriteByte('\n')
+	}
+	if buf.Len() == 0 {
+		return encodeErr
+	}
 
-		// Bulk returns HTTP 200 even when item-level errors occur; check body
-		if res != nil {
-			bodyStr := res.String()
-			var bulkResp struct {
-				Errors bool `json:"errors"`
+	for attempt := 0; ; attempt++ {
+		requestCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		status, body, err := p.bulk(requestCtx, buf.Bytes())
+		cancel()
+		if err == nil && status >= 200 && status < 300 {
+			var response struct {
+				Errors *bool `json:"errors"`
 			}
-			if json.Unmarshal([]byte(bodyStr), &bulkResp) == nil && bulkResp.Errors {
-				logger.Error("Elasticsearch bulk reported item errors (HTTP 200)", "response", bodyStr)
+			if err := json.Unmarshal(body, &response); err != nil || response.Errors == nil {
+				return fmt.Errorf("invalid Elasticsearch bulk response")
 			}
+			if *response.Errors {
+				return fmt.Errorf("Elasticsearch rejected documents in bulk response")
+			}
+			return encodeErr
 		}
-		// Success
-		return
+		if err == nil {
+			err = fmt.Errorf("Elasticsearch bulk returned HTTP %d", status)
+		}
+		if attempt == p.maxRetries {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(p.retryDelay):
+		}
 	}
 }
 
-// flush batch writes to ES
-func (p *ElasticsearchProducer) flush(batch []map[string]interface{}) {
-	p.sendBatch(batch)
+func (p *ElasticsearchProducer) bulk(ctx context.Context, data []byte) (int, []byte, error) {
+	var status int
+	var body io.ReadCloser
+	switch p.Version {
+	case "v7":
+		response, err := p.Client7.Bulk(bytes.NewReader(data), p.Client7.Bulk.WithContext(ctx))
+		if err != nil {
+			return 0, nil, err
+		}
+		status, body = response.StatusCode, response.Body
+	case "v8":
+		response, err := p.Client8.Bulk(bytes.NewReader(data), p.Client8.Bulk.WithContext(ctx))
+		if err != nil {
+			return 0, nil, err
+		}
+		status, body = response.StatusCode, response.Body
+	default:
+		response, err := p.Client9.Bulk(bytes.NewReader(data), p.Client9.Bulk.WithContext(ctx))
+		if err != nil {
+			return 0, nil, err
+		}
+		status, body = response.StatusCode, response.Body
+	}
+	defer body.Close()
+	payload, err := io.ReadAll(body)
+	return status, payload, err
 }
 
-// Close closes the producer
-// Note: We don't close MsgChan here because it's owned by the caller
-func (p *ElasticsearchProducer) Close() {
-	// Signal the goroutine to stop
-	if p.stopChan != nil {
-		close(p.stopChan)
-	}
-	// The channel will be closed by the owner (output component)
-	// We just need to ensure any pending operations are completed
+func (p *ElasticsearchProducer) Close() error {
+	return p.writer.close()
 }
 
 // TestElasticsearchConnection tests the connection to Elasticsearch cluster

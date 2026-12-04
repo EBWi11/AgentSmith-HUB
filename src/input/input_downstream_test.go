@@ -65,3 +65,32 @@ func TestDispatchMessageConcurrentDownstreamMutation(t *testing.T) {
 		t.Fatalf("expected one downstream after mutation loop, got %d", got)
 	}
 }
+
+func TestDeletingRouteUnblocksInFlightDispatch(t *testing.T) {
+	in := &Input{Id: "remove-route"}
+	blocked := make(chan map[string]interface{})
+	in.SetDownstream("blocked", &blocked)
+	route := in.downstreamSnapshot()[0]
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		in.dispatchMessage(map[string]interface{}{"message": "blocked"})
+	}()
+	deadline := time.Now().Add(time.Second)
+	for route.sendMu.TryLock() {
+		route.sendMu.Unlock()
+		if time.Now().After(deadline) {
+			t.Fatal("worker did not reach the blocked route")
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	in.DeleteDownstream("blocked")
+	close(blocked)
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("dispatch did not return after the route was removed")
+	}
+}

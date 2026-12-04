@@ -1,6 +1,12 @@
 package common
 
-import "testing"
+import (
+	"context"
+	"testing"
+
+	sls "github.com/aliyun/aliyun-log-go-sdk"
+	consumerLibrary "github.com/aliyun/aliyun-log-go-sdk/consumer"
+)
 
 func TestBuildAliyunSLSFieldsStringifiesStructuredValues(t *testing.T) {
 	msg := map[string]interface{}{
@@ -51,5 +57,38 @@ func TestResolveAliyunSLSRoutingValuePrefersFieldPath(t *testing.T) {
 	fallback := resolveAliyunSLSRoutingValue(msg, "static-topic", "meta.missing")
 	if fallback != "static-topic" {
 		t.Fatalf("expected static-topic fallback, got %q", fallback)
+	}
+}
+
+type testSLSCheckpoint struct {
+	consumerLibrary.CheckPointTracker
+	saves int
+}
+
+func (c *testSLSCheckpoint) SaveCheckPoint(bool) error {
+	c.saves++
+	return nil
+}
+
+func TestSLSCheckpointsOnlyAfterPipelineAcceptsBatch(t *testing.T) {
+	batch := &sls.LogGroupList{LogGroups: []*sls.LogGroup{{Logs: []*sls.Log{{}, {}}}}}
+	for _, interrupted := range []bool{false, true} {
+		calls := 0
+		checkpoint := &testSLSCheckpoint{}
+		consumer := &AliyunSLSConsumer{
+			ctx: context.Background(),
+			deliver: func(context.Context, map[string]interface{}) bool {
+				calls++
+				return !interrupted || calls == 1
+			},
+		}
+		_, err := consumer.aliyunSLSConsumerProcess(0, batch, checkpoint)
+		wantSaves := 1
+		if interrupted {
+			wantSaves = 0
+		}
+		if (err != nil) != interrupted || calls != 2 || checkpoint.saves != wantSaves {
+			t.Fatalf("interrupted=%v, calls=%d, checkpoints=%d, err=%v", interrupted, calls, checkpoint.saves, err)
+		}
 	}
 }

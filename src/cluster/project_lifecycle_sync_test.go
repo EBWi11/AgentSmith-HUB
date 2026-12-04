@@ -253,3 +253,14 @@ func TestFollowerRefreshPlanReturnsFallbackRestartFailure(t *testing.T) {
 		t.Fatalf("unexpected fallback call sequence: %#v", runtime.calls)
 	}
 }
+
+func TestFollowerDoesNotRestartBusyAgent(t *testing.T) {
+	runtime := &fakeProjectRuntimeRefresher{agentReloadError: project.ErrReloadBusy}
+	plan := &projectRefreshPlan{projectName: "busy-agent", agents: map[string]struct{}{"busy": {}}}
+	if err := executeProjectRefreshPlan(plan, runtime); err != project.ErrReloadBusy {
+		t.Fatalf("refresh returned %v, want a retryable busy result", err)
+	}
+	if want := []string{"agent:busy:cluster_sync"}; !reflect.DeepEqual(runtime.calls, want) {
+		t.Fatalf("calls=%v, want %v", runtime.calls, want)
+	}
+}

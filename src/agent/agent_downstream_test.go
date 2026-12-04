@@ -42,7 +42,7 @@ func TestForwardDownstreamConcurrentMutation(t *testing.T) {
 		defer workers.Done()
 		deadline := time.Now().Add(300 * time.Millisecond)
 		for time.Now().Before(deadline) {
-			a.forwardDownstream(map[string]interface{}{"message": "test"})
+			a.forwardDownstream(nil, map[string]interface{}{"message": "test"})
 		}
 	}()
 

@@ -25,16 +25,16 @@ func RegisterSkillResolver(fn func(id string) (*skill.Skill, bool)) {
 }
 
 type AgentConfig struct {
-	Model        string      `yaml:"model"`
-	Temperature  float64     `yaml:"temperature"`
-	MaxTokens    int         `yaml:"max_tokens"`
+	Model       string  `yaml:"model"`
+	Temperature float64 `yaml:"temperature"`
+	MaxTokens   int     `yaml:"max_tokens"`
 	// TokenLimitParam selects which chat-completions field carries MaxTokens.
 	// YAML: token_limit_param
 	//   - "max_tokens" (default)      : classic OpenAI-compatible APIs
 	//   - "max_completion_tokens"     : OpenAI o-series / gpt-5 / gpt-4.1, etc.
 	//   - "auto"                      : pick from model name heuristics
-	TokenLimitParam string `yaml:"token_limit_param"`
-	SystemPrompt    string `yaml:"system_prompt"`
+	TokenLimitParam string      `yaml:"token_limit_param"`
+	SystemPrompt    string      `yaml:"system_prompt"`
 	Skills          []string    `yaml:"skills"`
 	Tools           interface{} `yaml:"tools"` // "all" or []string
 	MaxRounds       int         `yaml:"max_rounds"`
@@ -68,6 +68,7 @@ type Agent struct {
 	DownStream   map[string]*chan map[string]interface{} `json:"-"`
 	downstreamMu sync.RWMutex
 
+	work     common.PipelineWork
 	stopChan chan struct{}
 	wg       sync.WaitGroup
 
@@ -75,6 +76,7 @@ type Agent struct {
 	toolDefs         []ToolDefinition
 	processTotal     uint64
 	processLatencyNs uint64 // cumulative nanoseconds for processed messages (for avg latency)
+	inFlight         atomic.Int64
 	runningTasks     int64
 	activeSeq        uint64
 	activeMu         sync.Mutex
@@ -291,22 +293,26 @@ func (a *Agent) ResetDownstream() {
 	a.DownStream = make(map[string]*chan map[string]interface{})
 }
 
-func (a *Agent) forwardDownstream(msg map[string]interface{}) {
+func (a *Agent) forwardDownstream(stop <-chan struct{}, msg map[string]interface{}) {
 	for _, target := range a.downstreamSnapshot() {
-		func(pns string, ch *chan map[string]interface{}, msg map[string]interface{}) {
-			defer func() {
-				if r := recover(); r != nil {
-					logger.Error("Agent downstream send failed (possibly closed channel)",
-						"agent", a.Id,
-						"downstream", pns,
-						"panic", r)
-				}
-			}()
-			// Block here to preserve pipeline delivery semantics. Project stop / hot
-			// reload paths drain and disconnect upstream edges before stopping
-			// components, so backpressure should propagate instead of dropping data.
-			*ch <- msg
-		}(target.id, target.ch, msg)
+		if !a.sendDownstream(stop, target, msg) {
+			return
+		}
+	}
+}
+
+func (a *Agent) sendDownstream(stop <-chan struct{}, target downstreamTarget, msg map[string]interface{}) (active bool) {
+	defer func() {
+		if err := recover(); err != nil {
+			logger.Error("Agent downstream send failed", "agent", a.Id, "downstream", target.id, "error", err)
+			active = true
+		}
+	}()
+	select {
+	case <-stop:
+		return false
+	case *target.ch <- msg:
+		return true
 	}
 }
 
@@ -338,10 +344,7 @@ func (a *Agent) reconcileBeforeStart() error {
 	case common.StatusStarting, common.StatusStopping, common.StatusError:
 		logger.Info("Reconciling agent runtime before start", "id", a.Id, "status", a.Status)
 		if err := a.Stop(); err != nil {
-			logger.Error("Agent stop during start reconciliation returned error; forcing cleanup",
-				"id", a.Id,
-				"error", err)
-			a.resetToStoppedForRestart()
+			return fmt.Errorf("previous agent runtime is still stopping: %w", err)
 		}
 	case common.StatusStopped:
 		if a.hasRuntimeState() {
@@ -370,7 +373,7 @@ func (a *Agent) GetAvgLatencyMs() float64 {
 }
 
 func (a *Agent) GetRunningTaskCount() int64 {
-	return atomic.LoadInt64(&a.runningTasks)
+	return max(a.inFlight.Load(), atomic.LoadInt64(&a.runningTasks))
 }
 
 // GetIncrementAndUpdate returns the increment in processed messages since last call

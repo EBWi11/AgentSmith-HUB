@@ -2,6 +2,7 @@ package common
 
 import (
 	"AgentSmith-HUB/logger"
+	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -17,8 +18,10 @@ import (
 
 type AliyunSLSConsumer struct {
 	LoghubConfig   consumerLibrary.LogHubConfig
-	MsgChan        chan map[string]interface{}
 	ConsumerWorker *consumerLibrary.ConsumerWorker
+	ctx            context.Context
+	cancel         context.CancelFunc
+	deliver        func(context.Context, map[string]interface{}) bool
 }
 
 type AliyunSLSProducer struct {
@@ -219,8 +222,9 @@ func (p *AliyunSLSProducer) Close() {
 	})
 }
 
-func NewAliyunSLSConsumer(endpoint, accessKeyID, accessKeySecret, project, logstore, consumerGroupName, consumerName, cursorPosition string, cursorStartTime int64, query string, msgChan chan map[string]interface{}) (*AliyunSLSConsumer, error) {
-	slsConsumer := &AliyunSLSConsumer{}
+func NewAliyunSLSConsumer(endpoint, accessKeyID, accessKeySecret, project, logstore, consumerGroupName, consumerName, cursorPosition string, cursorStartTime int64, query string, deliver func(context.Context, map[string]interface{}) bool) (*AliyunSLSConsumer, error) {
+	ctx, cancel := context.WithCancel(context.Background())
+	slsConsumer := &AliyunSLSConsumer{ctx: ctx, cancel: cancel, deliver: deliver}
 
 	if cursorPosition == "" {
 		cursorPosition = consumerLibrary.END_CURSOR
@@ -245,11 +249,10 @@ func NewAliyunSLSConsumer(endpoint, accessKeyID, accessKeySecret, project, logst
 		slsConsumer.LoghubConfig.CursorStartTime = cursorStartTime
 	}
 
-	slsConsumer.MsgChan = msgChan
-
 	// Start the consumer to validate configuration
 	slsConsumer.ConsumerWorker = consumerLibrary.InitConsumerWorkerWithCheckpointTracker(slsConsumer.LoghubConfig, slsConsumer.aliyunSLSConsumerProcess)
 	if slsConsumer.ConsumerWorker == nil {
+		cancel()
 		return nil, fmt.Errorf("failed to initialize SLS consumer worker")
 	}
 
@@ -264,6 +267,7 @@ func (consumer *AliyunSLSConsumer) Close() error {
 	if consumer.ConsumerWorker == nil {
 		return fmt.Errorf("consumer worker is not initialized")
 	}
+	consumer.cancel()
 	consumer.ConsumerWorker.StopAndWait()
 	return nil
 }
@@ -275,9 +279,9 @@ func (consumer *AliyunSLSConsumer) aliyunSLSConsumerProcess(shardId int, logGrou
 			for _, tmp := range log.GetContents() {
 				data[tmp.GetKey()] = tmp.GetValue()
 			}
-			// Blocking send to ensure no data loss
-			// If downstream is full, this will block and prevent further consumption
-			consumer.MsgChan <- data
+			if !consumer.deliver(consumer.ctx, data) {
+				return "", fmt.Errorf("SLS batch interrupted before delivery to the pipeline")
+			}
 		}
 	}
 	err := checkpointTracker.SaveCheckPoint(false)

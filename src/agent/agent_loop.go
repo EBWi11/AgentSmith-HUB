@@ -129,6 +129,7 @@ func (a *Agent) Start() error {
 	a.SetStatus(common.StatusStarting, nil)
 
 	a.stopChan = make(chan struct{})
+	stop := a.stopChan
 	a.sampler = common.GetSampler(a.Id)
 
 	for pns, upCh := range a.UpStream {
@@ -137,14 +138,27 @@ func (a *Agent) Start() error {
 		go func(pns string, ch *chan map[string]interface{}) {
 			defer a.wg.Done()
 			for {
-				select {
-				case <-a.stopChan:
+				interrupt, entered := a.work.Enter(stop)
+				if !entered {
 					return
+				}
+				select {
+				case <-stop:
+					a.work.Leave()
+					return
+				case <-interrupt:
+					a.work.Leave()
 				case msg, ok := <-*ch:
 					if !ok {
+						a.work.Leave()
 						return
 					}
-					a.processAndForward(msg)
+					func() {
+						defer a.work.Leave()
+						a.inFlight.Add(1)
+						defer a.inFlight.Add(-1)
+						a.processAndForward(stop, msg)
+					}()
 				}
 			}
 		}(pns, upCh)
@@ -156,7 +170,7 @@ func (a *Agent) Start() error {
 	return nil
 }
 
-func (a *Agent) processAndForward(msg map[string]interface{}) {
+func (a *Agent) processAndForward(stop <-chan struct{}, msg map[string]interface{}) {
 	if msg == nil {
 		logger.Error("Agent received nil message, skipping", "agent", a.Id)
 		return
@@ -253,12 +267,20 @@ func (a *Agent) processAndForward(msg map[string]interface{}) {
 		return
 	}
 
-	a.forwardDownstream(result)
+	a.forwardDownstream(stop, result)
 }
 
 // Stop gracefully stops the agent. Safe to call even if Start was never called.
 func (a *Agent) Stop() error {
-	return a.StopWithTimeout(0)
+	return a.StopWithTimeout(30 * time.Second)
+}
+
+func (a *Agent) PauseProcessing(ctx context.Context) (func(), error) {
+	return a.work.Pause(ctx)
+}
+
+func (a *Agent) StopAfterReload() error {
+	return a.Stop()
 }
 
 func (a *Agent) StopWithTimeout(timeout time.Duration) error {
@@ -271,8 +293,11 @@ func (a *Agent) StopWithTimeout(timeout time.Duration) error {
 
 	a.SetStatus(common.StatusStopping, nil)
 	if a.stopChan != nil {
-		close(a.stopChan)
-		a.stopChan = nil
+		select {
+		case <-a.stopChan:
+		default:
+			close(a.stopChan)
+		}
 	}
 
 	a.cancelActiveProcesses()
@@ -294,6 +319,7 @@ func (a *Agent) StopWithTimeout(timeout time.Duration) error {
 		}
 	}
 
+	a.stopChan = nil
 	a.SetStatus(common.StatusStopped, nil)
 	logger.Info("Agent stopped", "id", a.Id)
 	return nil
@@ -340,6 +366,10 @@ func (a *Agent) processMessage(msg map[string]interface{}) map[string]interface{
 // plus a full trace: every LLM call (input_messages + model output) and every tool
 // execution (arguments + result). The final JSON-only LLM round is included.
 func (a *Agent) ProcessMessageWithTrace(msg map[string]interface{}) (result map[string]interface{}, trace []AgentTraceStep) {
+	// A fan-out can deliver this event to several nodes. The Agent owns its copy.
+	if msg != nil {
+		msg = common.MapDeepCopy(msg)
+	}
 	timeout, err := time.ParseDuration(a.Config.Timeout)
 	if err != nil {
 		timeout = 30 * time.Second

@@ -2181,52 +2181,5 @@ func parseNodeDirect(s string) (string, string) {
 
 // buildPNSDirect builds ProjectNodeSequence for flow nodes
 func buildPNSDirect(flowNodes []project.FlowNode) {
-	// Build ProjectNodeSequence recursively for a specific component
-	var buildSequence func(component string, visited map[string]bool) string
-	buildSequence = func(component string, visited map[string]bool) string {
-		// Break cycle detection
-		if visited[component] {
-			return component
-		}
-		visited[component] = true
-		defer delete(visited, component)
-
-		// Find upstream component for this component using flow nodes
-		var upstreamComponent string
-		for _, conn := range flowNodes {
-			toKey := conn.ToType + "." + conn.ToID
-			if toKey == component {
-				upstreamComponent = conn.FromType + "." + conn.FromID
-				break
-			}
-		}
-
-		var sequence string
-		if upstreamComponent == "" {
-			// This is a source component (no upstream)
-			sequence = component
-		} else {
-			// Build sequence by prepending upstream sequence
-			upstreamSequence := buildSequence(upstreamComponent, visited)
-			sequence = upstreamSequence + "." + component
-		}
-
-		return sequence
-	}
-
-	// Process each connection and set PNS values
-	for i := range flowNodes {
-		// For FROM component: build sequence independently
-		fromKey := flowNodes[i].FromType + "." + flowNodes[i].FromID
-		fromSequence := buildSequence(fromKey, make(map[string]bool))
-
-		// For TO component: build sequence based on FROM component in THIS connection
-		toKey := flowNodes[i].ToType + "." + flowNodes[i].ToID
-		toSequence := fromSequence + "." + toKey
-
-		flowNodes[i].FromPNS = fromSequence
-		flowNodes[i].ToPNS = toSequence
-	}
-
-	project.CanonicalizeFlowNodePNS(flowNodes)
+	project.AssignFlowNodePNS(flowNodes, "")
 }

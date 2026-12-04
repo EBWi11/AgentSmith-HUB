@@ -12,6 +12,7 @@ import (
 	"AgentSmith-HUB/skill"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -708,6 +709,9 @@ func executeProjectRefreshPlan(plan *projectRefreshPlan, proj projectRuntimeRefr
 
 	for _, rulesetID := range rulesetIDs {
 		if err := proj.HotReloadRuleset(rulesetID, triggerSource); err != nil {
+			if errors.Is(err, project.ErrReloadBusy) {
+				return err
+			}
 			logger.Error("Follower: ruleset hot reload failed, falling back to project restart",
 				"project", plan.projectName,
 				"ruleset", rulesetID,
@@ -727,6 +731,9 @@ func executeProjectRefreshPlan(plan *projectRefreshPlan, proj projectRuntimeRefr
 	slices.Sort(agentIDs)
 	for _, agentID := range agentIDs {
 		if err := proj.HotReloadAgent(agentID, triggerSource); err != nil {
+			if errors.Is(err, project.ErrReloadBusy) {
+				return err
+			}
 			logger.Error("Follower: agent hot reload failed, falling back to project restart",
 				"project", plan.projectName,
 				"agent", agentID,

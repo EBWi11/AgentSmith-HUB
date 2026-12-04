@@ -3,7 +3,9 @@ package rules_engine
 import (
 	"AgentSmith-HUB/common"
 	"AgentSmith-HUB/logger"
+	"context"
 	"fmt"
+	"maps"
 	"sort"
 	"strconv"
 	"strings"
@@ -58,7 +60,7 @@ func parseProjectInfoFromPNS(pns string) (projectID, rulesetID string) {
 
 // SIMD statistics variables
 var (
-	simdEnabled bool = false // SIMD enable flag, will be set from config
+	simdEnabled atomic.Bool // set from config
 )
 
 // ruleCachePool reuses map objects to reduce allocations
@@ -91,16 +93,16 @@ func hasFromRawPrefix(s string) bool {
 // InitSIMDConfig initializes SIMD configuration from global config
 func InitSIMDConfig() {
 	if common.Config != nil {
-		simdEnabled = common.Config.SIMDEnabled
-		logger.Info("SIMD configuration initialized", "enabled", simdEnabled)
+		simdEnabled.Store(common.Config.SIMDEnabled)
+		logger.Info("SIMD configuration initialized", "enabled", common.Config.SIMDEnabled)
 	} else {
-		simdEnabled = false
+		simdEnabled.Store(false)
 		logger.Info("SIMD configuration not found, defaulting to disabled")
 	}
 }
 
 // Start the ruleset engine, consuming data from upstream and writing checked data to downstream.
-func (r *Ruleset) Start() error {
+func (r *Ruleset) Start() (startErr error) {
 	// Initialize SIMD configuration
 	InitSIMDConfig()
 
@@ -110,7 +112,8 @@ func (r *Ruleset) Start() error {
 			logger.Error("Panic during ruleset start", "ruleset", r.RulesetID, "panic", panicErr)
 			// Ensure cleanup and proper status setting on panic
 			r.cleanup()
-			r.SetStatus(common.StatusError, fmt.Errorf("panic during start: %v", panicErr))
+			startErr = fmt.Errorf("panic during start: %v", panicErr)
+			r.SetStatus(common.StatusError, startErr)
 		}
 	}()
 
@@ -142,6 +145,7 @@ func (r *Ruleset) Start() error {
 		return fmt.Errorf("already started: %v", r.RulesetID)
 	}
 	r.stopChan = make(chan struct{})
+	stop := r.stopChan
 
 	var err error
 	minPoolSize := getMinPoolSize()
@@ -161,7 +165,7 @@ func (r *Ruleset) Start() error {
 		maxPoolSize := getMaxPoolSize()
 		for {
 			select {
-			case <-r.stopChan:
+			case <-stop:
 				return
 			case <-ticker.C:
 				totalBacklog := 0
@@ -217,15 +221,24 @@ func (r *Ruleset) Start() error {
 			}()
 
 			for {
-				select {
-				case <-r.stopChan:
+				interrupt, entered := r.work.Enter(stop)
+				if !entered {
 					return
+				}
+				select {
+				case <-stop:
+					r.work.Leave()
+					return
+				case <-interrupt:
+					r.work.Leave()
 				case data, ok := <-*ch:
 					if !ok {
+						r.work.Leave()
 						return
 					}
 
 					task := func() {
+						defer r.work.Leave()
 						// Only count and sample in production mode (not test mode)
 						// Test mode flag is pre-computed during ruleset initialization for performance
 						if !r.isTestMode {
@@ -245,7 +258,7 @@ func (r *Ruleset) Start() error {
 
 					// PERFORMANCE FIX: Improved task submission with backpressure handling
 					select {
-					case <-r.stopChan:
+					case <-stop:
 						// Ruleset is stopping, execute synchronously to not lose the message
 						logger.Info("Ruleset stopping, executing final task synchronously",
 							"ruleset", r.RulesetID)
@@ -267,7 +280,7 @@ func (r *Ruleset) Start() error {
 	// Start absence scanner goroutine if any rule has sequences with absence stages
 	if r.hasAbsenceSequences && r.seqStateManager != nil {
 		r.wg.Add(1)
-		go r.absenceScannerLoop()
+		go r.absenceScannerLoop(stop)
 	}
 
 	r.SetStatus(common.StatusRunning, nil)
@@ -313,20 +326,24 @@ func (r *Ruleset) reconcileBeforeStart() error {
 }
 
 // absenceScannerLoop periodically checks for expired absence sequences and triggers alerts.
-func (r *Ruleset) absenceScannerLoop() {
+func (r *Ruleset) absenceScannerLoop(stop <-chan struct{}) {
 	defer r.wg.Done()
 	defer func() {
 		if panicErr := recover(); panicErr != nil {
 			logger.Error("Panic in absence scanner, restarting", "ruleset", r.RulesetID, "panic", panicErr)
 			// Check if we're shutting down before restarting
 			select {
-			case <-r.stopChan:
+			case <-stop:
 				return // Don't restart during shutdown
 			default:
 			}
-			time.Sleep(2 * time.Second)
+			select {
+			case <-stop:
+				return
+			case <-time.After(2 * time.Second):
+			}
 			r.wg.Add(1)
-			go r.absenceScannerLoop()
+			go r.absenceScannerLoop(stop)
 		}
 	}()
 
@@ -335,10 +352,15 @@ func (r *Ruleset) absenceScannerLoop() {
 
 	for {
 		select {
-		case <-r.stopChan:
+		case <-stop:
 			return
 		case <-ticker.C:
-			r.scanAbsenceTimeouts()
+			if _, entered := r.work.Enter(stop); entered {
+				func() {
+					defer r.work.Leave()
+					r.scanAbsenceTimeouts()
+				}()
+			}
 		}
 	}
 }
@@ -437,14 +459,17 @@ func (r *Ruleset) executePostSequenceOps(rule *Rule, seqOpID int, data map[strin
 		case T_Append:
 			if modified := r.executeAppend(rule, op.ID, true, data, ruleCache); modified != nil {
 				data = modified
+				clear(ruleCache)
 			}
 		case T_Modify:
 			if modified := r.executeModify(rule, op.ID, true, data, ruleCache); modified != nil {
 				data = modified
+				clear(ruleCache)
 			}
 		case T_Del:
 			if modified := r.executeDel(rule, op.ID, true, data); modified != nil {
 				data = modified
+				clear(ruleCache)
 			}
 		case T_Plugin:
 			r.executePlugin(rule, op.ID, data, ruleCache)
@@ -490,13 +515,27 @@ func (r *Ruleset) buildAbsenceResult(state *SequenceState, seq *Sequence, path *
 
 // Stop the ruleset engine, waiting for all upstream and downstream data to be processed before shutdown.
 func (r *Ruleset) Stop() error {
+	return r.stop(true)
+}
+
+func (r *Ruleset) PauseProcessing(ctx context.Context) (func(), error) {
+	return r.work.Pause(ctx)
+}
+
+// StopAfterReload stops a paused runtime without draining its replacement's queue.
+func (r *Ruleset) StopAfterReload() error {
+	return r.stop(false)
+}
+
+func (r *Ruleset) stop(drain bool) (stopErr error) {
 	// Add panic recovery for critical state changes
 	defer func() {
 		if panicErr := recover(); panicErr != nil {
 			logger.Error("Panic during ruleset stop", "ruleset", r.RulesetID, "panic", panicErr)
 			// Ensure cleanup and proper status setting on panic
 			r.cleanup()
-			r.SetStatus(common.StatusError, fmt.Errorf("panic during stop: %v", panicErr))
+			stopErr = fmt.Errorf("panic during stop: %v", panicErr)
+			r.SetStatus(common.StatusError, stopErr)
 		}
 	}()
 
@@ -513,7 +552,7 @@ func (r *Ruleset) Stop() error {
 
 	// Keep workers alive while draining channels; stop signal is sent after drain stage.
 	// If stopChan is already closed, skip drain waits because workers are already exiting.
-	stopSignalAlreadyClosed := false
+	stopSignalAlreadyClosed := !drain
 	if r.stopChan != nil {
 		select {
 		case <-r.stopChan:
@@ -790,6 +829,9 @@ func (r *Ruleset) EngineCheck(data map[string]interface{}) []map[string]interfac
 
 		// Execute all operations in the order specified by the Queue
 		ruleCheckRes, copied, modifiedData := r.executeRuleOperations(rule, data, ruleCache)
+		if copied {
+			clear(ruleCache)
+		}
 
 		// Handle rule result based on ruleset type
 		if r.IsDetection {
@@ -837,7 +879,14 @@ func (r *Ruleset) EngineCheck(data map[string]interface{}) []map[string]interfac
 
 	// For exclude: if no rule passed, data needs processing - pass forward the last modified data
 	if !r.IsDetection && len(finalRes) == 0 && lastModifiedData != nil {
-		sanitizeOutputData(lastModifiedData)
+		// A pass-through event can also be in use by another branch.
+		for key := range lastModifiedData {
+			if strings.HasPrefix(key, "#") {
+				lastModifiedData = maps.Clone(lastModifiedData)
+				sanitizeOutputData(lastModifiedData)
+				break
+			}
+		}
 		finalRes = append(finalRes, lastModifiedData)
 	}
 
@@ -936,11 +985,13 @@ func (r *Ruleset) executeRuleOperations(rule *Rule, data map[string]interface{},
 				// Sequence completed: use the enriched data
 				copied = true
 				data = seqData
+				clear(ruleCache)
 			}
 		}
 		if modifiedRes != nil {
 			copied = true
 			data = modifiedRes
+			clear(ruleCache)
 		}
 	}
 
@@ -2682,7 +2733,7 @@ func (r *Ruleset) GetRunningTaskCount() int {
 // shouldUseSIMD determines whether to use SIMD optimization based on operation type and data characteristics
 func shouldUseSIMD(operationType, data, pattern string) bool {
 	// First check if SIMD is globally enabled
-	if !simdEnabled {
+	if !simdEnabled.Load() {
 		return false
 	}
 

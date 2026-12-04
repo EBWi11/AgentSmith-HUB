@@ -133,7 +133,6 @@ func convertPluginArgument(value interface{}) interface{} {
 }
 
 func GetPluginRealArgs(args []*PluginArg, data map[string]interface{}, cache map[string]common.CheckCoreCache) []interface{} {
-	var ok bool
 	res := make([]interface{}, len(args))
 	var copiedRawData map[string]interface{}
 	for i, v := range args {
@@ -144,12 +143,11 @@ func GetPluginRealArgs(args []*PluginArg, data map[string]interface{}, cache map
 			key := v.Value.(string)
 			keyList := common.StringToList(strings.TrimSpace(key))
 			// Get typed data for field reference
-			if v.RealValue, ok = GetCheckDataWithTypeFromCache(cache, key, data, keyList); !ok {
+			if value, ok := GetCheckDataWithTypeFromCache(cache, key, data, keyList); !ok {
 				// If field not found, return empty string
 				res[i] = ""
 			} else {
-				// Convert complex objects to string for plugin consumption
-				res[i] = convertPluginArgument(v.RealValue)
+				res[i] = convertPluginArgument(value)
 			}
 		case 2:
 			if copiedRawData == nil {

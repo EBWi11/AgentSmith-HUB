@@ -3,6 +3,7 @@ package api
 import (
 	"AgentSmith-HUB/logger"
 	"AgentSmith-HUB/project"
+	"errors"
 	"sort"
 )
 
@@ -19,6 +20,10 @@ func refreshAffectedProjectsForComponentChange(componentType, componentID string
 		switch componentType {
 		case "ruleset":
 			err := p.HotReloadRuleset(componentID, source)
+			if errors.Is(err, project.ErrReloadBusy) {
+				logger.Error("Hot reload deferred; current runtime is still active", "project_id", projectID, "component_id", componentID, "error", err)
+				continue
+			}
 			if err != nil {
 				logger.Error("Failed to hot reload ruleset after component change, falling back to restart",
 					"project_id", projectID,
@@ -33,6 +38,10 @@ func refreshAffectedProjectsForComponentChange(componentType, componentID string
 			}
 		case "agent":
 			err := p.HotReloadAgent(componentID, source)
+			if errors.Is(err, project.ErrReloadBusy) {
+				logger.Error("Hot reload deferred; current runtime is still active", "project_id", projectID, "component_id", componentID, "error", err)
+				continue
+			}
 			if err != nil {
 				logger.Error("Failed to hot reload agent after component change, falling back to restart",
 					"project_id", projectID,

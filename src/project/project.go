@@ -9,7 +9,10 @@ import (
 	"AgentSmith-HUB/plugin"
 	"AgentSmith-HUB/rules_engine"
 	"AgentSmith-HUB/skill"
+	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"regexp"
@@ -1016,79 +1019,55 @@ func (p *Project) detectCycle() error {
 }
 
 func (p *Project) getPNS() {
-	// Build ProjectNodeSequence recursively for a specific component
-	var buildSequence func(component string, visited map[string]bool) string
-	buildSequence = func(component string, visited map[string]bool) string {
-		// Break cycle detection
-		if visited[component] {
-			return component
-		}
-		visited[component] = true
-		defer delete(visited, component)
-
-		// Find upstream component for this component using flow nodes
-		var upstreamComponent string
-		for _, conn := range p.FlowNodes {
-			if getNodeToKey(conn) == component {
-				upstreamComponent = getNodeFromKey(conn)
-				break
-			}
-		}
-
-		var sequence string
-		if upstreamComponent == "" {
-			// This is a source component (no upstream)
-			sequence = component
-		} else {
-			// Build sequence by prepending upstream sequence
-			upstreamSequence := buildSequence(upstreamComponent, visited)
-			sequence = upstreamSequence + "." + component
-		}
-
-		return sequence
+	prefix := ""
+	if p.Testing {
+		prefix = "TEST_" + p.Id + "_"
 	}
-
-	// Process each connection and directly set PNS values
-	for i := range p.FlowNodes {
-		// For FROM component: build sequence independently
-		fromKey := getNodeFromKey(p.FlowNodes[i])
-		fromSequence := buildSequence(fromKey, make(map[string]bool))
-
-		// For TO component: build sequence based on FROM component in THIS connection
-		toKey := getNodeToKey(p.FlowNodes[i])
-		toSequence := fromSequence + "." + toKey
-
-		// Add project ID isolation for test mode to avoid polluting production environment
-		if p.Testing {
-			p.FlowNodes[i].FromPNS = fmt.Sprintf("TEST_%s_%s", p.Id, fromSequence)
-			p.FlowNodes[i].ToPNS = fmt.Sprintf("TEST_%s_%s", p.Id, toSequence)
-		} else {
-			p.FlowNodes[i].FromPNS = fromSequence
-			p.FlowNodes[i].ToPNS = toSequence
-		}
-	}
-
-	CanonicalizeFlowNodePNS(p.FlowNodes)
+	AssignFlowNodePNS(p.FlowNodes, prefix)
 }
 
-// CanonicalizeFlowNodePNS makes every occurrence of a logical graph node use
-// the same PNS. This is shared by runtime parsing and direct API flow analysis.
-func CanonicalizeFlowNodePNS(flowNodes []FlowNode) {
-	nodePNS := make(map[string]string)
-	for i := range flowNodes {
-		fromKey := getNodeFromKey(flowNodes[i])
-		if canonicalPNS, exists := nodePNS[fromKey]; exists {
-			flowNodes[i].FromPNS = canonicalPNS
-		} else {
-			nodePNS[fromKey] = flowNodes[i].FromPNS
-		}
+// AssignFlowNodePNS gives every logical node one identity. A merge includes all
+// upstream identities so that projects can only share nodes fed by the same graph.
+func AssignFlowNodePNS(nodes []FlowNode, prefix string) {
+	parents := make(map[string][]string)
+	for _, node := range nodes {
+		to := getNodeToKey(node)
+		parents[to] = append(parents[to], getNodeFromKey(node))
+	}
 
-		toKey := getNodeToKey(flowNodes[i])
-		if canonicalPNS, exists := nodePNS[toKey]; exists {
-			flowNodes[i].ToPNS = canonicalPNS
-		} else {
-			nodePNS[toKey] = flowNodes[i].ToPNS
+	sequences := make(map[string]string)
+	visiting := make(map[string]bool)
+	var sequence func(string) string
+	sequence = func(node string) string {
+		if cached, ok := sequences[node]; ok {
+			return cached
 		}
+		if visiting[node] {
+			return node
+		}
+		visiting[node] = true
+		upstream := make([]string, 0, len(parents[node]))
+		for _, parent := range parents[node] {
+			upstream = append(upstream, sequence(parent))
+		}
+		delete(visiting, node)
+
+		result := node
+		if len(upstream) > 0 {
+			sort.Strings(upstream)
+			result = upstream[0] + "." + node
+		}
+		if len(upstream) > 1 {
+			encoded, _ := json.Marshal(upstream)
+			result = fmt.Sprintf("MERGE.%x.%s", sha256.Sum256(encoded), result)
+		}
+		sequences[node] = result
+		return result
+	}
+
+	for i := range nodes {
+		nodes[i].FromPNS = prefix + sequence(getNodeFromKey(nodes[i]))
+		nodes[i].ToPNS = prefix + sequence(getNodeToKey(nodes[i]))
 	}
 }
 
@@ -1520,429 +1499,168 @@ func (p *Project) StartConverged() error {
 	return p.startWithRetry()
 }
 
-type rulesetInboundEdge struct {
-	fromType string
-	fromID   string
-	fromPNS  string
-	toPNS    string
+var ErrReloadBusy = errors.New("runtime did not quiesce for hot reload")
+
+const hotReloadTimeout = 30 * time.Second
+
+type reloadRuntime interface {
+	PauseProcessing(context.Context) (func(), error)
+	Start() error
+	StopAfterReload() error
 }
 
-type rulesetSwapPlan struct {
-	pns              string
-	oldRuleset       *rules_engine.Ruleset
-	newRuleset       *rules_engine.Ruleset
-	upstreamBackup   map[string]*chan map[string]interface{}
-	downstreamBackup map[string]*chan map[string]interface{}
+// replaceRuntime starts the replacement with its readers paused. If the old
+// runtime cannot finish its work, it resumes and keeps serving the same queues.
+func replaceRuntime(ctx context.Context, old, replacement reloadRuntime, publish func()) error {
+	resumeReplacement, err := replacement.PauseProcessing(ctx)
+	if err != nil {
+		return fmt.Errorf("pause replacement: %w", err)
+	}
+	defer resumeReplacement()
+
+	if err := replacement.Start(); err != nil {
+		_ = replacement.StopAfterReload()
+		return fmt.Errorf("start replacement: %w", err)
+	}
+
+	resumeOld, err := old.PauseProcessing(ctx)
+	if err != nil {
+		_ = replacement.StopAfterReload()
+		return fmt.Errorf("%w: %w", ErrReloadBusy, err)
+	}
+	defer resumeOld()
+
+	// The retiring workers are idle. Keep them paused until they have exited.
+	if err := old.StopAfterReload(); err != nil {
+		logger.Error("Failed to clean up retired runtime", "error", err)
+	}
+	publish()
+	return nil
 }
 
-type agentInboundEdge struct {
-	fromType string
-	fromID   string
-	fromPNS  string
-	toPNS    string
-}
-
-type agentSwapPlan struct {
-	pns              string
-	oldAgent         *agent.Agent
-	newAgent         *agent.Agent
-	upstreamBackup   map[string]*chan map[string]interface{}
-	downstreamBackup map[string]*chan map[string]interface{}
-}
-
-func (p *Project) collectRulesetPNSByID(rulesetID string) map[string]struct{} {
-	targetPNS := make(map[string]struct{})
+func (p *Project) reloadTargets(componentType, componentID string) []string {
+	targets := make(map[string]struct{})
 	for _, node := range p.FlowNodes {
-		if node.ToType == "RULESET" && node.ToID == rulesetID && node.ToInit {
-			targetPNS[node.ToPNS] = struct{}{}
+		if node.ToType == componentType && node.ToID == componentID && node.ToInit {
+			targets[node.ToPNS] = struct{}{}
 		}
-		if node.FromType == "RULESET" && node.FromID == rulesetID && node.FromInit {
-			targetPNS[node.FromPNS] = struct{}{}
-		}
-	}
-	return targetPNS
-}
-
-func (p *Project) hasSharedPNS(targetPNS map[string]struct{}) bool {
-	for pns := range targetPNS {
-		if CalculateRefCount(pns, p.Id) > 0 {
-			return true
+		if node.FromType == componentType && node.FromID == componentID && node.FromInit {
+			targets[node.FromPNS] = struct{}{}
 		}
 	}
-	return false
-}
-
-func (p *Project) collectInboundEdges(targetPNS map[string]struct{}) []rulesetInboundEdge {
-	edges := make([]rulesetInboundEdge, 0)
-	for _, node := range p.FlowNodes {
-		if node.ToType != "RULESET" {
-			continue
-		}
-		if _, ok := targetPNS[node.ToPNS]; !ok {
-			continue
-		}
-		edges = append(edges, rulesetInboundEdge{
-			fromType: node.FromType,
-			fromID:   node.FromID,
-			fromPNS:  node.FromPNS,
-			toPNS:    node.ToPNS,
-		})
+	pns := make([]string, 0, len(targets))
+	for key := range targets {
+		pns = append(pns, key)
 	}
-	return edges
+	sort.Strings(pns)
+	return pns
 }
 
-func (p *Project) disconnectRulesetInboundEdges(edges []rulesetInboundEdge) {
-	for _, e := range edges {
-		switch e.fromType {
-		case "INPUT":
-			SafeDeleteInputDownstream(e.fromID, e.toPNS)
-		case "RULESET":
-			SafeDeletePNSRulesetDownstream(e.fromPNS, e.toPNS)
-		case "AGENT":
-			SafeDeleteAgentDownstream(e.fromPNS, e.toPNS)
-		}
+func (p *Project) recordHotReload(op common.OperationType, idKey, id, source string, count int, err error) {
+	if common.GetRedisClient() == nil {
+		return
 	}
-}
-
-func (p *Project) reconnectRulesetInboundEdges(edges []rulesetInboundEdge) {
-	for _, e := range edges {
-		ch, exists := p.MsgChannels[e.toPNS]
-		if !exists || ch == nil {
-			continue
-		}
-		switch e.fromType {
-		case "INPUT":
-			SafeSetInputDownstream(e.fromID, e.toPNS, ch)
-		case "RULESET":
-			SafeSetPNSRulesetDownstream(e.fromPNS, e.toPNS, ch)
-		case "AGENT":
-			SafeSetAgentDownstream(e.fromPNS, e.toPNS, ch)
-		}
+	status := "success"
+	message := ""
+	if err != nil {
+		status, message = "failed", err.Error()
 	}
+	common.RecordProjectOperation(op, p.Id, status, message, map[string]interface{}{
+		"node_id": common.GetNodeID(), "triggered_by": source, idKey: id, "instance_count": count,
+	})
 }
 
-func (p *Project) collectAgentPNSByID(agentID string) map[string]struct{} {
-	targetPNS := make(map[string]struct{})
-	for _, node := range p.FlowNodes {
-		if node.ToType == "AGENT" && node.ToID == agentID && node.ToInit {
-			targetPNS[node.ToPNS] = struct{}{}
-		}
-		if node.FromType == "AGENT" && node.FromID == agentID && node.FromInit {
-			targetPNS[node.FromPNS] = struct{}{}
-		}
-	}
-	return targetPNS
-}
-
-func (p *Project) collectAgentInboundEdges(targetPNS map[string]struct{}) []agentInboundEdge {
-	edges := make([]agentInboundEdge, 0)
-	for _, node := range p.FlowNodes {
-		if node.ToType != "AGENT" {
-			continue
-		}
-		if _, ok := targetPNS[node.ToPNS]; !ok {
-			continue
-		}
-		edges = append(edges, agentInboundEdge{
-			fromType: node.FromType,
-			fromID:   node.FromID,
-			fromPNS:  node.FromPNS,
-			toPNS:    node.ToPNS,
-		})
-	}
-	return edges
-}
-
-func (p *Project) disconnectAgentInboundEdges(edges []agentInboundEdge) {
-	for _, e := range edges {
-		switch e.fromType {
-		case "INPUT":
-			SafeDeleteInputDownstream(e.fromID, e.toPNS)
-		case "RULESET":
-			SafeDeletePNSRulesetDownstream(e.fromPNS, e.toPNS)
-		case "AGENT":
-			SafeDeleteAgentDownstream(e.fromPNS, e.toPNS)
-		}
-	}
-}
-
-func (p *Project) reconnectAgentInboundEdges(edges []agentInboundEdge) {
-	for _, e := range edges {
-		ch, exists := p.MsgChannels[e.toPNS]
-		if !exists || ch == nil {
-			continue
-		}
-		switch e.fromType {
-		case "INPUT":
-			SafeSetInputDownstream(e.fromID, e.toPNS, ch)
-		case "RULESET":
-			SafeSetPNSRulesetDownstream(e.fromPNS, e.toPNS, ch)
-		case "AGENT":
-			SafeSetAgentDownstream(e.fromPNS, e.toPNS, ch)
-		}
-	}
-}
-
-func (p *Project) waitForAgentDrain(agentID string, targetPNS map[string]struct{}) {
-	checkInterval := 100 * time.Millisecond
-	ticker := time.NewTicker(checkInterval)
-	defer ticker.Stop()
-
-	logger.Info("Waiting for agent drain before hot reload", "project", p.Id, "agent", agentID, "instances", len(targetPNS))
-
-	for {
-		allDrained := true
-		pendingMessages := 0
-
-		for pns := range targetPNS {
-			oldAgent, ok := GetPNSAgent(pns)
-			if !ok || oldAgent == nil {
-				continue
-			}
-			for _, ch := range oldAgent.UpStream {
-				if ch == nil {
-					continue
-				}
-				if chLen := len(*ch); chLen > 0 {
-					pendingMessages += chLen
-					allDrained = false
-				}
-			}
-		}
-
-		if allDrained {
-			logger.Info("Agent drain completed", "project", p.Id, "agent", agentID)
-			return
-		}
-
-		logger.Debug("Waiting for agent pending messages to drain",
-			"project", p.Id,
-			"agent", agentID,
-			"pending_messages", pendingMessages)
-		<-ticker.C
-	}
-}
-
-// HotReloadRuleset swaps all running PNS instances of a ruleset in this project without restarting the project.
-// It fully stops old ruleset instances to ensure cleanup and prevent memory leaks.
-func (p *Project) HotReloadRuleset(rulesetID string, triggeredBy string) (err error) {
+// HotReloadRuleset replaces each live instance while retaining all its routes,
+// including routes owned by other projects that use the same instance.
+func (p *Project) HotReloadRuleset(rulesetID, triggeredBy string) (err error) {
 	common.ProjectOperationMu.Lock()
 	defer common.ProjectOperationMu.Unlock()
 
 	if p.Status != common.StatusRunning {
 		return nil
 	}
-
 	template, exists := GetRuleset(rulesetID)
 	if !exists || template == nil {
 		return fmt.Errorf("ruleset template not found: %s", rulesetID)
 	}
-
-	targetPNS := p.collectRulesetPNSByID(rulesetID)
-	if len(targetPNS) == 0 {
-		return nil
-	}
-	if p.hasSharedPNS(targetPNS) {
-		return fmt.Errorf("ruleset %s uses a PNS shared by another project; full restart required", rulesetID)
-	}
+	targets := p.reloadTargets("RULESET", rulesetID)
+	ctx, cancel := context.WithTimeout(context.Background(), hotReloadTimeout)
+	defer cancel()
 	defer func() {
-		status := "success"
-		errMsg := ""
-		if err != nil {
-			status = "failed"
-			errMsg = err.Error()
-		}
-		details := map[string]interface{}{
-			"node_id":        common.GetNodeID(),
-			"triggered_by":   triggeredBy,
-			"ruleset_id":     rulesetID,
-			"instance_count": len(targetPNS),
-		}
-		common.RecordProjectOperation(common.OpTypeRulesetHotReload, p.Id, status, errMsg, details)
+		p.recordHotReload(common.OpTypeRulesetHotReload, "ruleset_id", rulesetID, triggeredBy, len(targets), err)
 	}()
 
-	swapPlans := make([]rulesetSwapPlan, 0, len(targetPNS))
-	for pns := range targetPNS {
-		oldRS, ok := GetPNSRuleset(pns)
-		if !ok || oldRS == nil {
+	for _, pns := range targets {
+		old, ok := GetPNSRuleset(pns)
+		if !ok || old == nil {
 			return fmt.Errorf("pns ruleset not found: %s", pns)
 		}
-		newRS, newErr := rules_engine.NewFromExisting(template, pns)
-		if newErr != nil {
-			return fmt.Errorf("failed to build new ruleset instance for %s: %w", pns, newErr)
+		if old.Status == common.StatusRunning && old.RawConfig == template.RawConfig {
+			continue
 		}
 
-		upstreamBackup := make(map[string]*chan map[string]interface{}, len(oldRS.UpStream))
-		for k, ch := range oldRS.UpStream {
-			upstreamBackup[k] = ch
-		}
-		downstreamBackup := oldRS.CopyDownstream()
-
-		swapPlans = append(swapPlans, rulesetSwapPlan{
-			pns:              pns,
-			oldRuleset:       oldRS,
-			newRuleset:       newRS,
-			upstreamBackup:   upstreamBackup,
-			downstreamBackup: downstreamBackup,
-		})
-	}
-
-	inboundEdges := p.collectInboundEdges(targetPNS)
-	p.disconnectRulesetInboundEdges(inboundEdges)
-	activatedPNS := make(map[string]struct{}, len(swapPlans))
-
-	defer func() {
+		replacement, err := rules_engine.NewFromExisting(template, pns)
 		if err != nil {
-			// Release all newly created ruleset instances that did not successfully take over.
-			for _, plan := range swapPlans {
-				if _, activated := activatedPNS[plan.pns]; !activated && plan.newRuleset != nil {
-					plan.newRuleset.SetStatus(common.StatusError, fmt.Errorf("discarding ruleset instance after hot reload failure"))
-					_ = plan.newRuleset.Stop()
-				}
-			}
-
-			// If any step fails before the final successful reconnect, restore inbound routing.
-			p.reconnectRulesetInboundEdges(inboundEdges)
+			return fmt.Errorf("build ruleset %s: %w", pns, err)
 		}
-	}()
-
-	for _, plan := range swapPlans {
-		stopErr := plan.oldRuleset.Stop()
-		if stopErr != nil {
-			err = fmt.Errorf("failed to stop old ruleset %s: %w", plan.pns, stopErr)
-			return err
+		replacement.UpStream = old.UpStream
+		for key, ch := range old.CopyDownstream() {
+			replacement.SetDownstream(key, ch)
 		}
-
-		// Bind channels preserved from old instance so new instance keeps the same project routing.
-		plan.newRuleset.UpStream = plan.upstreamBackup
-		plan.newRuleset.ResetDownstream()
-		for k, ch := range plan.downstreamBackup {
-			plan.newRuleset.SetDownstream(k, ch)
+		if err := replaceRuntime(ctx, old, replacement, func() {
+			SetPNSRuleset(pns, replacement)
+			p.Rulesets[pns] = replacement
+		}); err != nil {
+			return fmt.Errorf("reload ruleset %s: %w", pns, err)
 		}
-
-		startErr := plan.newRuleset.Start()
-		if startErr != nil {
-			err = fmt.Errorf("failed to start new ruleset %s: %w", plan.pns, startErr)
-			return err
-		}
-
-		SetPNSRuleset(plan.pns, plan.newRuleset)
-		p.Rulesets[plan.pns] = plan.newRuleset
-		activatedPNS[plan.pns] = struct{}{}
 	}
-
-	p.reconnectRulesetInboundEdges(inboundEdges)
-	logger.Info("Ruleset hot reload completed", "project", p.Id, "ruleset", rulesetID, "triggered_by", triggeredBy, "instances", len(swapPlans))
 	return nil
 }
 
-// HotReloadAgent swaps all running PNS instances of an agent in this project without restarting the project.
-func (p *Project) HotReloadAgent(agentID string, triggeredBy string) (err error) {
+// HotReloadAgent preserves queued messages while it waits for in-flight work.
+func (p *Project) HotReloadAgent(agentID, triggeredBy string) (err error) {
 	common.ProjectOperationMu.Lock()
 	defer common.ProjectOperationMu.Unlock()
 
 	if p.Status != common.StatusRunning {
 		return nil
 	}
-
 	template, exists := GetAgent(agentID)
 	if !exists || template == nil {
 		return fmt.Errorf("agent template not found: %s", agentID)
 	}
-
-	targetPNS := p.collectAgentPNSByID(agentID)
-	if len(targetPNS) == 0 {
-		return nil
-	}
-	if p.hasSharedPNS(targetPNS) {
-		return fmt.Errorf("agent %s uses a PNS shared by another project; full restart required", agentID)
-	}
+	targets := p.reloadTargets("AGENT", agentID)
+	ctx, cancel := context.WithTimeout(context.Background(), hotReloadTimeout)
+	defer cancel()
 	defer func() {
-		status := "success"
-		errMsg := ""
-		if err != nil {
-			status = "failed"
-			errMsg = err.Error()
-		}
-		details := map[string]interface{}{
-			"node_id":        common.GetNodeID(),
-			"triggered_by":   triggeredBy,
-			"agent_id":       agentID,
-			"instance_count": len(targetPNS),
-		}
-		common.RecordProjectOperation(common.OpTypeAgentHotReload, p.Id, status, errMsg, details)
+		p.recordHotReload(common.OpTypeAgentHotReload, "agent_id", agentID, triggeredBy, len(targets), err)
 	}()
 
-	swapPlans := make([]agentSwapPlan, 0, len(targetPNS))
-	for pns := range targetPNS {
-		oldAgent, ok := GetPNSAgent(pns)
-		if !ok || oldAgent == nil {
+	for _, pns := range targets {
+		old, ok := GetPNSAgent(pns)
+		if !ok || old == nil {
 			return fmt.Errorf("pns agent not found: %s", pns)
 		}
-		newAgent, newErr := agent.NewFromExisting(template, pns)
-		if newErr != nil {
-			return fmt.Errorf("failed to build new agent instance for %s: %w", pns, newErr)
+		if old.Status == common.StatusRunning && old.RawConfig == template.RawConfig {
+			continue
 		}
-		newAgent.ProjectID = oldAgent.ProjectID
 
-		upstreamBackup := make(map[string]*chan map[string]interface{}, len(oldAgent.UpStream))
-		for k, ch := range oldAgent.UpStream {
-			upstreamBackup[k] = ch
-		}
-		downstreamBackup := oldAgent.CopyDownstream()
-
-		swapPlans = append(swapPlans, agentSwapPlan{
-			pns:              pns,
-			oldAgent:         oldAgent,
-			newAgent:         newAgent,
-			upstreamBackup:   upstreamBackup,
-			downstreamBackup: downstreamBackup,
-		})
-	}
-
-	inboundEdges := p.collectAgentInboundEdges(targetPNS)
-	p.disconnectAgentInboundEdges(inboundEdges)
-	p.waitForAgentDrain(agentID, targetPNS)
-	activatedPNS := make(map[string]struct{}, len(swapPlans))
-
-	defer func() {
+		replacement, err := agent.NewFromExisting(template, pns)
 		if err != nil {
-			for _, plan := range swapPlans {
-				if _, activated := activatedPNS[plan.pns]; !activated && plan.newAgent != nil {
-					plan.newAgent.SetStatus(common.StatusError, fmt.Errorf("discarding agent instance after hot reload failure"))
-					_ = plan.newAgent.Stop()
-				}
-			}
-			p.reconnectAgentInboundEdges(inboundEdges)
+			return fmt.Errorf("build agent %s: %w", pns, err)
 		}
-	}()
-
-	for _, plan := range swapPlans {
-		stopErr := plan.oldAgent.Stop()
-		if stopErr != nil {
-			err = fmt.Errorf("failed to stop old agent %s: %w", plan.pns, stopErr)
-			return err
+		replacement.ProjectID = old.ProjectID
+		replacement.UpStream = old.UpStream
+		for key, ch := range old.CopyDownstream() {
+			replacement.SetDownstream(key, ch)
 		}
-
-		plan.newAgent.UpStream = plan.upstreamBackup
-		plan.newAgent.ResetDownstream()
-		for k, ch := range plan.downstreamBackup {
-			plan.newAgent.SetDownstream(k, ch)
+		if err := replaceRuntime(ctx, old, replacement, func() {
+			SetPNSAgent(pns, replacement)
+			p.Agents[pns] = replacement
+		}); err != nil {
+			return fmt.Errorf("reload agent %s: %w", pns, err)
 		}
-
-		startErr := plan.newAgent.Start()
-		if startErr != nil {
-			err = fmt.Errorf("failed to start new agent %s: %w", plan.pns, startErr)
-			return err
-		}
-
-		SetPNSAgent(plan.pns, plan.newAgent)
-		p.Agents[plan.pns] = plan.newAgent
-		activatedPNS[plan.pns] = struct{}{}
 	}
-
-	p.reconnectAgentInboundEdges(inboundEdges)
-	logger.Info("Agent hot reload completed", "project", p.Id, "agent", agentID, "triggered_by", triggeredBy, "instances", len(swapPlans))
 	return nil
 }
 
@@ -2023,7 +1741,7 @@ func (p *Project) areAllComponentsRunning() bool {
 	}
 
 	// Check agent components
-	for _, a := range p.Agents {
+	for _, a := range p.GetProjectAgents() {
 		if a.Status != common.StatusRunning {
 			logger.Error("Agent component not running", "project", p.Id, "agent", a.Id, "status", a.Status)
 			return false
@@ -2137,16 +1855,13 @@ func (p *Project) stopComponentsForTesting(timeout time.Duration) error {
 
 func (p *Project) stopComponentsInternalWithTimeout(dataProcessingTimeout time.Duration) error {
 	var stopErrors []error
-	logger.Info("Step 1: Disconnecting inputs from downstream", "project", p.Id)
+	// Stop exclusively owned sources while their routes are still available.
+	// Shared sources keep serving the routes of other projects.
+	stopErrors = append(stopErrors, p.stopInputComponents()...)
 	p.disconnectInputsFromDownstream()
-
-	logger.Info("Step 2: Waiting for data to be fully processed through pipeline", "project", p.Id, "timeout", dataProcessingTimeout)
-	p.waitForCompleteDataProcessingWithTimeout(dataProcessingTimeout)
-
-	logger.Info("Step 3: Stopping input components", "project", p.Id)
-	inputErrors := p.stopInputComponents()
-	if len(inputErrors) > 0 {
-		stopErrors = append(stopErrors, inputErrors...)
+	p.cleanupRulesetChannel()
+	if err := p.waitForCompleteDataProcessingWithTimeout(dataProcessingTimeout); err != nil {
+		stopErrors = append(stopErrors, err)
 	}
 
 	if !p.Testing {
@@ -2349,75 +2064,52 @@ func (p *Project) stopInputComponents() []error {
 	return stopErrors
 }
 
-// waitForCompleteDataProcessing waits for all data to be fully processed through the pipeline
-// This includes waiting for channels to empty AND thread pools to complete all tasks
-func (p *Project) waitForCompleteDataProcessing() {
-	p.waitForCompleteDataProcessingWithTimeout(60 * time.Second)
-}
-
-// waitForCompleteDataProcessingWithTimeout waits for all data to be fully processed with a given timeout
-func (p *Project) waitForCompleteDataProcessingWithTimeout(timeout time.Duration) {
+// waitForCompleteDataProcessingWithTimeout checks outstanding work before outputs are stopped.
+func (p *Project) waitForCompleteDataProcessingWithTimeout(timeout time.Duration) error {
 	overallTimeout := time.After(timeout)
-	checkInterval := 100 * time.Millisecond
-	ticker := time.NewTicker(checkInterval)
+	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
 
-	logger.Info("Waiting for complete data processing", "project", p.Id, "timeout", timeout)
+	channels := make([]*chan map[string]interface{}, 0, len(p.MsgChannels))
+	for pns, ch := range p.MsgChannels {
+		if CalculateRefCount(pns, p.Id) == 0 {
+			channels = append(channels, ch)
+		}
+	}
+	var idleSince time.Time
 
 	for {
+		pending := 0
+		for _, ch := range channels {
+			pending += len(*ch)
+		}
+		var running int64
+		for pns, rs := range p.GetProjectRulesets() {
+			if CalculateRefCount(pns, p.Id) == 0 {
+				running += int64(rs.GetRunningTaskCount())
+			}
+		}
+		for pns, a := range p.GetProjectAgents() {
+			if CalculateRefCount(pns, p.Id) == 0 {
+				running += a.GetRunningTaskCount()
+			}
+		}
+
+		if pending == 0 && running == 0 {
+			if len(channels) == 0 || (!idleSince.IsZero() && time.Since(idleSince) >= time.Second) {
+				return nil
+			}
+			if idleSince.IsZero() {
+				idleSince = time.Now()
+			}
+		} else {
+			idleSince = time.Time{}
+		}
+
 		select {
 		case <-overallTimeout:
-			logger.Info("Data processing wait timeout reached", "project", p.Id)
-			return
+			return fmt.Errorf("timed out draining project %s after %s", p.Id, timeout)
 		case <-ticker.C:
-			allProcessed := true
-
-			// Check all channels for remaining messages
-			channelCount := 0
-			messagesRemaining := 0
-			for _, ch := range p.MsgChannels {
-				channelCount++
-				chLen := len(*ch)
-				if chLen > 0 {
-					messagesRemaining += chLen
-					allProcessed = false
-				}
-			}
-
-			if !allProcessed {
-				logger.Debug("Still processing channel messages",
-					"project", p.Id,
-					"channels", channelCount,
-					"pending_messages", messagesRemaining)
-				continue
-			}
-
-			// Check ruleset running tasks
-			rulesets := p.GetProjectRulesets()
-			totalRunningTasks := 0
-			for _, rs := range rulesets {
-				if CalculateRefCount(rs.ProjectNodeSequence, p.Id) == 0 {
-					runningTasks := rs.GetRunningTaskCount()
-					if runningTasks > 0 {
-						totalRunningTasks += runningTasks
-						allProcessed = false
-					}
-				}
-			}
-
-			if !allProcessed {
-				logger.Debug("Still processing ruleset tasks",
-					"project", p.Id,
-					"running_tasks", totalRunningTasks)
-				continue
-			}
-
-			if allProcessed {
-				logger.Info("All data processing completed", "project", p.Id)
-				// Simple final grace period
-				time.Sleep(1 * time.Second)
-				return
-			}
 		}
 	}
 }

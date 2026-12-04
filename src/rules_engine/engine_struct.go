@@ -162,6 +162,7 @@ type Ruleset struct {
 	DownStream   map[string]*chan map[string]interface{}
 	downstreamMu sync.RWMutex
 
+	work     common.PipelineWork
 	stopChan chan struct{} // Control channel for Start/Stop
 	antsPool *ants.Pool    // Ants thread pool
 
@@ -314,7 +315,7 @@ type PluginArg struct {
 // Threshold defines aggregation and counting logic for a rule.
 // It supports grouping by fields, time-based ranges, and different counting methods.
 type Threshold struct {
-	ID             string              `xml:"id,attr"`       // ID for referencing in checklist conditions
+	ID             string              `xml:"id,attr"` // ID for referencing in checklist conditions
 	group_by       string              // Field to group by; populated by the custom parser
 	GroupByList    map[string][]string // Parsed group by fields
 	Range          string              `xml:"range,attr"` // Time range for aggregation
