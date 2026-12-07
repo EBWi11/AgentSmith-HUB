@@ -99,6 +99,14 @@ func SIMDEnhancedNCS_END(data string, ruleData string) (res bool, hitData string
 
 // SIMDEnhancedExecuteCheckNode optimizes the check node execution with SIMD
 func (r *Ruleset) SIMDEnhancedExecuteCheckNode(checkNode *CheckNodes, data map[string]interface{}, ruleCache map[string]common.CheckCoreCache) bool {
+	if checkNode.Type == "REGEX" {
+		return r.executeCheckNode(checkNode, data, ruleCache)
+	}
+	for _, value := range checkNode.DelimiterFieldList {
+		if hasFromRawPrefix(value) {
+			return r.executeCheckNode(checkNode, data, ruleCache)
+		}
+	}
 	// Handle OR logic with SIMD batch operations
 	if checkNode.Logic == "OR" && len(checkNode.DelimiterFieldList) > 1 {
 		return r.simdExecuteORLogic(checkNode, data, ruleCache)
@@ -122,17 +130,7 @@ func (r *Ruleset) simdExecuteORLogic(checkNode *CheckNodes, data map[string]inte
 
 	simdOps := GetSIMDOperations()
 
-	// Prepare patterns for batch processing
-	patterns := make([]string, 0, len(checkNode.DelimiterFieldList))
-	for _, v := range checkNode.DelimiterFieldList {
-		var checkNodeValue string
-		if hasFromRawPrefix(v) {
-			checkNodeValue = GetRuleValueFromRawFromCache(ruleCache, v, data)
-		} else {
-			checkNodeValue = v
-		}
-		patterns = append(patterns, checkNodeValue)
-	}
+	patterns := checkNode.DelimiterFieldList
 
 	// Choose the appropriate SIMD operation based on check type
 	var operation CompareOperation
@@ -180,17 +178,7 @@ func (r *Ruleset) simdExecuteANDLogic(checkNode *CheckNodes, data map[string]int
 
 	simdOps := GetSIMDOperations()
 
-	// Prepare patterns for batch processing
-	patterns := make([]string, 0, len(checkNode.DelimiterFieldList))
-	for _, v := range checkNode.DelimiterFieldList {
-		var checkNodeValue string
-		if hasFromRawPrefix(v) {
-			checkNodeValue = GetRuleValueFromRawFromCache(ruleCache, v, data)
-		} else {
-			checkNodeValue = v
-		}
-		patterns = append(patterns, checkNodeValue)
-	}
+	patterns := checkNode.DelimiterFieldList
 
 	// Choose the appropriate SIMD operation based on check type
 	var operation CompareOperation

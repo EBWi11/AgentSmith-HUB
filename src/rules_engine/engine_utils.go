@@ -95,22 +95,20 @@ func RedisFRQClassify(tmpKey string, groupByKey string, rangeInt int, threshold 
 func (r *Ruleset) LocalCacheFRQClassify(tmpKey string, groupByKey string, rangeInt int, threshold int) (bool, error) {
 	if keys, ok := r.CacheForClassify.Get(groupByKey); ok {
 		// keys is already a copy (returned by Get), safe to mutate
-		count := len(keys) + 1
 		for key := range keys {
 			if _, okk := r.Cache.Get(key); !okk {
-				count--
 				delete(keys, key)
 			}
 		}
 
-		if count > threshold {
+		keys[tmpKey] = true
+		if len(keys) > threshold {
 			for key := range keys {
 				r.Cache.Del(key)
 			}
 			r.CacheForClassify.Del(groupByKey)
 			return true, nil
 		}
-		keys[tmpKey] = true
 		r.CacheForClassify.SetWithTTL(groupByKey, keys, time.Duration(rangeInt*2)*time.Second)
 		r.Cache.SetWithTTL(tmpKey, 1, time.Duration(rangeInt)*time.Second)
 		return false, nil
@@ -159,22 +157,12 @@ func GetPluginRealArgs(args []*PluginArg, data map[string]interface{}, cache map
 	return res
 }
 
-func GetRuleValueFromRawFromCache(cache map[string]common.CheckCoreCache, checkKey string, data map[string]interface{}) string {
+func getRuleValueFromRaw(cache map[string]common.CheckCoreCache, checkKey string, data map[string]interface{}) (string, bool) {
 	checkKey = normalizeDynamicRefKey(checkKey)
-	tmpRes, ok := cache[checkKey]
-	if ok {
-		return tmpRes.Data
-	} else {
-		checkKeyList := common.StringToList(checkKey[FromRawSymbolLen:])
-		res, exist := common.GetCheckData(data, checkKeyList)
-		typedRes, _ := common.GetCheckDataWithType(data, checkKeyList)
-		cache[checkKey] = common.CheckCoreCache{
-			Exist:     exist,
-			Data:      res,
-			TypedData: typedRes,
-		}
-		return res
+	if entry, ok := cache[checkKey]; ok {
+		return entry.Data, entry.Exist
 	}
+	return GetCheckDataFromCache(cache, checkKey, data, common.StringToList(checkKey[FromRawSymbolLen:]))
 }
 
 // replaceFromRawPlaceholders scans the input string and replaces all occurrences of

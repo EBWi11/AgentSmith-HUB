@@ -315,6 +315,7 @@ type CheckNodes struct {
 	DelimiterFieldList []string
 	Value              string `xml:",chardata"`
 	Regex              *regexp.Regex
+	DelimiterRegex     map[string]*regexp.Regex
 
 	Plugin     *plugin.Plugin
 	PluginArgs []*PluginArg
@@ -819,28 +820,6 @@ func validateStandaloneCheck(checkNode *CheckNodes, xmlContent, ruleID string, r
 		})
 	}
 
-	// Validate specific check types
-	if checkNode.Type == "REGEX" {
-		nodeValue := strings.TrimSpace(checkNode.Value)
-		if nodeValue == "" {
-			result.IsValid = false
-			result.Errors = append(result.Errors, ValidationError{
-				Line:    checkLine,
-				Message: "REGEX check value cannot be empty",
-				Detail:  fmt.Sprintf("Rule ID: %s", ruleID),
-			})
-		} else {
-			if _, err := regexp.Compile(nodeValue); err != nil {
-				result.IsValid = false
-				result.Errors = append(result.Errors, ValidationError{
-					Line:    checkLine,
-					Message: "Invalid regex pattern",
-					Detail:  fmt.Sprintf("Rule ID: %s, Error: %s", ruleID, err.Error()),
-				})
-			}
-		}
-	}
-
 	// Validate plugin check
 	if checkNode.Type == "PLUGIN" {
 		nodeValue := strings.TrimSpace(checkNode.Value)
@@ -962,28 +941,6 @@ func validateChecklist(checklist *Checklist, xmlContent, ruleID string, ruleInde
 			}
 		}
 
-		// Validate specific node types
-		if node.Type == "REGEX" {
-			nodeValue := strings.TrimSpace(node.Value)
-			if nodeValue == "" {
-				result.IsValid = false
-				result.Errors = append(result.Errors, ValidationError{
-					Line:    nodeLine,
-					Message: "REGEX node value cannot be empty",
-					Detail:  fmt.Sprintf("Rule ID: %s", ruleID),
-				})
-			} else {
-				if _, err := regexp.Compile(nodeValue); err != nil {
-					result.IsValid = false
-					result.Errors = append(result.Errors, ValidationError{
-						Line:    nodeLine,
-						Message: fmt.Sprintf("Invalid regex pattern: %s", err.Error()),
-						Detail:  fmt.Sprintf("Rule ID: %s", ruleID),
-					})
-				}
-			}
-		}
-
 		// Validate logic and delimiter consistency
 		if node.Logic != "" && node.Delimiter == "" {
 			result.IsValid = false
@@ -1086,16 +1043,13 @@ func validateChecklist(checklist *Checklist, xmlContent, ruleID string, ruleInde
 		}
 	}
 
-	// Validate condition expression if present
-	if hasCondition {
-		if _, _, ok := ConditionRegex.Find(strings.TrimSpace(checklist.Condition)); !ok {
-			result.IsValid = false
-			result.Errors = append(result.Errors, ValidationError{
-				Line:    findElementInRule(xmlContent, ruleID, "<checklist", ruleIndex, 0),
-				Message: "Invalid condition expression",
-				Detail:  fmt.Sprintf("Rule ID: %s, Condition: %s", ruleID, checklist.Condition),
-			})
-		}
+	if err := checklist.validateConditionReferences(); err != nil {
+		result.IsValid = false
+		result.Errors = append(result.Errors, ValidationError{
+			Line:    findElementInRule(xmlContent, ruleID, "<checklist", ruleIndex, 0),
+			Message: err.Error(),
+			Detail:  fmt.Sprintf("Rule ID: %s, Condition: %s", ruleID, checklist.Condition),
+		})
 	}
 }
 
@@ -1917,7 +1871,7 @@ func Verify(path string, raw string) error {
 		return fmt.Errorf("failed to read ruleset configuration: %w", err)
 	}
 
-	valiRes, err := ValidateWithDetails("", string(raw))
+	valiRes, err := ValidateWithDetails("", string(rawRuleset))
 	if err != nil {
 		return fmt.Errorf("failed to validate resource: %w", err)
 	}
@@ -2407,14 +2361,8 @@ func RulesetBuild(ruleset *Ruleset) error {
 				return errors.New("checklist must have at least one check node or threshold node: " + rule.ID)
 			}
 
-			if strings.TrimSpace(checklist.Condition) != "" {
-				if _, _, ok := ConditionRegex.Find(strings.TrimSpace(checklist.Condition)); ok {
-					checklist.ConditionAST = GetAST(strings.TrimSpace(checklist.Condition))
-					checklist.ConditionMap = make(map[string]bool, len(checklist.CheckNodes)+len(checklist.ThresholdNodes))
-					checklist.ConditionFlag = true
-				} else {
-					return errors.New("checklist condition is not a valid expression")
-				}
+			if err := checklist.prepareCondition(); err != nil {
+				return fmt.Errorf("checklist in rule %q: %w", rule.ID, err)
 			}
 
 			// Process check nodes in this checklist
@@ -2726,14 +2674,8 @@ func RulesetBuild(ruleset *Ruleset) error {
 		for id, iterator := range rule.IteratorMap {
 			for j := range iterator.Checklists {
 				cl := &iterator.Checklists[j]
-				if strings.TrimSpace(cl.Condition) != "" {
-					if _, _, ok := ConditionRegex.Find(strings.TrimSpace(cl.Condition)); ok {
-						cl.ConditionAST = GetAST(strings.TrimSpace(cl.Condition))
-						cl.ConditionMap = make(map[string]bool, len(cl.CheckNodes)+len(cl.ThresholdNodes))
-						cl.ConditionFlag = true
-					} else {
-						return errors.New("checklist condition is not a valid expression")
-					}
+				if err := cl.prepareCondition(); err != nil {
+					return fmt.Errorf("iterator checklist in rule %q: %w", rule.ID, err)
 				}
 				for k := range cl.CheckNodes {
 					node := &cl.CheckNodes[k]
@@ -2888,14 +2830,8 @@ func RulesetBuild(ruleset *Ruleset) error {
 				// Process checklists in the event
 				for j := range eventDef.Checklists {
 					cl := &eventDef.Checklists[j]
-					if strings.TrimSpace(cl.Condition) != "" {
-						if _, _, ok := ConditionRegex.Find(strings.TrimSpace(cl.Condition)); ok {
-							cl.ConditionAST = GetAST(strings.TrimSpace(cl.Condition))
-							cl.ConditionMap = make(map[string]bool, len(cl.CheckNodes)+len(cl.ThresholdNodes))
-							cl.ConditionFlag = true
-						} else {
-							return fmt.Errorf("invalid checklist condition in event '%s' of rule '%s'", eventID, rule.ID)
-						}
+					if err := cl.prepareCondition(); err != nil {
+						return fmt.Errorf("checklist in event %q of rule %q: %w", eventID, rule.ID, err)
 					}
 					for k := range cl.CheckNodes {
 						node := &cl.CheckNodes[k]
@@ -3049,6 +2985,58 @@ func RulesetBuild(ruleset *Ruleset) error {
 	return nil
 }
 
+func (cl *Checklist) compileCondition() error {
+	condition := strings.TrimSpace(cl.Condition)
+	if condition == "" {
+		return nil
+	}
+	if _, _, ok := ConditionRegex.Find(condition); !ok {
+		return fmt.Errorf("invalid checklist condition %q", condition)
+	}
+	ast := GetAST(condition)
+	if ast.Err != nil {
+		return fmt.Errorf("invalid checklist condition %q: %w", condition, ast.Err)
+	}
+	cl.ConditionAST = ast
+	cl.ConditionFlag = true
+	return nil
+}
+
+func (cl *Checklist) validateConditionReferences() error {
+	if !cl.ConditionFlag {
+		return nil
+	}
+	ids := make(map[string]bool, len(cl.CheckNodes)+len(cl.ThresholdNodes))
+	for _, node := range cl.CheckNodes {
+		ids[node.ID] = true
+	}
+	for i, threshold := range cl.ThresholdNodes {
+		id := threshold.ID
+		if id == "" {
+			id = fmt.Sprintf("threshold_%d", i)
+		}
+		ids[id] = true
+	}
+	for _, token := range cl.ConditionAST.Tokens {
+		if token.Type == Literal && !ids[token.Data] {
+			return fmt.Errorf("unknown checklist condition reference %q", token.Data)
+		}
+	}
+	return nil
+}
+
+func (cl *Checklist) prepareCondition() error {
+	if cl.ConditionAST == nil {
+		if err := cl.compileCondition(); err != nil {
+			return err
+		}
+	}
+	if cl.ConditionFlag {
+		cl.ConditionMap = make(map[string]bool, len(cl.CheckNodes)+len(cl.ThresholdNodes))
+	}
+	return cl.validateConditionReferences()
+}
+
 // processCheckNode handles the common logic for processing check nodes
 func processCheckNode(node *CheckNodes, checklist *Checklist, ruleID string) error {
 	node.FieldList = common.StringToList(strings.TrimSpace(node.Field))
@@ -3136,15 +3124,6 @@ func processCheckNode(node *CheckNodes, checklist *Checklist, ruleID string) err
 		return errors.New("unknown check node type: " + node.Type + ", rule id: " + ruleID)
 	}
 
-	// Compile regex if needed
-	if node.Type == "REGEX" {
-		var err error
-		node.Regex, err = regexp.Compile(node.Value)
-		if err != nil {
-			return err
-		}
-	}
-
 	if node.Logic != "" || node.Delimiter != "" {
 		if node.Logic == "" {
 			return errors.New("logic cannot be empty: " + ruleID)
@@ -3165,6 +3144,38 @@ func processCheckNode(node *CheckNodes, checklist *Checklist, ruleID string) err
 		}
 	}
 
+	if node.Type == "REGEX" && node.Regex == nil && node.DelimiterRegex == nil {
+		return node.compileRegexValues()
+	}
+	return nil
+}
+
+func (node *CheckNodes) compileRegexValues() error {
+	values := []string{node.Value}
+	if node.Delimiter != "" {
+		values = strings.Split(node.Value, node.Delimiter)
+		if len(values) == 1 {
+			return errors.New("REGEX check value does not contain delimiter")
+		}
+		node.DelimiterRegex = make(map[string]*regexp.Regex, len(values))
+	}
+	for _, value := range values {
+		if value == "" {
+			return errors.New("REGEX check value cannot be empty")
+		}
+		if hasFromRawPrefix(value) {
+			continue
+		}
+		compiled, err := regexp.Compile(value)
+		if err != nil {
+			return fmt.Errorf("invalid regex pattern %q: %w", value, err)
+		}
+		if node.DelimiterRegex != nil {
+			node.DelimiterRegex[value] = compiled
+		} else {
+			node.Regex = compiled
+		}
+	}
 	return nil
 }
 

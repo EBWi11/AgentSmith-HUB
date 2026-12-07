@@ -8,8 +8,6 @@ import (
 	"io"
 	"strconv"
 	"strings"
-
-	regexp "github.com/BurntSushi/rure-go"
 )
 
 // XMLDecoder is a wrapper around xml.Decoder that tracks line numbers
@@ -135,14 +133,10 @@ func ParseRuleset(rawRuleset []byte) (*Ruleset, error) {
 							if condition == "" {
 								return nil, fmt.Errorf("checklist condition cannot be empty at line %d", elementLine)
 							}
-							// Validate condition syntax
-							if _, _, ok := ConditionRegex.Find(condition); !ok {
-								return nil, fmt.Errorf("checklist condition is not a valid expression: %s at line %d", condition, elementLine)
-							}
 							currentChecklist.Condition = condition
-							currentChecklist.ConditionFlag = true
-							currentChecklist.ConditionAST = GetAST(condition)
-							currentChecklist.ConditionMap = make(map[string]bool)
+							if err := currentChecklist.compileCondition(); err != nil {
+								return nil, fmt.Errorf("%w at line %d", err, elementLine)
+							}
 						}
 					}
 				}
@@ -431,13 +425,12 @@ func parseIteratorChecklist(element xml.StartElement, decoder *XMLDecoder, eleme
 	for _, attr := range element.Attr {
 		if attr.Name.Local == "condition" {
 			condition := strings.TrimSpace(attr.Value)
-			if condition != "" {
-				// Validate condition syntax early
-				if _, _, ok := ConditionRegex.Find(condition); !ok {
-					return checklist, fmt.Errorf("checklist condition is not a valid expression: %s at line %d", condition, elementLine)
-				}
-				checklist.Condition = condition
-				checklist.ConditionFlag = true
+			if condition == "" {
+				return checklist, fmt.Errorf("checklist condition cannot be empty at line %d", elementLine)
+			}
+			checklist.Condition = condition
+			if err := checklist.compileCondition(); err != nil {
+				return checklist, fmt.Errorf("%w at line %d", err, elementLine)
 			}
 		}
 	}
@@ -473,6 +466,9 @@ func parseIteratorChecklist(element xml.StartElement, decoder *XMLDecoder, eleme
 			if t.Name.Local == "checklist" {
 				if len(checklist.CheckNodes) == 0 && len(checklist.ThresholdNodes) == 0 {
 					return checklist, fmt.Errorf("checklist must have at least one check node or threshold node at line %d", elementLine)
+				}
+				if err := checklist.validateConditionReferences(); err != nil {
+					return checklist, fmt.Errorf("%w at line %d", err, elementLine)
 				}
 				return checklist, nil
 			}
@@ -688,6 +684,13 @@ func parseCheckNode(element xml.StartElement, decoder *XMLDecoder, elementLine i
 			if checkType == "" {
 				return checkNode, fmt.Errorf("check type cannot be empty at line %d", elementLine)
 			}
+			// Normalize the substring aliases used by bundled rules.
+			switch checkType {
+			case "EXCL":
+				checkType = "NI"
+			case "CONTAINS":
+				checkType = "INCL"
+			}
 			checkNode.Type = checkType
 		case "field":
 			field := strings.TrimSpace(attr.Value)
@@ -700,10 +703,10 @@ func parseCheckNode(element xml.StartElement, decoder *XMLDecoder, elementLine i
 			checkNode.ID = strings.TrimSpace(attr.Value)
 		case "logic":
 			logic := strings.TrimSpace(attr.Value)
-			if logic != "" && logic != "OR" && logic != "AND" {
+			checkNode.Logic = strings.ToUpper(logic)
+			if checkNode.Logic != "" && checkNode.Logic != "OR" && checkNode.Logic != "AND" {
 				return checkNode, fmt.Errorf("check logic must be 'OR' or 'AND', got '%s' at line %d", logic, elementLine)
 			}
-			checkNode.Logic = logic
 		case "delimiter":
 			checkNode.Delimiter = attr.Value
 		}
@@ -732,14 +735,6 @@ func parseCheckNode(element xml.StartElement, decoder *XMLDecoder, elementLine i
 			checkNode.Value = value
 		case xml.EndElement:
 			if t.Name.Local == "check" {
-				// Additional validation
-				if checkNode.Type == "REGEX" && checkNode.Value != "" {
-					// Validate regex pattern
-					if _, err := regexp.Compile(checkNode.Value); err != nil {
-						return checkNode, fmt.Errorf("invalid regex pattern at line %d: %v", elementLine, err)
-					}
-				}
-
 				if checkNode.Type == "PLUGIN" && checkNode.Value != "" {
 					// Validate plugin call syntax
 					pluginName, args, isNegated, err := ParseCheckNodePluginCall(checkNode.Value)
@@ -770,6 +765,11 @@ func parseCheckNode(element xml.StartElement, decoder *XMLDecoder, elementLine i
 				}
 				if checkNode.Logic == "" && checkNode.Delimiter != "" {
 					return checkNode, fmt.Errorf("logic cannot be empty when delimiter is specified at line %d", elementLine)
+				}
+				if checkNode.Type == "REGEX" {
+					if err := checkNode.compileRegexValues(); err != nil {
+						return checkNode, fmt.Errorf("%w at line %d", err, elementLine)
+					}
 				}
 
 				return checkNode, nil

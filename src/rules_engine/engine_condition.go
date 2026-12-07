@@ -1,9 +1,7 @@
 package rules_engine
 
 import (
-	"errors"
 	"fmt"
-	"regexp"
 	"strings"
 )
 
@@ -11,8 +9,6 @@ const (
 	Literal = iota
 	Operator
 )
-
-var SRegex = regexp.MustCompile("\\s")
 
 type ReCepToken struct {
 	Data  string
@@ -81,18 +77,28 @@ func (u UnaryExprAST) toStr() string {
 	)
 }
 
-func (a *ReCepAST) getNextToken() *ReCepToken {
+func (a *ReCepAST) getNextToken() {
 	a.currIndex++
 	if a.currIndex < len(a.Tokens) {
 		a.currTok = a.Tokens[a.currIndex]
-		return &a.currTok
+		return
 	}
-	return nil
+	a.currTok = ReCepToken{Type: -1}
 }
 
 func (a *ReCepAST) ParseExpression() ExprAST {
 	lhs := a.parsePrimary()
-	return a.parseBinOpRHS(0, lhs)
+	// Checklist AND and OR have equal precedence and associate to the left.
+	for lhs != nil && a.currTok.Type == Operator && (a.currTok.Data == "&" || a.currTok.Data == "|") {
+		op := a.currTok.Data
+		a.getNextToken()
+		rhs := a.parsePrimary()
+		if rhs == nil {
+			return nil
+		}
+		lhs = BinaryExprAST{Op: op, Lhs: lhs, Rhs: rhs}
+	}
+	return lhs
 }
 
 func (a *ReCepAST) parseNumber() NumberExprAST {
@@ -101,13 +107,6 @@ func (a *ReCepAST) parseNumber() NumberExprAST {
 	}
 	a.getNextToken()
 	return n
-}
-
-func (a *ReCepAST) getTokPrecedence() int {
-	if a.currTok.Type == Operator && a.currTok.Data != "(" && a.currTok.Data != ")" {
-		return 1
-	}
-	return -1
 }
 
 func (a *ReCepAST) parsePrimary() ExprAST {
@@ -122,10 +121,7 @@ func (a *ReCepAST) parsePrimary() ExprAST {
 				return nil
 			}
 			if a.currTok.Data != ")" {
-				a.Err = errors.New(
-					fmt.Sprintf("want ')' but get %s\n%s",
-						a.currTok.Data,
-						ErrPos(a.Ori, a.currTok.Index)))
+				a.Err = fmt.Errorf("expected ')' after parenthesized condition")
 				return nil
 			}
 			a.getNextToken()
@@ -141,49 +137,17 @@ func (a *ReCepAST) parsePrimary() ExprAST {
 				Op:      "!",
 				Operand: operand,
 			}
-		} else {
-			return a.parseNumber()
-		}
-	default:
-		return nil
-	}
-}
-
-func (a *ReCepAST) parseBinOpRHS(execPrev int, lhs ExprAST) ExprAST {
-	for {
-		tokPrev := a.getTokPrecedence()
-		if tokPrev < execPrev {
-			return lhs
-		}
-		binOp := a.currTok.Data
-		if a.getNextToken() == nil {
-			return lhs
-		}
-		rhs := a.parsePrimary()
-		if rhs == nil {
-			return nil
-		}
-		nextPrev := a.getTokPrecedence()
-		if tokPrev < nextPrev {
-			rhs = a.parseBinOpRHS(tokPrev+1, rhs)
-			if rhs == nil {
-				return nil
-			}
-		}
-		lhs = BinaryExprAST{
-			Op:  binOp,
-			Lhs: lhs,
-			Rhs: rhs,
 		}
 	}
+	a.Err = fmt.Errorf("expected a checklist operand, got %q", a.currTok.Data)
+	return nil
 }
 
 func (a *ReCepAST) TokenParser(ori string) []ReCepToken {
 	res := make([]ReCepToken, 0, 10)
 	ori = strings.ReplaceAll(ori, "(", " ( ")
 	ori = strings.ReplaceAll(ori, ")", " ) ")
-	ori = strings.ReplaceAll(ori, "not", " not ")
-	tokenList := SRegex.Split(ori, -1)
+	tokenList := strings.Fields(ori)
 
 	for i, v := range tokenList {
 		if strings.ToLower(v) == "and" {
@@ -262,11 +226,15 @@ func (a *ReCepAST) DelTokenVal() {
 func GetAST(ori string) *ReCepAST {
 	res := ReCepAST{
 		Ori:        ori,
-		currIndex:  0,
+		currIndex:  -1,
 		AllLiteral: make(map[string]bool, 3),
 	}
 	res.Tokens = res.TokenParser(res.Ori)
-	res.currTok = res.Tokens[0]
+	res.getNextToken()
 	res.ExprAST = res.ParseExpression()
+	if res.Err == nil && res.currIndex < len(res.Tokens) {
+		res.Err = fmt.Errorf("unexpected token %q after condition", res.currTok.Data)
+		res.ExprAST = nil
+	}
 	return &res
 }

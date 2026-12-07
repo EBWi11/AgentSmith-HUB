@@ -980,7 +980,7 @@ func (r *Ruleset) executeRuleOperations(rule *Rule, data map[string]interface{},
 				// For exclude rules, continue executing other operations
 			}
 		case T_Iterator:
-			iteratorResult := r.executeIterator(rule, op.ID, data, ruleCache)
+			iteratorResult := r.executeIterator(rule, op.ID, data)
 			if !iteratorResult {
 				ruleResult = false
 				// For detection rules, if iterator fails, stop execution
@@ -1093,42 +1093,19 @@ func (r *Ruleset) executeCheck(rule *Rule, operationID int, data map[string]inte
 
 // executeCheckNode executes a single check node
 func (r *Ruleset) executeCheckNode(checkNode *CheckNodes, data map[string]interface{}, ruleCache map[string]common.CheckCoreCache) bool {
-	var checkNodeValue string
-	var checkNodeValueFromRaw bool
-
 	switch checkNode.Logic {
 	case "":
-		if hasFromRawPrefix(checkNode.Value) {
-			checkNodeValue = GetRuleValueFromRawFromCache(ruleCache, checkNode.Value, data)
-			checkNodeValueFromRaw = true
-		} else {
-			checkNodeValue = checkNode.Value
-		}
-		return checkNodeLogic(r, checkNode, data, checkNodeValue, checkNodeValueFromRaw, ruleCache, r.RegexResultCache)
+		return checkNodeLogic(r, checkNode, data, checkNode.Value, ruleCache)
 	case "AND":
 		for _, v := range checkNode.DelimiterFieldList {
-			if hasFromRawPrefix(v) {
-				checkNodeValue = GetRuleValueFromRawFromCache(ruleCache, v, data)
-				checkNodeValueFromRaw = true
-			} else {
-				checkNodeValue = v
-				checkNodeValueFromRaw = false
-			}
-			if !checkNodeLogic(r, checkNode, data, checkNodeValue, checkNodeValueFromRaw, ruleCache, r.RegexResultCache) {
+			if !checkNodeLogic(r, checkNode, data, v, ruleCache) {
 				return false
 			}
 		}
 		return true
 	case "OR":
 		for _, v := range checkNode.DelimiterFieldList {
-			if hasFromRawPrefix(v) {
-				checkNodeValue = GetRuleValueFromRawFromCache(ruleCache, v, data)
-				checkNodeValueFromRaw = true
-			} else {
-				checkNodeValue = v
-				checkNodeValueFromRaw = false
-			}
-			if checkNodeLogic(r, checkNode, data, checkNodeValue, checkNodeValueFromRaw, ruleCache, r.RegexResultCache) {
+			if checkNodeLogic(r, checkNode, data, v, ruleCache) {
 				return true
 			}
 		}
@@ -2264,7 +2241,7 @@ func (r *Ruleset) executePlugin(rule *Rule, operationID int, dataCopy map[string
 }
 
 // executeIterator executes an iterator operation
-func (r *Ruleset) executeIterator(rule *Rule, operationID int, data map[string]interface{}, ruleCache map[string]common.CheckCoreCache) bool {
+func (r *Ruleset) executeIterator(rule *Rule, operationID int, data map[string]interface{}) bool {
 	iterator, exists := rule.IteratorMap[operationID]
 	if !exists {
 		return true
@@ -2310,9 +2287,12 @@ func (r *Ruleset) executeIterator(rule *Rule, operationID int, data map[string]i
 
 	successCount := 0
 	totalCount := len(iterateSlice)
+	// The same variable path can resolve to a different value on each item.
+	itemCache := make(map[string]common.CheckCoreCache)
 
 	// Iterate over each item in the array
 	for _, item := range iterateSlice {
+		clear(itemCache)
 		iterationContext := map[string]interface{}{iterator.Variable: item}
 
 		// Execute all check nodes and threshold nodes for this item
@@ -2321,7 +2301,7 @@ func (r *Ruleset) executeIterator(rule *Rule, operationID int, data map[string]i
 		// Execute check nodes
 		for i := range iterator.CheckNodes {
 			checkNode := &iterator.CheckNodes[i]
-			checkResult := r.executeCheckNode(checkNode, iterationContext, ruleCache)
+			checkResult := r.executeCheckNode(checkNode, iterationContext, itemCache)
 			if !checkResult {
 				itemResult = false
 				break // Early exit for this item if any check fails
@@ -2338,7 +2318,7 @@ func (r *Ruleset) executeIterator(rule *Rule, operationID int, data map[string]i
 				}
 
 				// Use iteration context so group_by/count_field can reference the iterator variable
-				thresholdResult := r.executeThreshold(tempRule, 1, iterationContext, ruleCache)
+				thresholdResult := r.executeThreshold(tempRule, 1, iterationContext, itemCache)
 				if !thresholdResult {
 					itemResult = false
 					break
@@ -2355,7 +2335,7 @@ func (r *Ruleset) executeIterator(rule *Rule, operationID int, data map[string]i
 				}
 
 				// Use iteration context so inner checks/thresholds evaluate against iterator variable only
-				checklistResult := r.executeCheckList(tempRule, 1, iterationContext, ruleCache)
+				checklistResult := r.executeCheckList(tempRule, 1, iterationContext, itemCache)
 				if !checklistResult {
 					itemResult = false
 					break
@@ -2459,7 +2439,7 @@ func orderedThresholdGroupByFields(threshold *Threshold) []string {
 }
 
 // checkNodeLogic executes the check logic for a single check node.
-func checkNodeLogic(r *Ruleset, checkNode *CheckNodes, data map[string]interface{}, checkNodeValue string, checkNodeValueFromRaw bool, ruleCache map[string]common.CheckCoreCache, regexResultCache *RegexResultCache) bool {
+func checkNodeLogic(r *Ruleset, checkNode *CheckNodes, data map[string]interface{}, checkNodeValue string, ruleCache map[string]common.CheckCoreCache) bool {
 	var checkListFlag = false
 
 	needCheckData, exist := common.GetCheckData(data, checkNode.FieldList)
@@ -2488,13 +2468,27 @@ func checkNodeLogic(r *Ruleset, checkNode *CheckNodes, data map[string]interface
 		return false
 	}
 
+	checkNodeValueFromRaw := hasFromRawPrefix(checkNodeValue)
+	if checkNodeValueFromRaw {
+		var found bool
+		checkNodeValue, found = getRuleValueFromRaw(ruleCache, checkNodeValue, data)
+		if !found {
+			return false
+		}
+	}
+
 	switch checkNode.Type {
 	case "REGEX":
 		if !checkNodeValueFromRaw {
-			// Static regex value - use result cache with pre-compiled regex for better performance
-			// This maintains the same behavior as original: REGEX(needCheckData, checkNode.Regex)
-			checkListFlag = CachedRegexMatchWithPrecompiled(regexResultCache, checkNode.Regex, checkNodeValue, needCheckData)
+			compiled := checkNode.Regex
+			if checkNode.DelimiterRegex != nil {
+				compiled = checkNode.DelimiterRegex[checkNodeValue]
+			}
+			checkListFlag = CachedRegexMatchWithPrecompiled(r.RegexResultCache, compiled, checkNodeValue, needCheckData)
 		} else {
+			if checkNodeValue == "" {
+				return false
+			}
 			// Dynamic regex from raw data - use compiled regex cache (no result caching)
 			// This maintains the same behavior as original
 			regex, err := GetCompiledRegex(checkNodeValue)
