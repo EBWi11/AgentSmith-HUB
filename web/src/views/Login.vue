@@ -1,10 +1,11 @@
 <template>
   <div class="flex items-center justify-center min-h-screen bg-gray-50">
     <div class="w-full max-w-md p-8 space-y-8 bg-white rounded-lg shadow-md">
-      <div>
-        <h2 class="text-3xl font-extrabold text-center text-gray-900">
-          Sign in to AgentSmith
-        </h2>
+      <div class="text-center">
+        <div class="flex h-14 items-center justify-center overflow-hidden">
+          <img src="/agentsmith-hub-logo.png" alt="AgentSmith HUB" width="2172" height="724" class="h-auto w-64 max-w-full">
+        </div>
+        <h1 class="mt-3 text-2xl font-bold text-gray-900">Sign in</h1>
       </div>
       <form class="mt-8 space-y-6" @submit.prevent="login">
         <div class="rounded-md shadow-sm -space-y-px">
@@ -92,4 +93,4 @@ export default {
     }
   }
 };
-</script> 
+</script>

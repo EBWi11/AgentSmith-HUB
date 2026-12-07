@@ -6,13 +6,13 @@
          ref="sidebarRef">
     <!-- Header with toggle button -->
     <div class="flex items-center justify-between px-3 pt-5 pb-3">
-      <div v-if="!props.collapsed" class="flex items-center flex-1 pl-6">
-        <router-link 
-          to="/app" 
-          class="text-lg font-bold text-gray-900 truncate hover:text-blue-600 transition-colors duration-200 cursor-pointer select-none"
+      <div v-if="!props.collapsed" class="min-w-0 flex-1 pr-3">
+        <router-link
+          to="/app"
+          class="flex h-9 w-52 max-w-full items-center overflow-hidden"
           title="Back to Dashboard"
         >
-          AgentSmith-HUB
+          <img src="/agentsmith-hub-logo.png" alt="AgentSmith HUB" width="2172" height="724" class="h-auto w-full">
         </router-link>
       </div>
 
