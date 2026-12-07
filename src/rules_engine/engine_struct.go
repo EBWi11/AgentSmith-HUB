@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	regexpgo "regexp"
 	"runtime"
@@ -2764,6 +2765,10 @@ func RulesetBuild(ruleset *Ruleset) error {
 			}
 			seq.WithinSec = withinSec
 			seq.WithinMs = int64(withinSec) * 1000
+			// A larger window cannot constrain a span between positive Unix nanosecond timestamps.
+			if int64(withinSec) <= math.MaxInt64/int64(time.Second) {
+				cepCondition.eventTimeWindow = time.Duration(withinSec) * time.Second
+			}
 
 			// Set GroupByID for state key prefix
 			seq.GroupByID = ruleset.RulesetID + ":" + rule.ID

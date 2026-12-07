@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
@@ -49,6 +50,74 @@ func TestRulesetTestRejectsNonObjectArrayItems(t *testing.T) {
 	if !strings.Contains(resp.Error, "data[1] must be an object") {
 		t.Fatalf("expected data item error, got %#v", resp)
 	}
+}
+
+func TestRulesetTestCEPEventTimeBatches(t *testing.T) {
+	content, err := os.ReadFile("../rules_engine/testdata/rulesets/cep_event_time_window.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture, err := os.ReadFile("../rules_engine/testdata/events/cep_event_time_batches.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var batches []struct {
+		Name           string           `json:"name"`
+		Data           []map[string]any `json:"data"`
+		Hits           int              `json:"hits"`
+		StartTimestamp string           `json:"start_timestamp"`
+	}
+	if err := json.Unmarshal(fixture, &batches); err != nil {
+		t.Fatal(err)
+	}
+	if len(batches) == 0 || len(batches[0].Data) < 2 || batches[0].Hits != 1 {
+		t.Fatal("expected the first batch to contain a complete sequence")
+	}
+
+	type match struct {
+		SequenceEvents map[string]map[string]any `json:"_sequence_events"`
+	}
+	e := echo.New()
+	run := func(t *testing.T, field string, events any, wantHits int) []match {
+		t.Helper()
+		body, err := json.Marshal(map[string]any{"content": string(content), field: events})
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodPost, "/test-ruleset-content", bytes.NewReader(body))
+		req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+		rec := httptest.NewRecorder()
+		if err := testRuleset(e.NewContext(req, rec)); err != nil {
+			t.Fatal(err)
+		}
+		var response struct {
+			Success bool    `json:"success"`
+			Timeout bool    `json:"timeout"`
+			Results []match `json:"results"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+			t.Fatal(err)
+		}
+		if rec.Code != http.StatusOK || !response.Success || response.Timeout || len(response.Results) != wantHits {
+			t.Fatalf("expected %d hits, got HTTP %d with %s", wantHits, rec.Code, rec.Body.String())
+		}
+		return response.Results
+	}
+
+	for _, batch := range batches {
+		t.Run(batch.Name, func(t *testing.T) {
+			results := run(t, "data", batch.Data, batch.Hits)
+			if batch.StartTimestamp != "" && results[0].SequenceEvents["start"]["timestamp"] != batch.StartTimestamp {
+				t.Fatalf("expected start event at %s, got %+v", batch.StartTimestamp, results[0].SequenceEvents["start"])
+			}
+		})
+	}
+	t.Run("datas_and_request_isolation", func(t *testing.T) {
+		for _, event := range batches[0].Data {
+			run(t, "data", event, 0)
+		}
+		run(t, "datas", batches[0].Data, batches[0].Hits)
+	})
 }
 
 func TestOutputContentTestUsesProvidedConfig(t *testing.T) {

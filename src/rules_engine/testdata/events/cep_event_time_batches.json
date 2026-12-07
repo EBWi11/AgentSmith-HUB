@@ -1,0 +1,52 @@
+[
+  {
+    "name": "exact_window_boundary",
+    "data": [
+      {"job_id": "job-1", "step": "start", "timestamp": "2026-12-07T10:00:00Z"},
+      {"job_id": "job-1", "step": "finish", "timestamp": "2026-12-07T10:00:30Z"}
+    ],
+    "hits": 1
+  },
+  {
+    "name": "one_millisecond_over_window",
+    "data": [
+      {"job_id": "job-1", "step": "start", "timestamp": "2026-12-07T10:00:00Z"},
+      {"job_id": "job-1", "step": "finish", "timestamp": "2026-12-07T10:00:30.001Z"}
+    ],
+    "hits": 0
+  },
+  {
+    "name": "historical_events_replayed_together",
+    "data": [
+      {"job_id": "job-1", "step": "start", "timestamp": "2026-12-07T10:00:00Z"},
+      {"job_id": "job-1", "step": "finish", "timestamp": "2026-12-07T10:10:00Z"}
+    ],
+    "hits": 0
+  },
+  {
+    "name": "out_of_order_arrival",
+    "data": [
+      {"job_id": "job-1", "step": "finish", "timestamp": "2026-12-07T10:00:20Z"},
+      {"job_id": "job-1", "step": "start", "timestamp": "2026-12-07T10:00:00Z"}
+    ],
+    "hits": 1
+  },
+  {
+    "name": "wrong_event_time_order",
+    "data": [
+      {"job_id": "job-1", "step": "start", "timestamp": "2026-12-07T10:00:20Z"},
+      {"job_id": "job-1", "step": "finish", "timestamp": "2026-12-07T10:00:00Z"}
+    ],
+    "hits": 0
+  },
+  {
+    "name": "later_start_fits",
+    "data": [
+      {"job_id": "job-1", "step": "start", "timestamp": "2026-12-07T10:00:00Z"},
+      {"job_id": "job-1", "step": "start", "timestamp": "2026-12-07T10:09:50Z"},
+      {"job_id": "job-1", "step": "finish", "timestamp": "2026-12-07T10:10:00Z"}
+    ],
+    "hits": 1,
+    "start_timestamp": "2026-12-07T10:09:50Z"
+  }
+]

@@ -1,0 +1,13 @@
+<root name="Event time window" type="DETECTION">
+    <rule id="window" name="Start then finish within 30 seconds">
+        <sequence within="30s" group_by="job_id" local_cache="true">
+            <event id="start" event_time="timestamp">
+                <check type="EQU" field="step">start</check>
+            </event>
+            <event id="finish" event_time="timestamp">
+                <check type="EQU" field="step">finish</check>
+            </event>
+            <condition>start -> finish</condition>
+        </sequence>
+    </rule>
+</root>

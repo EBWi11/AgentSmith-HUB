@@ -1433,7 +1433,7 @@ func (r *Ruleset) executeSequence(rule *Rule, operationID int, data map[string]i
 	r.applySequenceEventAppends(&seq, selectedMatchedEventIDs, seqEvalData, state, ruleCache)
 
 	// Step 5: Extract event timestamp
-	eventTimestamp := r.extractEventTimestamp(&seq, selectedMatchedEventIDs, data, ruleCache)
+	eventTimestamp, hasEventTime := r.extractEventTimestamp(&seq, selectedMatchedEventIDs, data, ruleCache)
 
 	// Step 6: Record stage matches
 	// For absence stages, recording a match means the absent event WAS observed,
@@ -1459,6 +1459,7 @@ func (r *Ruleset) executeSequence(rule *Rule, operationID int, data map[string]i
 		}
 		state.AddMatch(stageIdx, StageMatch{
 			Timestamp:          eventTimestamp,
+			HasEventTime:       hasEventTime,
 			Data:               dataSnapshot,
 			ValueRef:           valueRef,
 			MatchedEventIDsSet: bindingExists,
@@ -1467,9 +1468,7 @@ func (r *Ruleset) executeSequence(rule *Rule, operationID int, data map[string]i
 	}
 
 	// Step 7: Check if the sequence is now complete
-	if seq.Condition.CheckComplete(state) {
-		// Sequence completed - find the actual match path and build enriched data
-		path := seq.Condition.FindCompletionPath(state)
+	if path := seq.Condition.FindCompletionPath(state); path != nil {
 		enrichedData := r.buildSequenceResult(state, &seq, data, path)
 		r.cleanupStateValueRefs(state)
 		r.seqStateManager.DeleteState(stateKey)
@@ -1855,9 +1854,9 @@ func (r *Ruleset) hasEventGroupBy(seq *Sequence) bool {
 }
 
 // extractEventTimestamp extracts the event timestamp from data based on event_time configuration.
-// Returns unix nanoseconds. When event_time is not specified on the matched event(s), or the
-// field is missing or unparseable, uses the engine processing time (time at which the event is seen).
-func (r *Ruleset) extractEventTimestamp(seq *Sequence, matchedEventIDs []string, data map[string]interface{}, ruleCache map[string]common.CheckCoreCache) int64 {
+// Returns Unix nanoseconds and whether the timestamp came from the event. Missing or
+// unparseable event timestamps fall back to the engine's processing time for ordering.
+func (r *Ruleset) extractEventTimestamp(seq *Sequence, matchedEventIDs []string, data map[string]interface{}, ruleCache map[string]common.CheckCoreCache) (int64, bool) {
 	for _, eventID := range matchedEventIDs {
 		eventDef := seq.Events[eventID]
 		if eventDef.EventTime == "" {
@@ -1875,12 +1874,12 @@ func (r *Ruleset) extractEventTimestamp(seq *Sequence, matchedEventIDs []string,
 
 		ts := parseTimestampToNs(val)
 		if ts > 0 {
-			return ts
+			return ts, true
 		}
 	}
 
 	// No event_time set or parseable: use engine processing time (when the engine sees the event)
-	return time.Now().UnixNano()
+	return time.Now().UnixNano(), false
 }
 
 // parseTimestampToNs attempts to parse a timestamp string into unix nanoseconds.

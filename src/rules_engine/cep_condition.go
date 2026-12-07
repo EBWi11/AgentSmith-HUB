@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 )
 
 // ============================================================================
@@ -61,18 +62,20 @@ type CEPStage struct {
 
 // CEPCondition represents a fully parsed and flattened CEP condition.
 type CEPCondition struct {
-	Raw       string          // Original expression string
-	Stages    []CEPStage      // Ordered stages extracted from the -> chain
-	AllEvents map[string]bool // All event IDs referenced in the entire condition
+	Raw             string          // Original expression string
+	Stages          []CEPStage      // Ordered stages extracted from the -> chain
+	AllEvents       map[string]bool // All event IDs referenced in the entire condition
+	eventTimeWindow time.Duration   // Maximum span between the first and last matches when event_time is configured.
 }
 
 // --- State Types (for sequence tracking) ---
 
 // StageMatch records that a stage was satisfied by an event at a given time.
 type StageMatch struct {
-	Timestamp int64                  // Unix nanoseconds (from event_time or detection time)
-	Data      map[string]interface{} // Optional inline snapshot (used by Redis mode/fallback)
-	ValueRef  string                 // Optional external value-store reference (local cache mode)
+	Timestamp    int64                  // Unix nanoseconds (from event_time or detection time)
+	HasEventTime bool                   `json:"event_time,omitempty"` // Timestamp came from the configured event field.
+	Data         map[string]interface{} // Optional inline snapshot (used by Redis mode/fallback)
+	ValueRef     string                 // Optional external value-store reference (local cache mode)
 	// MatchedEventIDsSet indicates MatchedEventIDs has been intentionally resolved
 	// for this match (including the case of an empty binding).
 	MatchedEventIDsSet bool
@@ -607,282 +610,102 @@ func mergeEventIDs(a, b []string) []string {
 // Sequence Completion Check (Phase 3: verify temporal ordering)
 // ============================================================================
 
-// CheckComplete checks if the sequence is fully satisfied given the current state.
-// For each stage (in order), find a match whose timestamp is strictly after the
-// previous stage's match timestamp, verifying temporal ordering.
-//
-// Absence stages are handled specially:
-//   - An absence stage is satisfied when NO match exists for it with timestamp > prevTimestamp.
-//   - If an absence stage has any match with timestamp > prevTimestamp, the sequence
-//     is NOT complete (the absent event was observed).
-//
-// Uses memoization keyed on (stageIdx, prevTimestamp) to avoid exponential backtracking
-// in sequences with absence stages. Worst-case complexity: O(N * M) where N = stages, M = max matches per stage.
-//
-// Returns true if the entire sequence is satisfied.
+// CheckComplete reports whether the sequence can complete on the events seen so far.
 func (c *CEPCondition) CheckComplete(state *SequenceState) bool {
-	if state == nil || len(state.StageMatches) == 0 {
-		return false
-	}
-
-	memo := make(map[[2]int64]bool)
-	return c.checkCompleteFromStage(state, 0, 0, memo)
+	return c.FindCompletionPath(state) != nil
 }
 
-// checkCompleteFromStage recursively checks completion starting from stageIdx
-// with the constraint that all matches must have timestamp > prevTimestamp.
-// Uses memoization to prevent exponential backtracking in pathological cases.
-func (c *CEPCondition) checkCompleteFromStage(state *SequenceState, stageIdx int, prevTimestamp int64, memo map[[2]int64]bool) bool {
-	if stageIdx >= len(c.Stages) {
-		// All stages satisfied
-		return true
-	}
-
-	memoKey := [2]int64{int64(stageIdx), prevTimestamp}
-	if cached, found := memo[memoKey]; found {
-		return cached
-	}
-
-	stage := c.Stages[stageIdx]
-	var result bool
-
-	if stage.IsAbsent {
-		// Absence stage: check that NO match exists after prevTimestamp
-		matches, exists := state.StageMatches[stageIdx]
-		if exists {
-			for _, m := range matches {
-				if m.Timestamp > prevTimestamp {
-					// Absent event was observed -> sequence NOT complete
-					memo[memoKey] = false
-					return false
-				}
-			}
-		}
-		// No match found after prevTimestamp -> absence condition met for now.
-		// However, if all remaining stages (including this one) are absence stages,
-		// we cannot confirm them without a timeout — the absent event might still
-		// arrive within the time window. Defer to CheckAbsenceTimeout.
-		if !c.hasNonAbsenceStageAfter(stageIdx) {
-			memo[memoKey] = false
-			return false
-		}
-		// Continue to next stage with the same prevTimestamp
-		// (absence doesn't advance the time cursor)
-		result = c.checkCompleteFromStage(state, stageIdx+1, prevTimestamp, memo)
-	} else {
-		// Normal stage: find a match with timestamp > prevTimestamp that allows completion
-		matches, exists := state.StageMatches[stageIdx]
-		if !exists || len(matches) == 0 {
-			memo[memoKey] = false
-			return false
-		}
-
-		for _, m := range matches {
-			if m.Timestamp > prevTimestamp {
-				// Try this match and continue to next stage
-				if c.checkCompleteFromStage(state, stageIdx+1, m.Timestamp, memo) {
-					result = true
-					break
-				}
-			}
-		}
-	}
-
-	memo[memoKey] = result
-	return result
-}
-
-// CheckAbsenceTimeout checks if any absence stages have timed out (for deferred triggering).
-// This is called when the sequence has not completed normally but the time window has expired.
-// Returns true if the sequence should trigger due to absence timeout.
-//
-// Logic: find the furthest stage that has been reached. If the next stage is an
-// absence stage and the time window has expired, the absence is confirmed.
-// Uses memoization to prevent exponential backtracking.
+// CheckAbsenceTimeout reports whether a sequence can complete after its processing deadline.
 func (c *CEPCondition) CheckAbsenceTimeout(state *SequenceState, nowMs int64) bool {
+	return c.FindAbsenceCompletionPath(state, nowMs) != nil
+}
+
+// FindCompletionPath returns the selected matches for an immediately complete sequence.
+func (c *CEPCondition) FindCompletionPath(state *SequenceState) *CompletionPath {
+	if state == nil || len(state.StageMatches) == 0 {
+		return nil
+	}
+	return c.findCompletionPath(state, false)
+}
+
+// FindAbsenceCompletionPath allows trailing absence stages once the state deadline is reached.
+func (c *CEPCondition) FindAbsenceCompletionPath(state *SequenceState, nowMs int64) *CompletionPath {
 	if state == nil || nowMs < state.ExpiresAt {
+		return nil
+	}
+	return c.findCompletionPath(state, true)
+}
+
+type cepPathCursor struct {
+	stage             int
+	firstEventTime    int64
+	previousTimestamp int64
+}
+
+func (c *CEPCondition) findCompletionPath(state *SequenceState, allowTrailingAbsence bool) *CompletionPath {
+	var matchIndices map[int]int
+	// A later first match can make the same suffix fit within the window.
+	failed := make(map[cepPathCursor]struct{})
+	if c.matchPath(state, cepPathCursor{}, allowTrailingAbsence, &matchIndices, failed) {
+		return &CompletionPath{MatchIndices: matchIndices}
+	}
+	return nil
+}
+
+func (c *CEPCondition) matchPath(state *SequenceState, cursor cepPathCursor, allowTrailingAbsence bool, matchIndices *map[int]int, failed map[cepPathCursor]struct{}) bool {
+	if cursor.stage == len(c.Stages) {
+		*matchIndices = make(map[int]int)
+		return true
+	}
+	if _, seen := failed[cursor]; seen {
 		return false
 	}
 
-	// Check if we can complete the sequence with absence timeouts
-	memo := make(map[[2]int64]bool)
-	return c.checkAbsenceFromStage(state, 0, 0, nowMs, memo)
-}
+	stage := c.Stages[cursor.stage]
+	if stage.IsAbsent && !allowTrailingAbsence && !c.hasNonAbsenceStageAfter(cursor.stage) {
+		failed[cursor] = struct{}{}
+		return false
+	}
 
-// checkAbsenceFromStage recursively checks if the sequence can complete
-// considering that the time window has expired (absence stages auto-satisfy).
-// Uses memoization to prevent exponential backtracking.
-func (c *CEPCondition) checkAbsenceFromStage(state *SequenceState, stageIdx int, prevTimestamp int64, nowMs int64, memo map[[2]int64]bool) bool {
-	if stageIdx >= len(c.Stages) {
+	next := cursor
+	next.stage++
+	for i, match := range state.StageMatches[cursor.stage] {
+		if match.Timestamp <= cursor.previousTimestamp {
+			continue
+		}
+		if match.HasEventTime && cursor.firstEventTime != 0 && time.Duration(match.Timestamp-cursor.firstEventTime) > c.eventTimeWindow {
+			continue
+		}
+		if stage.IsAbsent {
+			failed[cursor] = struct{}{}
+			return false // An event within the window violates the absence condition.
+		}
+
+		candidate := next
+		if match.HasEventTime && cursor.firstEventTime == 0 && c.eventTimeWindow > 0 {
+			candidate.firstEventTime = match.Timestamp
+		}
+		candidate.previousTimestamp = match.Timestamp
+		if c.matchPath(state, candidate, allowTrailingAbsence, matchIndices, failed) {
+			(*matchIndices)[cursor.stage] = i
+			return true
+		}
+	}
+
+	// Absence does not move the timestamp cursor.
+	if stage.IsAbsent && c.matchPath(state, next, allowTrailingAbsence, matchIndices, failed) {
 		return true
 	}
-
-	memoKey := [2]int64{int64(stageIdx), prevTimestamp}
-	if cached, found := memo[memoKey]; found {
-		return cached
-	}
-
-	stage := c.Stages[stageIdx]
-	var result bool
-
-	if stage.IsAbsent {
-		// Absence stage at timeout: check that no match exists after prevTimestamp
-		matches, exists := state.StageMatches[stageIdx]
-		if exists {
-			for _, m := range matches {
-				if m.Timestamp > prevTimestamp {
-					// Absent event was observed -> cannot trigger
-					memo[memoKey] = false
-					return false
-				}
-			}
-		}
-		// Absence confirmed (timed out, event never appeared)
-		result = c.checkAbsenceFromStage(state, stageIdx+1, prevTimestamp, nowMs, memo)
-	} else {
-		// Normal stage: must have a match
-		matches, exists := state.StageMatches[stageIdx]
-		if !exists || len(matches) == 0 {
-			memo[memoKey] = false
-			return false
-		}
-
-		for _, m := range matches {
-			if m.Timestamp > prevTimestamp {
-				if c.checkAbsenceFromStage(state, stageIdx+1, m.Timestamp, nowMs, memo) {
-					result = true
-					break
-				}
-			}
-		}
-	}
-
-	memo[memoKey] = result
-	return result
+	failed[cursor] = struct{}{}
+	return false
 }
 
-// hasNonAbsenceStageAfter returns true if there is at least one non-absence stage
-// after the given stageIdx. Used to determine if trailing absence stages need
-// timeout confirmation rather than immediate completion.
 func (c *CEPCondition) hasNonAbsenceStageAfter(stageIdx int) bool {
 	for i := stageIdx + 1; i < len(c.Stages); i++ {
 		if !c.Stages[i].IsAbsent {
 			return true
 		}
 	}
-	return false
-}
-
-// ============================================================================
-// Completion Path (Phase 3b: find which matches were used)
-// ============================================================================
-
-// FindCompletionPath checks if the sequence is complete and returns the specific
-// match indices used for each non-absence stage. Returns nil if not complete.
-// Unlike CheckComplete, this does not use memoization (only called once when
-// CheckComplete already confirmed completion).
-func (c *CEPCondition) FindCompletionPath(state *SequenceState) *CompletionPath {
-	if state == nil || len(state.StageMatches) == 0 {
-		return nil
-	}
-	path := &CompletionPath{MatchIndices: make(map[int]int)}
-	if c.findPathFromStage(state, 0, 0, path) {
-		return path
-	}
-	return nil
-}
-
-func (c *CEPCondition) findPathFromStage(state *SequenceState, stageIdx int, prevTimestamp int64, path *CompletionPath) bool {
-	if stageIdx >= len(c.Stages) {
-		return true
-	}
-
-	stage := c.Stages[stageIdx]
-
-	if stage.IsAbsent {
-		matches, exists := state.StageMatches[stageIdx]
-		if exists {
-			for _, m := range matches {
-				if m.Timestamp > prevTimestamp {
-					return false
-				}
-			}
-		}
-		// Trailing absence needs timeout, not immediate completion.
-		if !c.hasNonAbsenceStageAfter(stageIdx) {
-			return false
-		}
-		return c.findPathFromStage(state, stageIdx+1, prevTimestamp, path)
-	}
-
-	// Normal stage
-	matches, exists := state.StageMatches[stageIdx]
-	if !exists || len(matches) == 0 {
-		return false
-	}
-
-	for i, m := range matches {
-		if m.Timestamp > prevTimestamp {
-			path.MatchIndices[stageIdx] = i
-			if c.findPathFromStage(state, stageIdx+1, m.Timestamp, path) {
-				return true
-			}
-			delete(path.MatchIndices, stageIdx)
-		}
-	}
-
-	return false
-}
-
-// FindAbsenceCompletionPath checks if the sequence can complete due to absence
-// timeout and returns the match indices used. Returns nil if not triggerable.
-func (c *CEPCondition) FindAbsenceCompletionPath(state *SequenceState, nowMs int64) *CompletionPath {
-	if state == nil || nowMs < state.ExpiresAt {
-		return nil
-	}
-	path := &CompletionPath{MatchIndices: make(map[int]int)}
-	if c.findAbsencePathFromStage(state, 0, 0, path) {
-		return path
-	}
-	return nil
-}
-
-func (c *CEPCondition) findAbsencePathFromStage(state *SequenceState, stageIdx int, prevTimestamp int64, path *CompletionPath) bool {
-	if stageIdx >= len(c.Stages) {
-		return true
-	}
-
-	stage := c.Stages[stageIdx]
-
-	if stage.IsAbsent {
-		matches, exists := state.StageMatches[stageIdx]
-		if exists {
-			for _, m := range matches {
-				if m.Timestamp > prevTimestamp {
-					return false
-				}
-			}
-		}
-		// Absence confirmed (timed out, event never appeared)
-		return c.findAbsencePathFromStage(state, stageIdx+1, prevTimestamp, path)
-	}
-
-	// Normal stage: must have a match
-	matches, exists := state.StageMatches[stageIdx]
-	if !exists || len(matches) == 0 {
-		return false
-	}
-
-	for i, m := range matches {
-		if m.Timestamp > prevTimestamp {
-			path.MatchIndices[stageIdx] = i
-			if c.findAbsencePathFromStage(state, stageIdx+1, m.Timestamp, path) {
-				return true
-			}
-			delete(path.MatchIndices, stageIdx)
-		}
-	}
-
 	return false
 }
 

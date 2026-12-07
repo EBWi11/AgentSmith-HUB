@@ -1592,15 +1592,28 @@ Example:
 
 #### Event Time and Out-of-Order Events
 
-By default, the engine uses processing time. Specify `event_time` to use the event's own timestamp, enabling correct ordering even when events arrive out of order:
+Use `event_time` on each event definition to read its timestamp, including for out-of-order arrivals. Omitted, missing, or invalid timestamps use the HUB's processing time.
 
 ```xml
 <event id="login" event_time="timestamp">
-    <!-- Engine reads the "timestamp" field from event data for ordering -->
+    <!-- Read the timestamp from each matching event -->
 </event>
 ```
 
-Supported formats: Unix epoch (seconds/milliseconds), ISO 8601, RFC 3339.
+Supported formats include Unix epoch (seconds or milliseconds), ISO 8601, and RFC 3339.
+
+The selected stage timestamps must increase. The span between the first and last timestamps read from events must be at most `within`. Processing-time fallback timestamps still determine order. An observed event with a timestamp beyond the event-time window is outside the scope of an absence check. State expiry and confirmation of trailing absence still follow the HUB's processing clock. A late event can only match while its sequence state is available.
+
+#### Test a Sequence with Multiple Events
+
+Use one JSON array in the ruleset test editor, or send it as `data` (or `datas`) in one test API request. Each request has independent sequence state.
+
+```json
+[
+  {"job_id": "job-1", "step": "start", "timestamp": "2026-12-07T10:00:00Z"},
+  {"job_id": "job-1", "step": "finish", "timestamp": "2026-12-07T10:00:20Z"}
+]
+```
 
 #### Runtime Observation: Sequence Completion Outputs
 
