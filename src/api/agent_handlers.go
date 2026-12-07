@@ -14,8 +14,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const NewAgentData = `model: gpt-4o-mini
-temperature: 0.1
+const NewAgentData = `model: ` + common.DefaultLLMModel + `
 max_tokens: 256
 
 system_prompt: |

@@ -372,10 +372,9 @@ AGENT 是数据管道中基于 LLM 的处理组件。**每条消息独立处理*
 #### 配置说明
 
 ```yaml
-model: gpt-4o-mini                # LLM 模型名称（OpenAI 兼容）
-temperature: 0.1                   # 采样温度
+model: gpt-6-luna                  # LLM 模型名称（OpenAI 兼容）
 max_tokens: 256                    # 单次 LLM 输出最大 token 数（若只输出少量字段可设小）
-token_limit_param: max_tokens      # max_tokens | max_completion_tokens | auto（默认: max_tokens）
+token_limit_param: auto            # max_tokens | max_completion_tokens | auto
 
 system_prompt: |                   # 发送给 LLM 的系统提示词
   你是安全分析员。仅输出分析字段的 JSON（如 llm_confidence、llm_analysis），这些字段会自动合并回原始事件。
@@ -400,10 +399,10 @@ memory_notes:
 
 | 字段 | 必填 | 说明 |
 |------|------|------|
-| `model` | 否 | LLM 模型标识。默认取决于 LLM 提供商配置。 |
-| `temperature` | 否 | 采样温度。默认 `0.3`。 |
+| `model` | 否 | LLM 模型标识。默认使用 HUB 的 `llm_model`，未配置时使用 `gpt-6-luna`。 |
+| `temperature` | 否 | 采样温度。省略时使用模型服务商的默认值。 |
 | `max_tokens` | 否 | LLM **输出**最大 token 数。默认 `4096`。 |
-| `token_limit_param` | 否 | `max_tokens` 写入 chat-completions 请求时使用的字段名：`max_tokens`（默认，经典 OpenAI 兼容 API）、`max_completion_tokens`（OpenAI o 系列 / gpt-5 / gpt-4.1 等）、或 `auto`（按模型名启发式推断）。 |
+| `token_limit_param` | 否 | Chat Completions 请求中的 token 上限字段。省略时，GPT-6 使用 `max_completion_tokens`，其他模型使用 `max_tokens`。设为 `auto` 后也会按名称识别 GPT-5、GPT-4.1 和 OpenAI o 系列。 |
 | `system_prompt` | **是** | 发给 LLM 的系统指令。建议让 LLM 只输出少量 JSON 字段，由框架合并到事件中。 |
 | `skills` | 否 | Skill ID 列表，为 Agent 提供工具和知识。 |
 | `tools` | 否 | `"all"` 暴露所有插件为工具；`[]` 或名称列表可限制。不需要工具时用 `[]` 可降低延迟。 |
@@ -506,8 +505,7 @@ memory_notes:
 #### 示例：告警审核 Agent
 
 ```yaml
-model: gpt-4o-mini
-temperature: 0.1
+model: gpt-6-luna
 max_tokens: 256
 
 system_prompt: |
@@ -729,9 +727,8 @@ llm_api_key: "sk-..."
 # 不填默认使用 https://api.openai.com/v1
 llm_base_url: "https://api.openai.com/v1"
 
-# 可选：全局默认模型，Agent 组件未指定 model 时使用此值
-# 不填时由各 Agent 的 model 字段独立控制
-llm_model: "gpt-4o-mini"
+# 可选：Agent 和 llm_call 未指定模型时使用的全局默认值
+llm_model: "gpt-6-luna"
 ```
 
 也可以通过环境变量覆盖（优先级高于 config.yaml）：
@@ -739,8 +736,10 @@ llm_model: "gpt-4o-mini"
 ```bash
 LLM_API_KEY=sk-...
 LLM_BASE_URL=https://api.openai.com/v1
-LLM_MODEL=gpt-4o-mini
+LLM_MODEL=gpt-6-luna
 ```
+
+HUB 通过 Chat Completions 调用 GPT-6 Luna 时会发送 `reasoning_effort: none`，以支持 Agent 调用函数工具并保留输出 token 预算。已有配置若显式指定 `gpt-4o-mini`，请更新 `model` 或 `llm_model`。如果 Agent 也显式指定了 `token_limit_param: max_tokens`，切换到 Luna 时请改为 `auto` 或 `max_completion_tokens`。
 
 #### 支持的 LLM 提供商
 

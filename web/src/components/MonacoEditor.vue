@@ -3843,10 +3843,10 @@ function getAgentCompletions(fullText, lineText, range, position) {
       .map(m => m[1]);
 
     const agentKeys = [
-      { key: 'model', doc: 'LLM model name (e.g. gpt-4o-mini)', snippet: 'model: ' },
+      { key: 'model', doc: 'LLM model name (e.g. gpt-6-luna)', snippet: 'model: ' },
       { key: 'temperature', doc: 'LLM temperature (0-1)', snippet: 'temperature: 0.3' },
       { key: 'max_tokens', doc: 'Max tokens per LLM response', snippet: 'max_tokens: 4096' },
-      { key: 'token_limit_param', doc: 'API field for max_tokens: max_tokens | max_completion_tokens | auto', snippet: 'token_limit_param: max_tokens' },
+      { key: 'token_limit_param', doc: 'API field for max_tokens: max_tokens | max_completion_tokens | auto', snippet: 'token_limit_param: auto' },
       { key: 'system_prompt', doc: 'System prompt for the agent', snippet: 'system_prompt: |\n  ' },
       { key: 'skills', doc: 'List of skill component IDs', snippet: 'skills:\n  - ' },
       { key: 'tools', doc: 'Plugin tools: "all" or list of plugin names', snippet: 'tools: all' },
@@ -3885,8 +3885,8 @@ function getAgentCompletions(fullText, lineText, range, position) {
   // token_limit_param value completion
   if (/^\s*token_limit_param:\s*/.test(lineText)) {
     [
-      { value: 'max_tokens', doc: 'Classic OpenAI-compatible APIs (default)' },
-      { value: 'max_completion_tokens', doc: 'OpenAI o-series / gpt-5 / gpt-4.1, etc.' },
+      { value: 'max_tokens', doc: 'Classic OpenAI-compatible APIs' },
+      { value: 'max_completion_tokens', doc: 'GPT-6, GPT-5, GPT-4.1 and OpenAI o-series' },
       { value: 'auto', doc: 'Pick from model name heuristics' },
     ].forEach(({ value, doc }) => {
       suggestions.push({

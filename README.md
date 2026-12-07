@@ -88,7 +88,7 @@ Agents are LLM-powered components that sit in the pipeline alongside rulesets. T
 
 ```yaml
 # Agent: AI-powered alert triage
-model: gpt-4o-mini
+model: gpt-6-luna
 system_prompt: |
   For each alert, add llm_confidence (0-1) and llm_analysis fields.
 skills:

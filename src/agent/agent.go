@@ -30,8 +30,9 @@ type AgentConfig struct {
 	MaxTokens   int     `yaml:"max_tokens"`
 	// TokenLimitParam selects which chat-completions field carries MaxTokens.
 	// YAML: token_limit_param
-	//   - "max_tokens" (default)      : classic OpenAI-compatible APIs
-	//   - "max_completion_tokens"     : OpenAI o-series / gpt-5 / gpt-4.1, etc.
+	//   - omitted                     : max_completion_tokens for GPT-6, max_tokens otherwise
+	//   - "max_tokens"                 : classic OpenAI-compatible APIs
+	//   - "max_completion_tokens"      : OpenAI reasoning models and other supported models
 	//   - "auto"                      : pick from model name heuristics
 	TokenLimitParam string      `yaml:"token_limit_param"`
 	SystemPrompt    string      `yaml:"system_prompt"`
@@ -441,9 +442,6 @@ func applyDefaults(cfg *AgentConfig) {
 	cfg.TokenLimitParam = strings.ToLower(strings.TrimSpace(cfg.TokenLimitParam))
 	switch cfg.TokenLimitParam {
 	case "", "max_tokens", "max_completion_tokens", "auto":
-		if cfg.TokenLimitParam == "" {
-			cfg.TokenLimitParam = "max_tokens"
-		}
 	default:
 		cfg.TokenLimitParam = "max_tokens"
 	}

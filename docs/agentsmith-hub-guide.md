@@ -372,10 +372,9 @@ AGENT is an LLM-powered processing component in the data pipeline. Each message 
 #### Configuration
 
 ```yaml
-model: gpt-4o-mini                # LLM model name (OpenAI-compatible)
-temperature: 0.1                   # Sampling temperature
+model: gpt-6-luna                  # LLM model name (OpenAI-compatible)
 max_tokens: 256                    # Max tokens per LLM response (keep small if output is only a few fields)
-token_limit_param: max_tokens      # max_tokens | max_completion_tokens | auto (default: max_tokens)
+token_limit_param: auto            # max_tokens | max_completion_tokens | auto
 
 system_prompt: |                   # System prompt sent to the LLM
   You are a security analyst. Output ONLY a JSON object with your analysis fields (e.g. llm_confidence, llm_analysis).
@@ -401,10 +400,10 @@ memory_notes:
 
 | Field | Required | Description |
 |-------|----------|-------------|
-| `model` | No | LLM model identifier. Default depends on your LLM provider config. |
-| `temperature` | No | Sampling temperature. Default `0.3`. |
+| `model` | No | LLM model identifier. Defaults to the HUB's `llm_model`, then `gpt-6-luna`. |
+| `temperature` | No | Sampling temperature. When omitted, the model provider supplies its default. |
 | `max_tokens` | No | Maximum tokens in LLM **output**. Default `4096`. |
-| `token_limit_param` | No | Which chat-completions field carries `max_tokens`: `max_tokens` (default, classic OpenAI-compatible APIs), `max_completion_tokens` (OpenAI o-series / gpt-5 / gpt-4.1, etc.), or `auto` (model-name heuristics). |
+| `token_limit_param` | No | Chat Completions token limit field. When omitted, HUB uses `max_completion_tokens` for GPT-6 and `max_tokens` for other models. Set `auto` to use model-name detection for GPT-5, GPT-4.1 and OpenAI o-series models as well. |
 | `system_prompt` | **Yes** | System instruction for the LLM. Prefer prompts that ask for a small JSON (e.g. 2–3 fields) so the agent merges into the event without re-emitting the whole payload. |
 | `skills` | No | List of skill IDs. Skills provide tools/knowledge to the agent. |
 | `tools` | No | `"all"` exposes all plugins as tools; `[]` or a list of names to limit. Use `[]` when the agent does not need tools to reduce latency. |
@@ -507,8 +506,7 @@ Legacy multiline string remains supported for backward compatibility, but new co
 #### Example: Alert Review Agent
 
 ```yaml
-model: gpt-4o-mini
-temperature: 0.1
+model: gpt-6-luna
 max_tokens: 256
 
 system_prompt: |
@@ -735,8 +733,8 @@ llm_api_key: "sk-..."
 # Defaults to https://api.openai.com/v1 when not set
 llm_base_url: "https://api.openai.com/v1"
 
-# Optional: global default model used by Agent components that don't specify their own model
-llm_model: "gpt-4o-mini"
+# Optional: global default model for Agents and llm_call when no model is specified
+llm_model: "gpt-6-luna"
 ```
 
 Environment variables override `config.yaml` values (higher priority):
@@ -744,8 +742,10 @@ Environment variables override `config.yaml` values (higher priority):
 ```bash
 LLM_API_KEY=sk-...
 LLM_BASE_URL=https://api.openai.com/v1
-LLM_MODEL=gpt-4o-mini
+LLM_MODEL=gpt-6-luna
 ```
+
+HUB sends `reasoning_effort: none` with GPT-6 Luna on Chat Completions so Agents can use function tools and preserve their output token budget. To migrate an existing configuration pinned to `gpt-4o-mini`, update `model` or `llm_model`. If an Agent also sets `token_limit_param: max_tokens` explicitly, change it to `auto` or `max_completion_tokens` when switching to Luna.
 
 #### Supported LLM Providers
 

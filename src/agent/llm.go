@@ -14,7 +14,6 @@ import (
 
 const (
 	defaultBaseURL   = "https://api.openai.com/v1"
-	defaultModel     = "gpt-4o-mini"
 	defaultMaxTokens = 4096
 	requestTimeout   = 120 * time.Second
 )
@@ -107,7 +106,7 @@ func ToolResultMessage(toolCallID, content string) Message {
 }
 
 // callChatWithTools performs a single tool-aware LLM call.
-// tokenLimitParam: "max_tokens" | "max_completion_tokens" | "auto" (see resolveTokenLimitField).
+// tokenLimitParam: "max_tokens" | "max_completion_tokens" | "auto" (see common.LLMTokenLimitField).
 // reasoningMode:
 //   - "disabled": never send provider-specific reasoning params
 //   - "enabled" : always send reasoning params for supported models
@@ -129,7 +128,7 @@ func callChatWithTools(model string, messages []Message, tools []ToolDefinition,
 	if model == "" {
 		model = strings.TrimSpace(common.Config.LLMModel)
 		if model == "" {
-			model = defaultModel
+			model = common.DefaultLLMModel
 		}
 	}
 	if maxTokens <= 0 {
@@ -141,7 +140,7 @@ func callChatWithTools(model string, messages []Message, tools []ToolDefinition,
 		"messages": messages,
 	}
 	if maxTokens > 0 {
-		reqBody[resolveTokenLimitField(model, tokenLimitParam)] = maxTokens
+		reqBody[common.LLMTokenLimitField(model, tokenLimitParam)] = maxTokens
 	}
 	if temperature > 0 {
 		// Only send temperature when explicitly configured; leaving it out
@@ -154,7 +153,10 @@ func callChatWithTools(model string, messages []Message, tools []ToolDefinition,
 
 	// Attach provider-specific reasoning / thinking parameters when requested.
 	reasoningMode = strings.ToLower(strings.TrimSpace(reasoningMode))
-	if shouldEnableKimiThinking(model, reasoningMode) {
+	if common.IsGPT6Luna(model) {
+		// Luna requires this effort for Chat Completions function calling.
+		reqBody["reasoning_effort"] = "none"
+	} else if shouldEnableKimiThinking(model, reasoningMode) {
 		thinking := map[string]interface{}{
 			"type": "enabled",
 		}
@@ -223,35 +225,6 @@ func callChatWithTools(model string, messages []Message, tools []ToolDefinition,
 		ReasoningContent: choice.Message.ReasoningContent,
 		ThinkingBlocks:   choice.Message.ThinkingBlocks,
 	}, nil
-}
-
-// resolveTokenLimitField picks the chat-completions field that carries the token limit.
-// Prefer explicit agent YAML (token_limit_param); "auto" falls back to model-name heuristics.
-func resolveTokenLimitField(model, param string) string {
-	switch strings.ToLower(strings.TrimSpace(param)) {
-	case "max_completion_tokens":
-		return "max_completion_tokens"
-	case "auto":
-		return tokenLimitFieldForModel(model)
-	default:
-		return "max_tokens"
-	}
-}
-
-// tokenLimitFieldForModel is used only when token_limit_param is "auto".
-func tokenLimitFieldForModel(model string) string {
-	m := strings.ToLower(strings.TrimSpace(model))
-	if i := strings.LastIndex(m, "/"); i >= 0 {
-		m = m[i+1:]
-	}
-	switch {
-	case strings.HasPrefix(m, "o1"), strings.HasPrefix(m, "o3"), strings.HasPrefix(m, "o4"):
-		return "max_completion_tokens"
-	case strings.HasPrefix(m, "gpt-5"), strings.HasPrefix(m, "gpt-4.1"):
-		return "max_completion_tokens"
-	default:
-		return "max_tokens"
-	}
 }
 
 // shouldEnableKimiThinking determines whether to attach Kimi-style "thinking" params.
