@@ -28,6 +28,9 @@
                 <div class="w-4 h-4 border-2 border-gray-300 border-t-transparent rounded-full animate-spin mr-2"></div>
                 Loading input nodes...
               </div>
+              <div v-else-if="inputNodesError" role="alert" class="text-sm text-red-700 mt-2">
+                {{ inputNodesError }}
+              </div>
               <div v-else-if="inputNodes.length === 0" class="text-sm text-gray-500 mt-2">
                 No input nodes available
               </div>
@@ -74,6 +77,15 @@
             </div>
             
             <div v-else class="space-y-6">
+              <div v-if="testResults.warning || testResults.timeout" role="status" class="bg-yellow-50 border-l-4 border-yellow-400 p-3 text-sm text-yellow-800">
+                {{ testResults.warning || 'The test timed out. Results may be incomplete.' }}
+              </div>
+              <ul v-if="testResults.runtime_errors?.length" role="alert" class="bg-red-50 border-l-4 border-red-500 p-3 text-sm text-red-700 space-y-1">
+                <li v-for="message in testResults.runtime_errors" :key="message">{{ message }}</li>
+              </ul>
+              <p v-if="Object.keys(outputResults).length === 0" class="text-sm text-gray-500">
+                No output nodes are configured for this project.
+              </p>
               <div v-for="(results, outputName) in outputResults" :key="outputName">
                 <div class="flex justify-between items-center mb-3">
                   <h5 class="font-medium text-gray-700 text-base">Output: {{ outputName }}</h5>
@@ -83,7 +95,7 @@
                 </div>
                 
                 <div v-if="results.length === 0" class="text-sm text-gray-500 italic bg-gray-50 p-3 rounded">
-                  No messages received yet. Output components send data to external systems in test mode.
+                  No messages reached this output.
                 </div>
                 
                 <div v-else class="space-y-4">
@@ -107,7 +119,7 @@
                     </svg>
                   </div>
                   <div class="ml-3">
-                    <p class="text-sm text-yellow-700">This project has pending changes. Test was performed using the pending version.</p>
+                    <p class="text-sm text-yellow-700">This test used draft configuration.</p>
                   </div>
                 </div>
               </div>
@@ -120,7 +132,7 @@
         <button 
           @click="runTest" 
           class="btn btn-test-project btn-md"
-          :disabled="testLoading || !selectedInputNode"
+          :disabled="testLoading || inputNodesLoading || !selectedInputNode"
         >
           <span v-if="testLoading" class="w-4 h-4 border-2 border-current border-t-transparent rounded-full animate-spin mr-2"></span>
           Run Test
@@ -134,7 +146,7 @@
 </template>
 
 <script setup>
-import { ref, watch, onMounted, computed, onUnmounted } from 'vue';
+import { ref, watch, onUnmounted } from 'vue';
 import { hubApi } from '../api';
 import MonacoEditor from './MonacoEditor.vue';
 import JsonViewer from './JsonViewer.vue';
@@ -155,7 +167,14 @@ const dataCache = useDataCacheStore();
 
 // Reactive state
 const showModal = ref(false);
-const inputData = ref('{\n  "timestamp": 1698765432,\n  "event_type": "login",\n  "user_id": "user123",\n  "source_ip": "192.168.1.100",\n  "success": true,\n  "device_info": {\n    "os": "Windows",\n    "browser": "Chrome",\n    "version": "96.0.4664.110"\n  }\n}');
+const defaultInputData = JSON.stringify({
+  timestamp: 1698765432,
+  event_type: 'login',
+  user_id: 'user123',
+  source_ip: '192.168.1.100',
+  success: true
+}, null, 2);
+const inputData = ref(defaultInputData);
 const testResults = ref({});
 const testLoading = ref(false);
 const testError = ref(null);
@@ -163,154 +182,73 @@ const testExecuted = ref(false);
 const selectedInputNode = ref('');
 const inputNodes = ref([]);
 const inputNodesLoading = ref(false);
+const inputNodesError = ref(null);
 const outputResults = ref({});
 const jsonError = ref(null);
 const jsonErrorLine = ref(null);
 
-// Debug info on mount
-onMounted(() => {
-  });
+let viewVersion = 0;
+let sampleVersion = 0;
 
-// Watch for prop changes
-watch(() => props.show, (newVal) => {
-    showModal.value = newVal;
-  if (newVal) {
-    // Reset state when opening modal
-    resetState();
-    // Add ESC key listener
-    document.addEventListener('keydown', handleEscKey);
-    // Fetch project input nodes
-    fetchProjectInputs();
-  } else {
-    // Remove ESC key listener
+watch(() => [props.show, props.projectId, props.projectContent], ([show, projectId, content]) => {
+  const version = ++viewVersion;
+  showModal.value = show;
+  if (!show) {
     document.removeEventListener('keydown', handleEscKey);
+    return;
   }
-}, { immediate: true });
 
-watch(() => props.projectId, (newVal, oldVal) => {
-    // Reset state when project changes
-  if (newVal !== oldVal) {
-    resetState();
-    // Fetch project input nodes for the new project
-    if (showModal.value) {
-      fetchProjectInputs();
-    }
-  }
-});
-
-// Save test data when it changes
-function onInputDataChange(newValue) {
-  if (props.projectId && newValue && newValue.trim() !== '') {
-    const cachedData = dataCache.getTestCache('projects', props.projectId) || {};
-    cachedData.inputData = newValue;
-    dataCache.setTestCache('projects', props.projectId, cachedData);
-  }
-}
-
-// Watch for input data changes and save to cache using unified cache
-watch(inputData, (newVal) => {
-  if (props.projectId && newVal) {
-    const cachedData = dataCache.getTestCache('projects', props.projectId) || {};
-    cachedData.inputData = newVal;
-    dataCache.setTestCache('projects', props.projectId, cachedData);
-  }
-});
-
-// Watch for selected input node changes and save to cache using unified cache
-watch(selectedInputNode, async (newVal, oldVal) => {
-  if (props.projectId && newVal && newVal !== oldVal) {
-    const cachedData = dataCache.getTestCache('projects', props.projectId) || {};
-    cachedData.selectedInputNode = newVal;
-    dataCache.setTestCache('projects', props.projectId, cachedData);
-    
-    // Only load sample data if we don't have cached input data for this input node
-    const hasCachedInputData = cachedData.inputData && cachedData.inputData.trim() !== '';
-    if (!hasCachedInputData) {
-      // Try to get sample data for the selected input
-      try {
-        // Ensure we don't duplicate the 'input.' prefix
-        const projectNodeSequence = newVal.startsWith('input.') ? newVal : `input.${newVal}`;
-        const sampleDataResponse = await hubApi.getSamplerData('input', projectNodeSequence);
-        if (sampleDataResponse && sampleDataResponse.input && Object.keys(sampleDataResponse.input).length > 0) {
-          // Extract the first sample data from the response
-          let firstSampleData = null;
-          for (const [flowPath, samples] of Object.entries(sampleDataResponse.input)) {
-            if (Array.isArray(samples) && samples.length > 0) {
-              // Take only the first sample from the first flow path that has data
-              const firstSample = samples[0];
-              if (firstSample && firstSample.data) {
-                firstSampleData = firstSample.data;
-                break; // Stop after finding the first sample
-              }
-            }
-          }
-          
-          if (firstSampleData) {
-            // Convert sample data to JSON string for the editor
-            const sampleJson = JSON.stringify(firstSampleData, null, 2);
-            inputData.value = sampleJson;
-            
-            // Update cache with the sample data
-            cachedData.inputData = sampleJson;
-            dataCache.setTestCache('projects', props.projectId, cachedData);
-          }
-        }
-      } catch (error) {
-        // If sample data fetch fails, provide default sample data
-        
-        // Provide default sample data based on input type
-        const defaultSampleData = {
-          "timestamp": Math.floor(Date.now() / 1000),
-          "event_type": "test_event",
-          "user_id": "test_user",
-          "source_ip": "192.168.1.100",
-          "success": true,
-          "device_info": {
-            "os": "Windows",
-            "browser": "Chrome",
-            "version": "96.0.4664.110"
-          },
-          "message": "Default test data for project testing"
-        };
-        
-        const sampleJson = JSON.stringify(defaultSampleData, null, 2);
-        inputData.value = sampleJson;
-        
-        // Update cache with the default sample data
-        cachedData.inputData = sampleJson;
-        dataCache.setTestCache('projects', props.projectId, cachedData);
-      }
-    }
-  }
-});
-
-// Remove event listener on component unmount
-onUnmounted(() => {
-  document.removeEventListener('keydown', handleEscKey);
-});
-
-// Handle ESC key press
-function handleEscKey(event) {
-  if (event.key === 'Escape') {
-    closeModal();
-  }
-}
-
-// Methods
-function resetState() {
+  document.addEventListener('keydown', handleEscKey);
+  testLoading.value = false;
   testResults.value = {};
   testError.value = null;
   testExecuted.value = false;
   outputResults.value = {};
   jsonError.value = null;
   jsonErrorLine.value = null;
-  
-  // Clear input nodes first
   inputNodes.value = [];
   selectedInputNode.value = '';
-  
-  // Reset input data to default
-  inputData.value = '{\n  "timestamp": 1698765432,\n  "event_type": "login",\n  "user_id": "user123",\n  "source_ip": "192.168.1.100",\n  "success": true,\n  "device_info": {\n    "os": "Windows",\n    "browser": "Chrome",\n    "version": "96.0.4664.110"\n  }\n}';
+  const cached = projectId ? dataCache.getTestCache('projects', projectId) : null;
+  inputData.value = cached?.inputData || defaultInputData;
+  fetchProjectInputs(projectId, content ?? null, cached?.selectedInputNode, version);
+}, { immediate: true });
+
+function onInputDataChange(value) {
+  sampleVersion++;
+  if (props.projectId) {
+    const cached = dataCache.getTestCache('projects', props.projectId) || {};
+    dataCache.setTestCache('projects', props.projectId, { ...cached, inputData: value });
+  }
+}
+
+watch(selectedInputNode, async (node) => {
+  if (!node) return;
+  const projectId = props.projectId;
+  const cached = projectId ? dataCache.getTestCache('projects', projectId) || {} : {};
+  if (projectId) {
+    dataCache.setTestCache('projects', projectId, { ...cached, selectedInputNode: node });
+  }
+  if (cached.inputData || inputData.value !== defaultInputData) return;
+
+  const version = viewVersion;
+  const sample = ++sampleVersion;
+  try {
+    const response = await hubApi.getSamplerData('input', node);
+    if (version !== viewVersion || sample !== sampleVersion || node !== selectedInputNode.value) return;
+    const first = Object.values(response?.input || {}).flat().find(entry => entry?.data);
+    if (first) inputData.value = JSON.stringify(first.data, null, 2);
+  } catch {
+    // The test editor keeps its default sample when captured data is unavailable.
+  }
+});
+
+onUnmounted(() => {
+  viewVersion++;
+  document.removeEventListener('keydown', handleEscKey);
+});
+
+function handleEscKey(event) {
+  if (event.key === 'Escape') closeModal();
 }
 
 function closeModal() {
@@ -323,6 +261,7 @@ async function runTest() {
     return;
   }
   
+  const version = viewVersion;
   testLoading.value = true;
   testError.value = null;
   testResults.value = {};
@@ -352,85 +291,20 @@ async function runTest() {
       return;
     }
     
-    // Check if data is array or single object
-    if (Array.isArray(data)) {
-      // Process array of JSON objects
-      let allOutputResults = {};
-      let totalProcessed = 0;
-      
-      for (let i = 0; i < data.length; i++) {
-        try {
-          let response;
-          if (props.projectContent) {
-            // Test with editor content
-            response = await hubApi.testProjectContent(props.projectContent, selectedInputNode.value, data[i]);
-          } else {
-            // Test with saved project
-            response = await hubApi.testProject(props.projectId, selectedInputNode.value, data[i]);
-          }
-          
-          if (response.success) {
-            totalProcessed++;
-            
-            // Merge output results
-            if (response.outputs) {
-              Object.keys(response.outputs).forEach(outputId => {
-                if (!allOutputResults[outputId]) {
-                  allOutputResults[outputId] = [];
-                }
-                if (response.outputs[outputId]) {
-                  allOutputResults[outputId].push(...response.outputs[outputId]);
-                }
-              });
-            }
-          } else {
-            testError.value = `Error processing item ${i + 1}: ${response.error || 'Unknown error'}`;
-            return;
-          }
-        } catch (e) {
-          testError.value = `Error processing item ${i + 1}: ${e.message}`;
-          return;
-        }
-      }
-      
-      // Set combined results
-      testResults.value = {
-        success: true,
-        arrayProcessed: true,
-        itemCount: data.length,
-        totalProcessed: totalProcessed
-      };
-      outputResults.value = allOutputResults;
+    const response = props.projectContent != null
+      ? await hubApi.testProjectContent(props.projectContent, selectedInputNode.value, data)
+      : await hubApi.testProject(props.projectId, selectedInputNode.value, data);
+    if (version !== viewVersion) return;
+    if (response.success) {
+      testResults.value = response;
+      outputResults.value = response.outputs || {};
     } else {
-      // Process single JSON object
-      let response;
-      if (props.projectContent) {
-        // Test with editor content
-        response = await hubApi.testProjectContent(props.projectContent, selectedInputNode.value, data);
-      } else {
-        // Test with saved project
-        response = await hubApi.testProject(props.projectId, selectedInputNode.value, data);
-      }
-      
-      if (response.success) {
-        testResults.value = response;
-        outputResults.value = response.outputs || {};
-      } else {
-        const backendError = response.error || 'Unknown error occurred';
-        testError.value = backendError;
-        
-        // Extract line number from backend YAML error
-        const errorLine = extractErrorLine(backendError, props.projectContent || '');
-        if (errorLine) {
-          jsonErrorLine.value = errorLine;
-          jsonError.value = backendError;
-        }
-      }
+      testError.value = response.error || 'Unknown error occurred';
     }
   } catch (e) {
-    testError.value = e.message || 'Failed to test project';
+    if (version === viewVersion) testError.value = e.message || 'Failed to test project';
   } finally {
-    testLoading.value = false;
+    if (version === viewVersion) testLoading.value = false;
   }
 }
 
@@ -513,109 +387,24 @@ function cleanResult(result) {
   return cleaned;
 }
 
-// Fetch project input nodes
-async function fetchProjectInputs() {
-  if (!props.projectId) return;
-  
+async function fetchProjectInputs(projectId, content, cachedNode, version) {
   inputNodesLoading.value = true;
+  inputNodesError.value = null;
   try {
-    let response;
-    if (props.projectContent) {
-      // For editor content, we need to parse the project content to get input nodes
-      // This is a simplified approach - in a real implementation, you might want to
-      // create a separate API endpoint that accepts project content
-      response = await hubApi.getProjectInputs(props.projectId);
-    } else {
-      response = await hubApi.getProjectInputs(props.projectId);
+    const response = await hubApi.getProjectInputs(projectId, content);
+    if (version !== viewVersion) return;
+    if (!response.success) {
+      inputNodesError.value = response.error || 'Failed to load project inputs';
+      return;
     }
-    
-    if (response.success && response.inputs) {
-      inputNodes.value = response.inputs;
-      
-      // If there are input nodes, auto-select the first one or restore cached selection
-      if (inputNodes.value.length > 0) {
-        // Try to restore cached input node selection
-        const cachedData = dataCache.getTestCache('projects', props.projectId);
-        if (cachedData && cachedData.selectedInputNode) {
-          // Check if the cached input node still exists in the current project
-          const cachedNodeExists = inputNodes.value.some(node => node.id === cachedData.selectedInputNode);
-          if (cachedNodeExists) {
-            selectedInputNode.value = cachedData.selectedInputNode;
-            // Restore cached input data if available
-            if (cachedData.inputData && cachedData.inputData.trim() !== '') {
-              inputData.value = cachedData.inputData;
-              return;
-            }
-          }
-        }
-        
-        // If no cached selection or cached node doesn't exist, select the first one
-        selectedInputNode.value = inputNodes.value[0].id;
-        
-        // Try to get sample data for the first input node
-        try {
-          // Ensure we don't duplicate the 'input.' prefix
-          const projectNodeSequence = inputNodes.value[0].id.startsWith('input.') ? inputNodes.value[0].id : `input.${inputNodes.value[0].id}`;
-          const sampleDataResponse = await hubApi.getSamplerData('input', projectNodeSequence);
-          if (sampleDataResponse && sampleDataResponse.input && Object.keys(sampleDataResponse.input).length > 0) {
-            // Extract the first sample data from the response
-            let firstSampleData = null;
-            for (const [flowPath, samples] of Object.entries(sampleDataResponse.input)) {
-              if (Array.isArray(samples) && samples.length > 0) {
-                // Take only the first sample from the first flow path that has data
-                const firstSample = samples[0];
-                if (firstSample && firstSample.data) {
-                  firstSampleData = firstSample.data;
-                  break; // Stop after finding the first sample
-                }
-              }
-            }
-            
-            if (firstSampleData) {
-              // Convert sample data to JSON string for the editor
-              const sampleJson = JSON.stringify(firstSampleData, null, 2);
-              inputData.value = sampleJson;
-              
-              // Update cache with the sample data
-              const cachedData = dataCache.getTestCache('projects', props.projectId) || {};
-              cachedData.inputData = sampleJson;
-              dataCache.setTestCache('projects', props.projectId, cachedData);
-            }
-          }
-        } catch (error) {
-          // If sample data fetch fails, provide default sample data
-          
-          // Provide default sample data based on input type
-          const defaultSampleData = {
-            "timestamp": Math.floor(Date.now() / 1000),
-            "event_type": "test_event",
-            "user_id": "test_user",
-            "source_ip": "192.168.1.100",
-            "success": true,
-            "device_info": {
-              "os": "Windows",
-              "browser": "Chrome",
-              "version": "96.0.4664.110"
-            },
-            "message": "Default test data for project testing"
-          };
-          
-          const sampleJson = JSON.stringify(defaultSampleData, null, 2);
-          inputData.value = sampleJson;
-          
-          // Update cache with the default sample data
-          const cachedData = dataCache.getTestCache('projects', props.projectId) || {};
-          cachedData.inputData = sampleJson;
-          dataCache.setTestCache('projects', props.projectId, cachedData);
-        }
-      }
-    } else {
-      // Handle error case
-    }
-  } catch (error) {
-    // Handle error case
+    inputNodes.value = response.inputs || [];
+    selectedInputNode.value = inputNodes.value.some(node => node.id === cachedNode)
+      ? cachedNode
+      : inputNodes.value[0]?.id || '';
+  } catch (e) {
+    if (version === viewVersion) inputNodesError.value = e.message || 'Failed to load project inputs';
   } finally {
-    inputNodesLoading.value = false;
+    if (version === viewVersion) inputNodesLoading.value = false;
   }
 }
 </script>

@@ -153,6 +153,10 @@ const buildResultError = (error, fallbackMessage, fallbackPayload = {}) => ({
   ...fallbackPayload
 });
 
+const rulesetTestRequestConfig = () => ({
+  timeout: Math.max(Number(api.defaults.timeout) || 0, 45000)
+});
+
 const projectTestRequestConfig = () => ({
   timeout: Math.max(
     Number(config.projectTestTimeout) || 0,
@@ -857,7 +861,7 @@ export const hubApi = {
       }
       
       // Use API instance to send request
-      const response = await api.post(`/test-ruleset/${id}`, { data });
+      const response = await api.post(`/test-ruleset/${id}`, { data }, rulesetTestRequestConfig());
       return response.data;
     } catch (error) {
       return buildResultError(error, 'Failed to test ruleset', { results: [] });
@@ -879,7 +883,7 @@ export const hubApi = {
       }
       
       // Use API instance to send request
-      const response = await api.post('/test-ruleset-content', { content, data });
+      const response = await api.post('/test-ruleset-content', { content, data }, rulesetTestRequestConfig());
       return response.data;
     } catch (error) {
       return buildResultError(error, 'Failed to test ruleset content', { results: [] });
@@ -1007,15 +1011,11 @@ export const hubApi = {
   },
   
   // Get project input nodes list
-  async getProjectInputs(id) {
+  async getProjectInputs(id, content = null) {
     try {
-      // Basic validation
-      if (!id) {
-        throw new Error('Project ID is required');
-      }
-      
-      // Use API instance to send request
-      const response = await api.get(`/project-inputs/${id}`);
+      const response = content === null
+        ? await api.get(`/project-inputs/${encodeURIComponent(id)}`)
+        : await api.post('/project-inputs-content', { content });
       return response.data;
     } catch (error) {
       return buildResultError(error, 'Failed to get project inputs', { inputs: [] });

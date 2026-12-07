@@ -641,7 +641,11 @@ timeout: 60s
 
 ### 2.3 灵活使用测试和查看 Sample Data
 
-Output、Ruleset、Plugin、Agent、Project 均支持测试，其中 Project 测试时选择Input数据输入，展示原来需要通过 Output 输出的数据（不会真的流入Output组件），Cmd+D 是测试快捷键，可以快速唤起测试。
+Output、Ruleset、Plugin、Agent 和 Project 均支持测试。按 Cmd+D 可打开测试编辑器。
+
+已保存的 Ruleset 和 Project 停止时也可以测试。Project 测试使用编辑器中的拓扑，按 ID 测试时优先读取待发布的项目配置。引用的组件也优先使用待发布配置。选择一个 Input 后，可以提交 JSON 对象或事件数组。数组中的事件按顺序通过同一个临时项目，弹窗在本地收集并展示到达各 Output 的消息。
+
+Ruleset 和 Project 测试会在时限内等待已触发的 CEP 缺席窗口。出现超时提示时，当前结果可能不完整。
 ![PluginTest.png](png/PluginTest.png)
 ![RulesetTest.png](png/RulesetTest.png)
 ![ProjectTest.png](png/ProjectTest.png)

@@ -117,6 +117,14 @@ func newLLMTraceStep(round int, model string, input []Message, resp *ChatResult,
 // Start launches a goroutine for each upstream channel.
 // Each message is treated as an independent event.
 func (a *Agent) Start() error {
+	return a.start(false)
+}
+
+func (a *Agent) StartForTesting() error {
+	return a.start(true)
+}
+
+func (a *Agent) start(testing bool) error {
 	if err := a.reconcileBeforeStart(); err != nil {
 		return err
 	}
@@ -130,7 +138,9 @@ func (a *Agent) Start() error {
 
 	a.stopChan = make(chan struct{})
 	stop := a.stopChan
-	a.sampler = common.GetSampler(a.Id)
+	if !testing {
+		a.sampler = common.GetSampler(a.Id)
+	}
 
 	for pns, upCh := range a.UpStream {
 		a.wg.Add(1)
@@ -157,6 +167,9 @@ func (a *Agent) Start() error {
 						defer a.work.Leave()
 						a.inFlight.Add(1)
 						defer a.inFlight.Add(-1)
+						if a.testPipeline != nil {
+							defer a.testPipeline.Done()
+						}
 						a.processAndForward(stop, msg)
 					}()
 				}

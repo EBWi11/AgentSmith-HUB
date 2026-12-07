@@ -36,6 +36,7 @@ func registerSharedReadRoutes(auth *echo.Group) {
 	auth.GET("/projects/:id", getProject)
 	auth.GET("/project-error/:id", getProjectError)
 	auth.GET("/project-inputs/:id", getProjectInputs)
+	auth.POST("/project-inputs-content", getProjectInputs)
 	auth.GET("/project-components/:id", getProjectComponents)
 	auth.GET("/project-component-sequences/:id", getProjectComponentSequences)
 

@@ -256,6 +256,19 @@ func (r *Ruleset) Start() (startErr error) {
 						}
 					}
 
+					if r.isolatedTestState {
+						r.testTasks.Add(1)
+						func() {
+							defer r.testTasks.Add(-1)
+							defer r.testProcessed.Add(1)
+							if r.testPipeline != nil {
+								defer r.testPipeline.Done()
+							}
+							task()
+						}()
+						continue
+					}
+
 					// PERFORMANCE FIX: Improved task submission with backpressure handling
 					select {
 					case <-stop:
@@ -358,6 +371,10 @@ func (r *Ruleset) absenceScannerLoop(stop <-chan struct{}) {
 			if _, entered := r.work.Enter(stop); entered {
 				func() {
 					defer r.work.Leave()
+					if r.isolatedTestState {
+						r.testTasks.Add(1)
+						defer r.testTasks.Add(-1)
+					}
 					r.scanAbsenceTimeouts()
 				}()
 			}
@@ -729,6 +746,9 @@ func (r *Ruleset) stop(drain bool) (stopErr error) {
 
 func (r *Ruleset) StopForTesting(timeout time.Duration) error {
 	if r.Status == common.StatusStopped && r.stopChan == nil {
+		if r.isolatedTestState {
+			r.cleanup()
+		}
 		return nil
 	}
 	if timeout <= 0 {
@@ -755,6 +775,14 @@ func (r *Ruleset) StopForTesting(timeout time.Duration) error {
 	case <-waitDone:
 	case <-time.After(timeout):
 		stopErr = fmt.Errorf("timeout waiting for test ruleset goroutines to finish")
+		if r.isolatedTestState {
+			r.SetStatus(common.StatusError, stopErr)
+			go func() {
+				<-waitDone
+				r.cleanup()
+			}()
+			return stopErr
+		}
 		logger.Error("Timeout waiting for test ruleset goroutines, forcing cleanup", "ruleset", r.RulesetID)
 	}
 
@@ -1154,11 +1182,7 @@ func (r *Ruleset) executeThreshold(rule *Rule, operationID int, data map[string]
 		prefixedKey := sb.String()
 		stringBuilderPool.Put(sb)
 
-		if threshold.LocalCache {
-			ruleCheckRes, err = r.LocalCacheFRQSum(prefixedKey, 1, threshold.RangeInt, threshold.Value)
-		} else {
-			ruleCheckRes, err = RedisFRQSum(prefixedKey, 1, threshold.RangeInt, threshold.Value)
-		}
+		ruleCheckRes, err = r.thresholdSum(&threshold, prefixedKey, 1)
 
 	case "SUM":
 		// Use builder pool for prefix concatenation
@@ -1179,11 +1203,7 @@ func (r *Ruleset) executeThreshold(rule *Rule, operationID int, data map[string]
 			return false
 		}
 
-		if threshold.LocalCache {
-			ruleCheckRes, err = r.LocalCacheFRQSum(prefixedKey, sumData, threshold.RangeInt, threshold.Value)
-		} else {
-			ruleCheckRes, err = RedisFRQSum(prefixedKey, sumData, threshold.RangeInt, threshold.Value)
-		}
+		ruleCheckRes, err = r.thresholdSum(&threshold, prefixedKey, sumData)
 
 	case "CLASSIFY":
 		// Use builder pool for prefix concatenation
@@ -1205,11 +1225,7 @@ func (r *Ruleset) executeThreshold(rule *Rule, operationID int, data map[string]
 		tmpKey := sb.String()
 		stringBuilderPool.Put(sb)
 
-		if threshold.LocalCache {
-			ruleCheckRes, err = r.LocalCacheFRQClassify(tmpKey, prefixedKey, threshold.RangeInt, threshold.Value)
-		} else {
-			ruleCheckRes, err = RedisFRQClassify(tmpKey, prefixedKey, threshold.RangeInt, threshold.Value)
-		}
+		ruleCheckRes, err = r.thresholdClassify(&threshold, tmpKey, prefixedKey)
 	}
 
 	if err != nil {
@@ -1258,11 +1274,7 @@ func (r *Ruleset) executeThresholdNode(threshold *Threshold, ruleID string, data
 		prefixedKey := sb.String()
 		stringBuilderPool.Put(sb)
 
-		if threshold.LocalCache {
-			ruleCheckRes, err = r.LocalCacheFRQSum(prefixedKey, 1, threshold.RangeInt, threshold.Value)
-		} else {
-			ruleCheckRes, err = RedisFRQSum(prefixedKey, 1, threshold.RangeInt, threshold.Value)
-		}
+		ruleCheckRes, err = r.thresholdSum(threshold, prefixedKey, 1)
 
 	case "SUM":
 		sb := stringBuilderPool.Get().(*strings.Builder)
@@ -1280,11 +1292,7 @@ func (r *Ruleset) executeThresholdNode(threshold *Threshold, ruleID string, data
 		if err2 != nil {
 			return false
 		}
-		if threshold.LocalCache {
-			ruleCheckRes, err = r.LocalCacheFRQSum(prefixedKey, sumData, threshold.RangeInt, threshold.Value)
-		} else {
-			ruleCheckRes, err = RedisFRQSum(prefixedKey, sumData, threshold.RangeInt, threshold.Value)
-		}
+		ruleCheckRes, err = r.thresholdSum(threshold, prefixedKey, sumData)
 
 	case "CLASSIFY":
 		sb := stringBuilderPool.Get().(*strings.Builder)
@@ -1303,11 +1311,7 @@ func (r *Ruleset) executeThresholdNode(threshold *Threshold, ruleID string, data
 		tmpKey := sb.String()
 		stringBuilderPool.Put(sb)
 
-		if threshold.LocalCache {
-			ruleCheckRes, err = r.LocalCacheFRQClassify(tmpKey, prefixedKey, threshold.RangeInt, threshold.Value)
-		} else {
-			ruleCheckRes, err = RedisFRQClassify(tmpKey, prefixedKey, threshold.RangeInt, threshold.Value)
-		}
+		ruleCheckRes, err = r.thresholdClassify(threshold, tmpKey, prefixedKey)
 	}
 
 	if err != nil {
@@ -1481,11 +1485,17 @@ func (r *Ruleset) executeSequence(rule *Rule, operationID int, data map[string]i
 
 	// Step 9: Track for absence scanning if needed
 	if seq.Condition.HasAbsenceStages() {
-		r.seqStateManager.TrackAbsenceKey(stateKey, absenceKeyInfo{
-			ExpiresAt: state.ExpiresAt,
-			RuleID:    rule.ID,
-			SeqID:     operationID,
-		})
+		// A test only needs to wait when the events already received can produce
+		// an alert at expiry. An incomplete or invalidated prefix cannot alert.
+		if r.isolatedTestState && seq.Condition.FindAbsenceCompletionPath(state, state.ExpiresAt) == nil {
+			r.seqStateManager.UntrackAbsenceKey(stateKey)
+		} else {
+			r.seqStateManager.TrackAbsenceKey(stateKey, absenceKeyInfo{
+				ExpiresAt: state.ExpiresAt,
+				RuleID:    rule.ID,
+				SeqID:     operationID,
+			})
+		}
 	}
 
 	return false, nil
@@ -2720,9 +2730,27 @@ func (r *Ruleset) GetIncrementAndUpdate() uint64 {
 	return 0
 }
 
+// GetTestProcessedCount counts test events whose results were published.
+func (r *Ruleset) GetTestProcessedCount() int64 {
+	return r.testProcessed.Load()
+}
+
+// HasPendingTestAbsence reports whether a test still has an expiry to observe.
+func (r *Ruleset) HasPendingTestAbsence() bool {
+	if !r.isolatedTestState || !r.hasAbsenceSequences {
+		return false
+	}
+	r.seqStateManager.absenceKeysMu.Lock()
+	defer r.seqStateManager.absenceKeysMu.Unlock()
+	return len(r.seqStateManager.absenceKeys) != 0
+}
+
 // GetRunningTaskCount returns the number of currently running tasks in the thread pool
 // Returns 0 if the thread pool is not initialized
 func (r *Ruleset) GetRunningTaskCount() int {
+	if r.isolatedTestState {
+		return int(r.testTasks.Load())
+	}
 	if r.antsPool != nil {
 		return r.antsPool.Running()
 	}

@@ -674,6 +674,10 @@ func init() {
 }
 
 func Verify(path string, raw string) error {
+	return verifyProject(path, raw, nil)
+}
+
+func verifyProject(path, raw string, loadComponent func(kind, id string) (string, error)) error {
 	var err error
 	var cfg ProjectConfig
 	var p *Project
@@ -724,9 +728,11 @@ func Verify(path string, raw string) error {
 	}
 
 	p = &Project{
-		Id:     cfg.Id,
-		Status: common.StatusStopped,
-		Config: &cfg,
+		Id:                cfg.Id,
+		Status:            common.StatusStopped,
+		Config:            &cfg,
+		Testing:           loadComponent != nil,
+		loadTestComponent: loadComponent,
 	}
 
 	err = p.parseContent()
@@ -767,11 +773,20 @@ func Verify(path string, raw string) error {
 // NewProject creates a new project instance from a configuration file
 // pp: Path to the project configuration file
 func NewProject(path string, raw string, id string, test bool) (*Project, error) {
+	return newProject(path, raw, id, test, nil)
+}
+
+// NewProjectForTesting uses the supplied configuration snapshot for referenced components.
+func NewProjectForTesting(raw, id string, loadComponent func(kind, id string) (string, error)) (*Project, error) {
+	return newProject("", raw, id, true, loadComponent)
+}
+
+func newProject(path, raw, id string, test bool, loadComponent func(kind, id string) (string, error)) (*Project, error) {
 	var cfg ProjectConfig
 	var data []byte
 	var err error
 
-	err = Verify(path, raw)
+	err = verifyProject(path, raw, loadComponent)
 	if err != nil {
 		return nil, fmt.Errorf("project config verify error: %s %s", id, err.Error())
 	}
@@ -787,17 +802,24 @@ func NewProject(path string, raw string, id string, test bool) (*Project, error)
 	cfg.Id = id
 
 	_ = yaml.Unmarshal(data, &cfg)
+	if test {
+		cfg.Id = id
+		cfg.RawConfig = string(data)
+		cfg.Path = path
+	}
 
 	p := &Project{
-		Id:          cfg.Id,
-		Status:      common.StatusStopped,
-		Config:      &cfg,
-		Inputs:      make(map[string]*input.Input),
-		Outputs:     make(map[string]*output.Output),
-		Rulesets:    make(map[string]*rules_engine.Ruleset),
-		Agents:      make(map[string]*agent.Agent),
-		MsgChannels: make(map[string]*chan map[string]interface{}, 0),
-		Testing:     test,
+		Id:                 cfg.Id,
+		Status:             common.StatusStopped,
+		Config:             &cfg,
+		Inputs:             make(map[string]*input.Input),
+		Outputs:            make(map[string]*output.Output),
+		Rulesets:           make(map[string]*rules_engine.Ruleset),
+		Agents:             make(map[string]*agent.Agent),
+		MsgChannels:        make(map[string]*chan map[string]interface{}, 0),
+		Testing:            test,
+		loadTestComponent:  loadComponent,
+		privateTestRuntime: test,
 	}
 
 	// Initialize components
@@ -1202,13 +1224,18 @@ func (p *Project) validateComponentExistence(flowGraph map[string][]string) erro
 func (p *Project) validateComponent(componentType, componentID string, lineNum int, position string) error {
 	componentType = strings.ToUpper(componentType)
 
-	// Check formal components using safe accessors
-	exists, tempExists := ValidateComponent(componentType, componentID)
-
 	if componentType != "INPUT" && componentType != "OUTPUT" && componentType != "RULESET" && componentType != "AGENT" {
 		return fmt.Errorf("unknown component type '%s' at line %d (%s)", componentType, lineNum, position)
 	}
 
+	if p.loadTestComponent != nil {
+		if _, err := p.loadTestComponent(strings.ToLower(componentType), componentID); err != nil {
+			return fmt.Errorf("%s %s at line %d (%s): %w", strings.ToLower(componentType), componentID, lineNum, position, err)
+		}
+		return nil
+	}
+
+	exists, tempExists := ValidateComponent(componentType, componentID)
 	if !exists {
 		if tempExists {
 			return fmt.Errorf("cannot reference temporary %s component '%s' at line %d (%s), please save it first", strings.ToLower(componentType), componentID, lineNum, position)
@@ -1228,7 +1255,7 @@ func (p *Project) StartForTesting(beforeRun func(*Project) error) error {
 	if !p.Testing {
 		return p.Start(true)
 	}
-	return p.startWithHook(true, beforeRun)
+	return p.startWithHook(false, beforeRun)
 }
 
 func (p *Project) startWithHook(lock bool, beforeRun func(*Project) error) (err error) {
@@ -1801,8 +1828,7 @@ func (p *Project) StopForTesting(timeout time.Duration) error {
 		return nil
 	case <-time.After(timeout):
 		err := fmt.Errorf("test project stop timed out after %s", timeout)
-		logger.Error("Test project stop timed out, forcing cleanup", "project", p.Id, "timeout", timeout)
-		p.cleanup()
+		logger.Error("Test project stop timed out", "project", p.Id, "timeout", timeout)
 		p.SetProjectStatus(common.StatusError, err)
 		return err
 	}
@@ -1819,22 +1845,19 @@ func (p *Project) stopComponentsForTesting(timeout time.Duration) error {
 		}
 	}
 
-	for id, rs := range p.GetProjectRulesets() {
-		DeletePNSRuleset(id)
+	for _, rs := range p.GetProjectRulesets() {
 		if err := rs.StopForTesting(timeout); err != nil {
 			stopErrors = append(stopErrors, fmt.Errorf("ruleset %s: %w", rs.RulesetID, err))
 		}
 	}
 
-	for id, a := range p.GetProjectAgents() {
-		DeletePNSAgent(id)
+	for _, a := range p.GetProjectAgents() {
 		if err := a.StopWithTimeout(timeout); err != nil {
 			stopErrors = append(stopErrors, fmt.Errorf("agent %s: %w", a.Id, err))
 		}
 	}
 
-	for id, out := range p.GetProjectOutputs() {
-		DeletePNSOutput(id)
+	for _, out := range p.GetProjectOutputs() {
 		if err := out.StopForTesting(); err != nil {
 			stopErrors = append(stopErrors, fmt.Errorf("output %s: %w", out.Id, err))
 		}
@@ -1959,7 +1982,9 @@ func (p *Project) cleanup() {
 	p.cleanupRulesetChannel()
 
 	for pns, ch := range p.MsgChannels {
-		if ch != nil {
+		// Private test runtimes stop via their stop signals. A worker may
+		// still be returning from a slow plugin after a test times out.
+		if ch != nil && !p.privateTestRuntime {
 			if CalculateRefCount(pns, p.Id) > 0 {
 				logger.Debug("Keeping shared project channel open",
 					"project", p.Id,
@@ -2160,6 +2185,10 @@ func (p *Project) initComponents() error {
 	p.cleanupMu.Lock()
 	p.cleanupMu.Unlock() //nolint:staticcheck — intentional lock-then-immediate-unlock barrier
 
+	if p.Testing {
+		return p.initTestingComponents()
+	}
+
 	// Track which nodes need new channels created
 	nodeChannelStatus := make(map[string]bool) // key: ToPNS, value: whether channel was created
 
@@ -2177,11 +2206,8 @@ func (p *Project) initComponents() error {
 			DeletePNSAgent(pns)
 		}
 
-		// Clean up created PNS outputs (only if not in testing mode)
-		if !p.Testing {
-			for pns := range p.Outputs {
-				DeletePNSOutput(pns)
-			}
+		for pns := range p.Outputs {
+			DeletePNSOutput(pns)
 		}
 
 		// Clear project maps
@@ -2239,72 +2265,40 @@ func (p *Project) initComponents() error {
 				rs.UpStream[node.ToPNS] = &c
 			}
 		case "OUTPUT":
-			if p.Testing {
-				// In testing mode, create a test version of the output component
-				// This avoids sending data to real external systems
-				originalOutput, ok := GetOutput(node.ToID)
+			// Production mode: use shared PNS output or create new one
+			o, exists := GetPNSOutput(node.ToPNS)
 
-				if !ok {
+			if exists {
+				p.Outputs[node.ToPNS] = o
+				nodeChannelStatus[node.ToPNS] = false
+			} else {
+				// Get the original output using safe accessor
+				originalOutput, exists := GetOutput(node.ToID)
+
+				if !exists {
 					cleanup()
-					return fmt.Errorf("output component not found for testing: %s", node.ToID)
+					return fmt.Errorf("output component not found: %s", node.ToID)
 				}
 
-				// Create a new output instance for testing based on the original config
-				testOutput, err := output.NewFromExisting(originalOutput, node.ToPNS)
+				o, err := output.NewFromExisting(originalOutput, node.ToPNS)
 				if err != nil {
 					// Set the original output to error state
 					if originalOutput != nil {
-						originalOutput.SetStatus(common.StatusError, fmt.Errorf("failed to create test instance: %w", err))
+						originalOutput.SetStatus(common.StatusError, fmt.Errorf("failed to create PNS instance: %w", err))
 					}
 					cleanup()
-					return fmt.Errorf("failed to create test output component: %s %w", node.ToPNS, err)
+					return fmt.Errorf("failed to create output from existing: %s %w", node.ToPNS, err)
 				}
 
-				// Set test-specific properties to avoid pollution
-				testOutput.SetTestMode() // Disable sampling and global state interactions
+				// Use safe accessor to set PNS output
+				SetPNSOutput(node.ToPNS, o)
 
-				p.Outputs[node.ToPNS] = testOutput
+				p.Outputs[node.ToPNS] = o
 
 				nodeChannelStatus[node.ToPNS] = true
 				c := make(chan map[string]interface{}, common.PipelineOutputBuffer)
 				p.MsgChannels[node.ToPNS] = &c
-				testOutput.UpStream[node.ToPNS] = &c
-			} else {
-				// Production mode: use shared PNS output or create new one
-				o, exists := GetPNSOutput(node.ToPNS)
-
-				if exists {
-					p.Outputs[node.ToPNS] = o
-					nodeChannelStatus[node.ToPNS] = false
-				} else {
-					// Get the original output using safe accessor
-					originalOutput, exists := GetOutput(node.ToID)
-
-					if !exists {
-						cleanup()
-						return fmt.Errorf("output component not found: %s", node.ToID)
-					}
-
-					o, err := output.NewFromExisting(originalOutput, node.ToPNS)
-					if err != nil {
-						// Set the original output to error state
-						if originalOutput != nil {
-							originalOutput.SetStatus(common.StatusError, fmt.Errorf("failed to create PNS instance: %w", err))
-						}
-						cleanup()
-						return fmt.Errorf("failed to create output from existing: %s %w", node.ToPNS, err)
-					}
-
-					// Use safe accessor to set PNS output
-					SetPNSOutput(node.ToPNS, o)
-
-					p.Outputs[node.ToPNS] = o
-
-					nodeChannelStatus[node.ToPNS] = true
-					c := make(chan map[string]interface{}, common.PipelineOutputBuffer)
-					p.MsgChannels[node.ToPNS] = &c
-					o.UpStream[node.ToPNS] = &c
-				}
+				o.UpStream[node.ToPNS] = &c
 			}
 		case "AGENT":
 			a, exists := GetPNSAgent(node.ToPNS)
@@ -2374,40 +2368,13 @@ func (p *Project) initComponents() error {
 				p.Rulesets[node.FromPNS] = rs
 			}
 		case "INPUT":
-			if p.Testing {
-				// In testing mode, create a test version of the input component
-				// This avoids connecting to real external data sources
-				originalInput, ok := GetInput(node.FromID)
-
-				if !ok {
-					cleanup()
-					return fmt.Errorf("input component not found for testing: %s", node.FromID)
-				}
-
-				// Create a new input instance for testing based on the original config
-				testInput, err := input.NewFromExisting(originalInput, node.FromPNS)
-				if err != nil {
-					// Set the original input to error state
-					if originalInput != nil {
-						originalInput.SetStatus(common.StatusError, fmt.Errorf("failed to create test instance: %w", err))
-					}
-					cleanup()
-					return fmt.Errorf("failed to create test input component: %s %w", node.FromPNS, err)
-				}
-
-				// Set test-specific properties to avoid pollution
-				testInput.SetTestMode() // Disable sampling and global state interactions
-
-				p.Inputs[node.FromPNS] = testInput
-			} else {
-				// Production mode: create input instance with correct ProjectNodeSequence
-				originalInput, exists := GetInput(node.FromID)
-				if !exists {
-					cleanup()
-					return fmt.Errorf("input component not found: %s", node.FromID)
-				}
-				p.Inputs[node.FromPNS] = originalInput
+			// Production mode: create input instance with correct ProjectNodeSequence
+			originalInput, exists := GetInput(node.FromID)
+			if !exists {
+				cleanup()
+				return fmt.Errorf("input component not found: %s", node.FromID)
 			}
+			p.Inputs[node.FromPNS] = originalInput
 		case "AGENT":
 			a, exists := GetPNSAgent(node.FromPNS)
 			if exists {
@@ -2574,6 +2541,9 @@ func (p *Project) runComponents() error {
 
 	// Cleanup function to stop all started components on error
 	cleanup := func() {
+		if p.privateTestRuntime {
+			return
+		}
 		logger.Info("Cleaning up started components due to error", "project", p.Id)
 
 		for _, in := range startedInputs {
@@ -2631,7 +2601,12 @@ func (p *Project) runComponents() error {
 	// 2. Start agent components
 	agents := p.GetProjectAgents()
 	for _, a := range agents {
-		err := a.Start()
+		var err error
+		if p.Testing {
+			err = a.StartForTesting()
+		} else {
+			err = a.Start()
+		}
 		if err != nil {
 			cleanup()
 			return fmt.Errorf("failed to start agent component %s: %w", a.Id, err)
@@ -2725,5 +2700,7 @@ func (p *Project) SetProjectStatus(status common.Status, err error) {
 	p.Status = status
 	t := time.Now()
 	p.StatusChangedAt = &t
-	updateProjectStatusRedis(p.Id, status, t)
+	if !p.Testing {
+		updateProjectStatusRedis(p.Id, status, t)
+	}
 }

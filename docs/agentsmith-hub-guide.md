@@ -644,7 +644,11 @@ The HUB will automatically restart the affected projects after the changes are c
 
 ### 2.3 Flexible Use of Tests and Viewing Sample Data
 
-Output, Ruleset, Plugin, Agent, and Project all support testing. For Project testing, you can select Input data input to display the data that needs to be output through Output (it will not really flow into Output component), and Cmd+D is the test shortcut key to quickly wake up the test.
+Output, Ruleset, Plugin, Agent, and Project support testing. Use Cmd+D to open the test editor.
+
+Ruleset and Project tests can run while the saved component is stopped. Project tests use the editor graph when available and prefer pending configurations for saved projects and their referenced components. Select an Input and submit a JSON object or an array of events. A batch runs in order through one temporary project, and the test displays the messages that reach each Output. The test captures these messages locally.
+
+Ruleset and Project tests wait for pending CEP absence windows within the test time limit. A timeout warning means the displayed results may be incomplete.
 ![PluginTest.png](png/PluginTest.png)
 ![RulesetTest.png](png/RulesetTest.png)
 ![ProjectTest.png](png/ProjectTest.png)

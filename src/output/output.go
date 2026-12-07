@@ -129,6 +129,8 @@ type Output struct {
 	// for testing
 	testCollectionMu   sync.RWMutex
 	TestCollectionChan *chan map[string]interface{}
+	testCollector      func(map[string]interface{})
+	testPipeline       *common.TestPipeline
 
 	// raw config
 	Config *OutputConfig
@@ -341,6 +343,21 @@ func Verify(path string, raw string) error {
 
 // NewOutput creates an Output from config and upstreams.
 func NewOutput(path string, raw string, id string) (*Output, error) {
+	return newOutput(path, raw, id, false)
+}
+
+// NewOutputForTesting creates a private runtime without registering a sampler.
+func NewOutputForTesting(raw, id, pns string, pipeline *common.TestPipeline) (*Output, error) {
+	out, err := newOutput("", raw, id, true)
+	if err != nil {
+		return nil, err
+	}
+	out.ProjectNodeSequence = pns
+	out.testPipeline = pipeline
+	return out, nil
+}
+
+func newOutput(path, raw, id string, testing bool) (*Output, error) {
 	var cfg OutputConfig
 
 	err := Verify(path, raw)
@@ -372,7 +389,7 @@ func NewOutput(path string, raw string, id string) (*Output, error) {
 	}
 
 	// Only create sampler on leader node for performance
-	if common.IsLeader {
+	if common.IsLeader && !testing {
 		out.sampler = common.GetSampler("output." + id)
 	}
 	return out, nil
@@ -610,6 +627,7 @@ func (out *Output) startPrintBridge(hasTestCollector bool) {
 
 func (out *Output) startTestingBridge() {
 	stopCh := out.ensureStopChan()
+	collector := out.testCollector
 	for _, up := range out.UpStream {
 		out.wg.Add(1)
 		go func(up *chan map[string]interface{}) {
@@ -625,14 +643,23 @@ func (out *Output) startTestingBridge() {
 					}
 
 					enhancedMsg := out.processOutputMessage(msg, false, "testing")
-					testCollectionChan := out.getTestCollectionChan()
-					if testCollectionChan != nil {
-						out.sendToTestCollection(testCollectionChan, enhancedMsg, "testing")
+					if collector != nil {
+						collector(enhancedMsg)
+					} else {
+						out.sendToTestCollection(out.getTestCollectionChan(), enhancedMsg, "testing")
+					}
+					if out.testPipeline != nil {
+						out.testPipeline.Done()
 					}
 				}
 			}
 		}(up)
 	}
+}
+
+// SetTestCollector installs the result collector before StartForTesting.
+func (out *Output) SetTestCollector(collect func(map[string]interface{})) {
+	out.testCollector = collect
 }
 
 // StartForTesting starts the output component in testing mode

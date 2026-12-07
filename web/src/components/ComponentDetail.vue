@@ -682,7 +682,7 @@
     v-if="props.item && props.item.type === 'projects'"
     :show="showProjectTestModal"
     :projectId="props.item?.id"
-    :projectContent="props.item?.isEdit ? editorValue : null"
+    :projectContent="props.item?.isEdit || props.item?.isNew ? editorValue : null"
     @close="showProjectTestModal = false"
   />
 

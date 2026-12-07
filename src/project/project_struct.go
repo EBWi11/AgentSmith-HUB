@@ -9,6 +9,7 @@ import (
 	"AgentSmith-HUB/rules_engine"
 	"AgentSmith-HUB/skill"
 	"fmt"
+	"maps"
 	"strings"
 	"sync"
 	"time"
@@ -126,7 +127,10 @@ type Project struct {
 	StatusChangedAt *time.Time    `json:"status_changed_at,omitempty"`
 	Err             error         `json:"-"`
 
-	Testing bool `json:"testing"`
+	Testing            bool `json:"testing"`
+	loadTestComponent  func(kind, id string) (string, error)
+	privateTestRuntime bool
+	testPipeline       *common.TestPipeline
 
 	Config *ProjectConfig `json:"config"`
 
@@ -188,6 +192,9 @@ type ProjectNode interface {
 // Project dynamic component accessors - these replace the removed project-level component maps
 // GetProjectInputs returns all inputs used by this project, dynamically calculated from FlowNodes
 func (p *Project) GetProjectInputs() map[string]*input.Input {
+	if p.privateTestRuntime {
+		return maps.Clone(p.Inputs)
+	}
 	inputs := make(map[string]*input.Input)
 
 	for _, node := range p.FlowNodes {
@@ -221,6 +228,9 @@ func (p *Project) GetProjectInputs() map[string]*input.Input {
 
 // GetProjectOutputs returns all outputs used by this project, dynamically calculated from FlowNodes
 func (p *Project) GetProjectOutputs() map[string]*output.Output {
+	if p.privateTestRuntime {
+		return maps.Clone(p.Outputs)
+	}
 	outputs := make(map[string]*output.Output)
 
 	for _, node := range p.FlowNodes {
@@ -256,6 +266,9 @@ func (p *Project) GetProjectOutputs() map[string]*output.Output {
 
 // GetProjectRulesets returns all rulesets used by this project, dynamically calculated from FlowNodes
 func (p *Project) GetProjectRulesets() map[string]*rules_engine.Ruleset {
+	if p.privateTestRuntime {
+		return maps.Clone(p.Rulesets)
+	}
 	rulesets := make(map[string]*rules_engine.Ruleset)
 
 	for _, node := range p.FlowNodes {
@@ -631,6 +644,9 @@ func SafeSetAgentDownstream(agentPNS, downstreamID string, ch *chan map[string]i
 
 // GetProjectAgents returns all agents used by this project, dynamically calculated from FlowNodes
 func (p *Project) GetProjectAgents() map[string]*agent.Agent {
+	if p.privateTestRuntime {
+		return maps.Clone(p.Agents)
+	}
 	agents := make(map[string]*agent.Agent)
 	for _, node := range p.FlowNodes {
 		if node.ToType == "AGENT" && node.ToInit {

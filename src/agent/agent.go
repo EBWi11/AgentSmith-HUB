@@ -58,6 +58,7 @@ type AgentConfig struct {
 }
 
 type Agent struct {
+	testPipeline    *common.TestPipeline
 	Id              string        `json:"id"`
 	Status          common.Status `json:"status"`
 	StatusChangedAt *time.Time    `json:"status_changed_at,omitempty"`
@@ -299,6 +300,15 @@ func (a *Agent) forwardDownstream(stop <-chan struct{}, msg map[string]interface
 }
 
 func (a *Agent) sendDownstream(stop <-chan struct{}, target downstreamTarget, msg map[string]interface{}) (active bool) {
+	sent := false
+	if a.testPipeline != nil {
+		a.testPipeline.Add()
+		defer func() {
+			if !sent {
+				a.testPipeline.Done()
+			}
+		}()
+	}
 	defer func() {
 		if err := recover(); err != nil {
 			logger.Error("Agent downstream send failed", "agent", a.Id, "downstream", target.id, "error", err)
@@ -309,6 +319,7 @@ func (a *Agent) sendDownstream(stop <-chan struct{}, target downstreamTarget, ms
 	case <-stop:
 		return false
 	case *target.ch <- msg:
+		sent = true
 		return true
 	}
 }
@@ -574,4 +585,9 @@ func truncateForLog(s string) string {
 		return s
 	}
 	return s[:maxToolLogPayloadLen] + fmt.Sprintf("... (truncated, %d bytes total)", len(s))
+}
+
+// SetTestPipeline attaches private accounting before a test agent starts.
+func (a *Agent) SetTestPipeline(pipeline *common.TestPipeline) {
+	a.testPipeline = pipeline
 }

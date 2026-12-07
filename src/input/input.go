@@ -65,6 +65,7 @@ type AliyunSLSInputConfig struct {
 
 // Input represents an input component that consumes data from external sources
 type Input struct {
+	testPipeline        *common.TestPipeline
 	Status              common.Status
 	StatusChangedAt     *time.Time `json:"status_changed_at,omitempty"`
 	Err                 error      `json:"-"`
@@ -170,6 +171,21 @@ func Verify(path string, raw string) error {
 
 // NewInput creates an Input from config and downstreams.
 func NewInput(path string, raw string, id string) (*Input, error) {
+	return newInput(path, raw, id, false)
+}
+
+// NewInputForTesting creates a private runtime without registering a sampler.
+func NewInputForTesting(raw, id, pns string, pipeline *common.TestPipeline) (*Input, error) {
+	in, err := newInput("", raw, id, true)
+	if err != nil {
+		return nil, err
+	}
+	in.ProjectNodeSequence = pns
+	in.testPipeline = pipeline
+	return in, nil
+}
+
+func newInput(path, raw, id string, testing bool) (*Input, error) {
 	var cfg InputConfig
 
 	err := Verify(path, raw)
@@ -200,7 +216,7 @@ func NewInput(path string, raw string, id string) (*Input, error) {
 	}
 
 	// Only create sampler on leader node for performance
-	if common.IsLeader {
+	if common.IsLeader && !testing {
 		in.sampler = common.GetSampler("input." + id)
 	}
 
@@ -465,14 +481,16 @@ func (in *Input) StartForTesting() error {
 // ProcessTestData processes test data through the input component's normal data flow
 // This ensures test data goes through the same processing as production data
 func (in *Input) ProcessTestData(data map[string]interface{}) {
-	// Only increment total count - same as production logic
+	in.ProcessTestDataContext(context.Background(), data)
+}
+
+// ProcessTestDataContext lets a test stop injecting events when its budget expires.
+func (in *Input) ProcessTestDataContext(ctx context.Context, data map[string]interface{}) bool {
+	if ctx.Err() != nil || !in.dispatch(ctx, in.prepareMessage(data)) {
+		return false
+	}
 	atomic.AddUint64(&in.consumeTotal, 1)
-
-	// Skip sampling in testing mode - not needed for test scenarios
-
-	in.dispatchMessage(in.prepareMessage(data))
-
-	logger.Debug("Test data processed through input", "input", in.Id, "downstream_count", in.DownstreamCount())
+	return true
 }
 
 func (in *Input) prepareMessage(msg map[string]interface{}) map[string]interface{} {
@@ -542,7 +560,13 @@ func (in *Input) dispatch(ctx context.Context, msg map[string]interface{}) (deli
 		}
 	}()
 	for _, route := range in.downstreamSnapshot() {
+		if in.testPipeline != nil {
+			in.testPipeline.Add()
+		}
 		sent, proceed := route.send(ctx, msg)
+		if in.testPipeline != nil && !sent {
+			in.testPipeline.Done()
+		}
 		if !proceed {
 			return false
 		}

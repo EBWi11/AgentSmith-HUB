@@ -7,9 +7,7 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
-	"io"
 	"math"
-	"os"
 	regexpgo "regexp"
 	"runtime"
 	"strconv"
@@ -180,7 +178,12 @@ type Ruleset struct {
 	sampler   *common.Sampler
 
 	// Performance optimization: pre-compute test mode flag
-	isTestMode bool // true if ProjectNodeSequence starts with "TEST."
+	isTestMode        bool
+	testTasks         atomic.Int64
+	testProcessed     atomic.Int64
+	testPipeline      *common.TestPipeline
+	isolatedTestState bool
+	testThresholds    testThresholdState
 
 	// metrics - only total count is needed now
 	processTotal      uint64         // cumulative message processing total
@@ -266,8 +269,27 @@ func (r *Ruleset) ResetDownstream() {
 
 func (r *Ruleset) sendToDownstream(msg map[string]interface{}) {
 	for _, downCh := range r.downstreamSnapshot() {
-		*downCh <- msg
+		if !r.isolatedTestState {
+			*downCh <- msg
+			continue
+		}
+		if r.testPipeline != nil {
+			r.testPipeline.Add()
+		}
+		select {
+		case *downCh <- msg:
+		case <-r.stopChan:
+			if r.testPipeline != nil {
+				r.testPipeline.Done()
+			}
+			return
+		}
 	}
+}
+
+// SetTestPipeline attaches private accounting before a test ruleset starts.
+func (r *Ruleset) SetTestPipeline(pipeline *common.TestPipeline) {
+	r.testPipeline = pipeline
 }
 
 type Iterator struct {
@@ -1949,26 +1971,32 @@ func Verify(path string, raw string) error {
 // NewRuleset creates a new resource from an XML file
 // path: Path to the resource XML file
 func NewRuleset(path string, raw string, id string) (*Ruleset, error) {
-	var rawRuleset []byte
+	return newRuleset(path, raw, id, "", false)
+}
 
-	err := Verify(path, raw)
-	if err != nil {
-		return nil, fmt.Errorf("ruleset verify error: %s %w", id, err)
+// NewRulesetForTesting builds a ruleset with private state and ordered input processing.
+func NewRulesetForTesting(raw, id, pns string) (*Ruleset, error) {
+	if pns == "" {
+		pns = "TEST." + id
 	}
+	return newRuleset("", raw, id, pns, true)
+}
 
-	if path != "" {
-		xmlFile, err := os.Open(path)
+func newRuleset(path, raw, id, pns string, testing bool) (*Ruleset, error) {
+	rawRuleset, err := common.ReadContentFromPathOrRaw(path, raw)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read ruleset configuration: %w", err)
+	}
+	if testing {
+		validation, err := ValidateWithDetails("", string(rawRuleset))
 		if err != nil {
-			return nil, fmt.Errorf("failed to open file %s: %w", path, err)
+			return nil, fmt.Errorf("ruleset verify error: %s %w", id, err)
 		}
-		defer xmlFile.Close()
-
-		rawRuleset, err = io.ReadAll(xmlFile)
-		if err != nil {
-			return nil, fmt.Errorf("failed to read file %s: %w", path, err)
+		if validation != nil && len(validation.Errors) > 0 {
+			return nil, fmt.Errorf("ruleset verify error: %s %s", id, validation.Errors[0].Message)
 		}
-	} else {
-		rawRuleset = []byte(raw)
+	} else if err := Verify(path, raw); err != nil {
+		return nil, fmt.Errorf("ruleset verify error: %s %w", id, err)
 	}
 
 	ruleset, err := ParseRuleset(rawRuleset)
@@ -1977,6 +2005,9 @@ func NewRuleset(path string, raw string, id string) (*Ruleset, error) {
 	}
 	// Set RulesetID early so build-time initializers can use it (e.g. local CEP value store path).
 	ruleset.RulesetID = id
+	ruleset.ProjectNodeSequence = pns
+	ruleset.isTestMode = testing
+	ruleset.isolatedTestState = testing
 
 	// IMPORTANT: Must call RulesetBuild to initialize all the parsed components
 	err = RulesetBuild(ruleset)
@@ -1990,6 +2021,9 @@ func NewRuleset(path string, raw string, id string) (*Ruleset, error) {
 		if ruleset.CacheForClassify != nil {
 			ruleset.CacheForClassify.Close()
 			ruleset.CacheForClassify = nil
+		}
+		if ruleset.SequenceCache != nil {
+			ruleset.SequenceCache.Close()
 		}
 		if ruleset.RegexResultCache != nil {
 			ruleset.RegexResultCache.Clear()
@@ -2015,7 +2049,7 @@ func NewRuleset(path string, raw string, id string) (*Ruleset, error) {
 	ruleset.RulesetID = id
 
 	// Only create sampler on leader node for performance
-	if common.IsLeader {
+	if common.IsLeader && !testing {
 		ruleset.sampler = common.GetSampler("ruleset." + id)
 	}
 
@@ -2957,7 +2991,7 @@ func RulesetBuild(ruleset *Ruleset) error {
 			}
 
 			// Initialize local cache for sequence if needed
-			if seq.LocalCache && ruleset.SequenceCache == nil {
+			if (seq.LocalCache || ruleset.isolatedTestState) && ruleset.SequenceCache == nil {
 				ruleset.SequenceCache, err = ristretto.NewCache(&ristretto.Config[string, *SequenceState]{
 					NumCounters: 1_000_000,
 					MaxCost:     1024 * 1024 * 32, // 32MB
@@ -2991,9 +3025,9 @@ func RulesetBuild(ruleset *Ruleset) error {
 		}
 	}
 	if hasSequences {
-		useLocalCache := seqUseLocal == 1
+		useLocalCache := seqUseLocal == 1 || ruleset.isolatedTestState
 		ruleset.seqStateManager = NewCEPStateManager(useLocalCache, ruleset.SequenceCache)
-		if useLocalCache {
+		if useLocalCache && !ruleset.isolatedTestState {
 			ruleset.cepValueStore, err = NewPebbleCEPValueStore(ruleset.RulesetID)
 			if err != nil {
 				return fmt.Errorf("failed to initialize local CEP value store: %w", err)

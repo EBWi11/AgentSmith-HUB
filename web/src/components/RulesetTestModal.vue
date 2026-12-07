@@ -49,6 +49,10 @@
                 </div>
               </div>
 
+              <div v-if="testWarning" role="status" class="bg-yellow-50 border-l-4 border-yellow-400 p-3 m-3 text-sm text-yellow-800">
+                {{ testWarning }}
+              </div>
+
               <div v-if="runtimeErrors.length > 0" class="bg-red-50 border-l-4 border-red-500 p-4 m-3">
                 <div class="flex">
                   <div class="flex-shrink-0">
@@ -68,10 +72,8 @@
               </div>
 
               <div v-if="!testError && testResults.length === 0" class="text-center py-8 px-3 text-gray-500">
-                <p>No results yet. Click "Run Test" to execute.</p>
-                <p v-if="testExecuted" class="mt-2 text-sm text-yellow-600">
-                  No output was generated.
-                </p>
+                <p v-if="!testExecuted">No results yet. Click "Run Test" to execute.</p>
+                <p v-else-if="!testWarning">No output was generated.</p>
               </div>
 
               <!-- Agent: full tool-call process (only when present) -->
@@ -153,6 +155,7 @@ const toolCallsTrace = ref([]);
 const runtimeErrors = ref([]);
 const testLoading = ref(false);
 const testError = ref(null);
+const testWarning = ref(null);
 const testExecuted = ref(false);
 const jsonError = ref(null);
 const jsonErrorLine = ref(null);
@@ -186,6 +189,8 @@ watch(() => props.rulesetId, async (newVal, oldVal) => {
     testResults.value = [];
     toolCallsTrace.value = [];
     testError.value = null;
+    testWarning.value = null;
+    runtimeErrors.value = [];
     testExecuted.value = false;
   }
 });
@@ -210,6 +215,7 @@ function handleEscKey(event) {
 async function runTest() {
   testLoading.value = true;
   testError.value = null;
+  testWarning.value = null;
   testResults.value = [];
   toolCallsTrace.value = [];
   runtimeErrors.value = [];
@@ -256,6 +262,7 @@ async function runTest() {
     }
 
     if (response.success) {
+      testWarning.value = response.warning || (response.timeout ? 'The test timed out. Results may be incomplete.' : null);
       testResults.value = response.results || [];
       toolCallsTrace.value = response.tool_calls_trace || [];
       runtimeErrors.value = response.runtime_errors || [];
