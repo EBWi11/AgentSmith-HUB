@@ -1751,6 +1751,7 @@ AgentSmith-HUB 提供了丰富的内置插件，无需额外开发即可使用�
 | `isPrivateIP` | 检查IP是否为私有地址 | ip (string) | `isPrivateIP(source_ip)` |
 | `cidrMatch` | 检查IP是否在CIDR范围内 | ip (string), cidr (string) | `cidrMatch(client_ip, "192.168.1.0/24")` |
 | `geoMatch` | 检查IP所属国家 | ip (string), countryISO (string) | `geoMatch(source_ip, "US")` |
+| `base64OffsetContains` | 按三种字节偏移搜索 Base64 片段，区分大小写 | text, needle, 可选 format 和 charset | `base64OffsetContains(message, "marker", "std", "wide")` |
 | `suppressOnce` | 告警抑制 | key (any), windowSec (int), ruleid (string, optional) | `suppressOnce(alert_key, 300, "rule_001")` |
 | `suppress` | 告警抑制(新版) | window (int or string), keyParts(...any) | `suppress(300, "rule_001", source_ip, destination_ip)`  `suppress("5m", "rule_001", source_ip, destination_ip, host_id)` |
 
@@ -1767,11 +1768,20 @@ AgentSmith-HUB 提供了丰富的内置插件，无需额外开发即可使用�
 #### 编码和哈希插件
 | 插件 | 功能 | 参数 | 示例 |
 |------|------|------|------|
-| `base64Encode` | Base64编码 | input (string) | `base64Encode(data)` |
-| `base64Decode` | Base64解码 | input (string) | `base64Decode(encoded_data)` |
+| `base64Encode` | Base64 编码，可先转换字符集 | input, 可选 format 和 charset | `base64Encode(data, "rawurl")` |
+| `base64Decode` | 解码完整的 Base64 值，可将结果转换为 UTF-8 文本 | input, 可选 format 和 charset | `base64Decode(encoded_data, "std", "utf16le")` |
 | `hashMD5` | MD5哈希 | input (string) | `hashMD5(data)` |
 | `hashSHA1` | SHA1哈希 | input (string) | `hashSHA1(data)` |
 | `hashSHA256` | SHA256哈希 | input (string) | `hashSHA256(data)` |
+
+`format` 默认为 `std`，使用标准字母表和填充。`rawstd` 使用标准字母表且无填充，`url` 使用 URL-safe 字母表和填充，`rawurl` 使用 URL-safe 字母表且无填充。
+
+`charset` 默认为 `utf8`，Base64 操作直接处理字符串的字节。`utf16le` 和 `wide` 表示 UTF-16LE，`utf16be` 表示 UTF-16BE。`utf16` 编码时添加 UTF-16LE BOM，解码时根据 BOM 识别字节序。`base64OffsetContains` 在整段日志文本中搜索匹配片段，`needle` 转成目标字符集后至少需要两个字节。
+
+```xml
+<check type="PLUGIN">base64OffsetContains(message, "marker", "std", "wide")</check>
+<append type="PLUGIN" field="decoded_payload">base64Decode(payload, "rawurl", "utf16le")</append>
+```
 
 #### URL解析插件
 | 插件 | 功能 | 参数 | 示例 |

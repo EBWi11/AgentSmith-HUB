@@ -753,6 +753,25 @@ func (p *Plugin) parsePluginParameters() {
 	if !p.f.IsValid() {
 		return
 	}
+	if p.Type == LOCAL_PLUGIN {
+		var params []PluginParameter
+		switch p.Name {
+		case "base64Encode", "base64Decode":
+			params = []PluginParameter{{Name: "input", Type: "string", Required: true}}
+		case "base64OffsetContains":
+			params = []PluginParameter{
+				{Name: "text", Type: "string", Required: true},
+				{Name: "needle", Type: "string", Required: true},
+			}
+		}
+		if len(params) != 0 {
+			p.Parameters = append(params,
+				PluginParameter{Name: "format", Type: "string"},
+				PluginParameter{Name: "charset", Type: "string"},
+			)
+			return
+		}
+	}
 
 	funcType := p.f.Type()
 	if funcType.Kind() != reflect.Func {

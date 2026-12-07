@@ -1758,6 +1758,7 @@ AgentSmith-HUB provides rich built-in plugins that can be used without additiona
 | `isPrivateIP` | Check if IP is private address | ip (string) | `isPrivateIP(source_ip)` |
 | `cidrMatch` | Check if IP is in CIDR range | ip (string), cidr (string) | `cidrMatch(client_ip, "192.168.1.0/24")` |
 | `geoMatch` | Check IP's country | ip (string), countryISO (string) | `geoMatch(source_ip, "US")` |
+| `base64OffsetContains` | Case-sensitive Base64 fragment search across three byte offsets | text, needle, optional format and charset | `base64OffsetContains(message, "marker", "std", "wide")` |
 | `suppressOnce` | Alert suppression | key (any), windowSec (int), ruleid (string, optional) | `suppressOnce(alert_key, 300, "rule_001")` |
 | `suppress` | Alert suppression (new) | window (int or string), keyParts(...any) | `suppress(300, "rule_001", source_ip, destination_ip)`  `suppress("5m", "rule_001", source_ip, destination_ip, host_id)` |
 
@@ -1774,11 +1775,20 @@ AgentSmith-HUB provides rich built-in plugins that can be used without additiona
 #### Encoding and Hash Plugins
 | Plugin | Function | Parameters | Example |
 |--------|----------|------------|---------|
-| `base64Encode` | Base64 encoding | input (string) | `base64Encode(data)` |
-| `base64Decode` | Base64 decoding | input (string) | `base64Decode(encoded_data)` |
+| `base64Encode` | Base64 encode input with optional character set conversion | input, optional format and charset | `base64Encode(data, "rawurl")` |
+| `base64Decode` | Decode a complete Base64 value, optionally converting the result to UTF-8 text | input, optional format and charset | `base64Decode(encoded_data, "std", "utf16le")` |
 | `hashMD5` | MD5 hash | input (string) | `hashMD5(data)` |
 | `hashSHA1` | SHA1 hash | input (string) | `hashSHA1(data)` |
 | `hashSHA256` | SHA256 hash | input (string) | `hashSHA256(data)` |
+
+The default `format` is `std` for the standard alphabet with padding. Use `rawstd` for the standard alphabet without padding, `url` for the URL-safe alphabet with padding, and `rawurl` for the URL-safe alphabet without padding.
+
+The default `charset` is `utf8`, which uses the string's bytes directly. `utf16le` and `wide` select UTF-16LE, and `utf16be` selects UTF-16BE. `utf16` writes a UTF-16LE byte order mark on encode and uses the mark to determine byte order on decode. `base64OffsetContains` searches the entire event field for matching fragments and requires a needle of at least two bytes after character encoding.
+
+```xml
+<check type="PLUGIN">base64OffsetContains(message, "marker", "std", "wide")</check>
+<append type="PLUGIN" field="decoded_payload">base64Decode(payload, "rawurl", "utf16le")</append>
+```
 
 #### URL Parsing Plugins
 | Plugin | Function | Parameters | Example |

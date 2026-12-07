@@ -172,16 +172,21 @@ content: |
 
   ### Check Plugins (return bool, usable in <check type="PLUGIN">)
   | isPrivateIP(ip) | cidrMatch(ip, "CIDR") | geoMatch(ip, "US") |
+  | base64OffsetContains(text, needle, format?, charset?) |
   | suppressOnce(key, windowSec, "ruleId") | suppress(window, keyParts...) |
 
   ### Data Plugins (return values, usable in <append type="PLUGIN">)
   | now() | dayOfWeek() | hourOfDay() | tsToDate(ts) |
-  | base64Encode(s) | base64Decode(s) | hashMD5(s) | hashSHA1(s) | hashSHA256(s) |
+  | base64Encode(s, format?, charset?) | base64Decode(s, format?, charset?) | hashMD5(s) | hashSHA1(s) | hashSHA256(s) |
   | extractDomain(url) | extractTLD(domain) | extractSubdomain(host) |
   | replace(s, old, new) | regexExtract(s, pattern) | regexReplace(s, pattern, repl) |
   | parseJSON(s) | parseUA(ua) | parseURI(uri) |
   | virusTotal(hash) | shodan(ip) | threatBook(val, type) |
   | llmCall(systemPrompt, userMsg?, model?, maxTokens?) |
+
+  Base64 formats are std (default), rawstd (no padding), url (URL-safe), and rawurl (URL-safe without padding).
+  Charsets are utf8 (default), wide or utf16le, utf16be, and utf16 (with BOM).
+  Use base64OffsetContains for case-sensitive fragment searches across the three byte alignments in the original event field. The needle needs at least two bytes after character encoding. Use base64Decode for a field that holds a complete Base64 value.
 
   ### suppress best practice
   - Include a unique rule identifier as part of key to avoid cross-rule interference:

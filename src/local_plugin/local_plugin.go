@@ -12,6 +12,7 @@ import (
 	tdate "AgentSmith-HUB/local_plugin/time/timestamp_to_date"
 
 	// encoding / hash
+	b64codec "AgentSmith-HUB/local_plugin/encoding/base64_codec"
 	b64dec "AgentSmith-HUB/local_plugin/encoding/base64_decode"
 	b64enc "AgentSmith-HUB/local_plugin/encoding/base64_encode"
 	hmd5 "AgentSmith-HUB/local_plugin/encoding/hash_md5"
@@ -46,9 +47,9 @@ import (
 	threatbook "AgentSmith-HUB/local_plugin/threatbook"
 	virustotal "AgentSmith-HUB/local_plugin/virustotal"
 
-	addrule   "AgentSmith-HUB/local_plugin/add_rule"
+	addrule "AgentSmith-HUB/local_plugin/add_rule"
 	getconfig "AgentSmith-HUB/local_plugin/get_config"
-	llmcall   "AgentSmith-HUB/local_plugin/llm_call"
+	llmcall "AgentSmith-HUB/local_plugin/llm_call"
 
 	"AgentSmith-HUB/common"
 	"strings"
@@ -56,11 +57,12 @@ import (
 
 // for checknode
 var LocalPluginBoolRes = map[string]func(...interface{}) (bool, error){
-	"isPrivateIP":  is_private_ip.Eval,
-	"cidrMatch":    cidr_match.Eval,
-	"geoMatch":     geo_match.Eval,
-	"suppressOnce": suppressonce.Eval,
-	"suppress":     suppress.Eval,
+	"isPrivateIP":          is_private_ip.Eval,
+	"cidrMatch":            cidr_match.Eval,
+	"geoMatch":             geo_match.Eval,
+	"base64OffsetContains": b64codec.OffsetContains,
+	"suppressOnce":         suppressonce.Eval,
+	"suppress":             suppress.Eval,
 }
 
 // for append or other usage
@@ -129,10 +131,11 @@ var LocalPluginDesc = map[string]string{
 		"Use this to inspect existing rulesets before writing a new rule, or to understand the pipeline topology.",
 
 	// check node
-	"isPrivateIP":  "Check node: true if IP is private RFC1918/loopback/link-local. Args: ip string.",
-	"cidrMatch":    "Check node: true if IP within CIDR. Args: ip string, cidr string.",
-	"geoMatch":     "Check node: true if IP country ISO matches expected. Args: ip, countryISO.",
-	"suppressOnce": "Check node: alert suppression. Args: key(any), windowSec, ruleid(optional). Returns true only first time within window. Use ruleid to isolate different rules.",
+	"isPrivateIP":          "Check node: true if IP is private RFC1918/loopback/link-local. Args: ip string.",
+	"cidrMatch":            "Check node: true if IP within CIDR. Args: ip string, cidr string.",
+	"geoMatch":             "Check node: true if IP country ISO matches expected. Args: ip, countryISO.",
+	"base64OffsetContains": "Check node: search text for a plaintext needle encoded at any of the three Base64 byte offsets. Case-sensitive. Args: text, needle, optional format (std, rawstd, url, rawurl), optional charset (utf8, utf16le, utf16be, utf16, wide).",
+	"suppressOnce":         "Check node: alert suppression. Args: key(any), windowSec, ruleid(optional). Returns true only first time within window. Use ruleid to isolate different rules.",
 
 	// time append
 	"now":       "Append: current time. Args: optional format (unix|ms|rfc3339).",
@@ -141,8 +144,8 @@ var LocalPluginDesc = map[string]string{
 	"tsToDate":  "Append: convert Unix timestamp to RFC3339 string. Args: timestamp int64.",
 
 	// encoding / hash append
-	"base64Encode": "Append: base64 encode string. Args: plain string.",
-	"base64Decode": "Append: base64 decode string. Args: encoded string.",
+	"base64Encode": "Append: Base64-encode input. Args: input, optional format (std, rawstd, url, rawurl), optional charset (utf8, utf16le, utf16be, utf16, wide).",
+	"base64Decode": "Append: decode a complete Base64 value. Args: input, optional format (std, rawstd, url, rawurl), optional charset (utf8, utf16le, utf16be, utf16, wide).",
 	"hashMD5":      "Append: MD5 hex of string. Args: string.",
 	"hashSHA1":     "Append: SHA1 hex of string. Args: string.",
 	"hashSHA256":   "Append: SHA256 hex of string. Args: string.",
