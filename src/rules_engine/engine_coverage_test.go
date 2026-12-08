@@ -1,6 +1,9 @@
 package rules_engine
 
-import "testing"
+import (
+	"AgentSmith-HUB/common"
+	"testing"
+)
 
 // ============================================================
 // regex_cache.go coverage
@@ -112,6 +115,39 @@ func TestRegexCache_ViaEngineCheck(t *testing.T) {
 	if GetRegexCacheStats() < 1 {
 		t.Fatal("expected at least 1 cached regex after EngineCheck with dynamic pattern")
 	}
+}
+
+func TestChecklistRepeatedRegexUsesCurrentFieldValue(t *testing.T) {
+	rs := buildRulesetFromXML(t, `
+<root type="DETECTION" name="repeated-regex">
+  <rule id="r1">
+    <checklist condition="a or b">
+      <check id="a" type="REGEX" field="path">^/api/</check>
+      <check id="b" type="REGEX" field="path">^/api/</check>
+      <check id="c" type="REGEX" field="other">^/api/</check>
+    </checklist>
+  </rule>
+</root>`)
+	for _, checklist := range rs.Rules[0].ChecklistMap {
+		a, b, other := &checklist.CheckNodes[0], &checklist.CheckNodes[1], &checklist.CheckNodes[2]
+		if a.regexMemoKey == "" || a.regexMemoKey != b.regexMemoKey || other.regexMemoKey != "" {
+			t.Fatal("only the identical static checks should share a memo entry")
+		}
+		cache := make(map[string]common.CheckCoreCache)
+		data := map[string]interface{}{"path": "/api/users", "other": "/health"}
+		if !rs.executeCheckNode(a, data, cache) || !rs.executeCheckNode(b, data, cache) {
+			t.Fatal("both checks should match the original field value")
+		}
+		if rs.executeCheckNode(other, data, cache) {
+			t.Fatal("the same pattern on a different field should not share the result")
+		}
+		data["path"] = "/health"
+		if rs.executeCheckNode(b, data, cache) || rs.executeCheckNode(a, data, cache) {
+			t.Fatal("the memo result must follow changes to the field value")
+		}
+		return
+	}
+	t.Fatal("expected a checklist")
 }
 
 // ============================================================

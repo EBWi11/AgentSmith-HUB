@@ -1124,6 +1124,26 @@ func (r *Ruleset) executeCheckNode(checkNode *CheckNodes, data map[string]interf
 		}
 		return true
 	case "OR":
+		if checkNode.Type == "EQU" || checkNode.Type == "NCS_EQU" {
+			// Every candidate is compared with the same left-hand field.
+			field, found := common.GetCheckData(data, checkNode.FieldList)
+			if !found {
+				return false
+			}
+			for _, candidate := range checkNode.DelimiterFieldList {
+				if hasFromRawPrefix(candidate) {
+					value, found := getRuleValueFromRaw(ruleCache, candidate, data)
+					if !found {
+						continue
+					}
+					candidate = value
+				}
+				if match, _ := checkNode.CheckFunc(field, candidate); match {
+					return true
+				}
+			}
+			return false
+		}
 		for _, v := range checkNode.DelimiterFieldList {
 			if checkNodeLogic(r, checkNode, data, v, ruleCache) {
 				return true
@@ -2500,6 +2520,14 @@ func checkNodeLogic(r *Ruleset, checkNode *CheckNodes, data map[string]interface
 	switch checkNode.Type {
 	case "REGEX":
 		if !checkNodeValueFromRaw {
+			if key := checkNode.regexMemoKey; key != "" && ruleCache != nil {
+				if cached, ok := ruleCache[key]; ok && cached.Data == needCheckData {
+					return cached.TypedData.(bool)
+				}
+				matched := checkNode.Regex.IsMatch(needCheckData)
+				ruleCache[key] = common.CheckCoreCache{Data: needCheckData, TypedData: matched}
+				return matched
+			}
 			compiled := checkNode.Regex
 			if checkNode.DelimiterRegex != nil {
 				compiled = checkNode.DelimiterRegex[checkNodeValue]
