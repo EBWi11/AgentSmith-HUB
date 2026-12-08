@@ -4,8 +4,10 @@ root=$(cd "$(dirname "$0")" && pwd)
 trial_dir="$root/${1:?trial directory required}"
 profile="${2:?scenario required}"
 shift 2
+oracle="$root/golden.ndjson"
 case "$profile" in
   passthrough|mask|timestamp|detect) ;;
+  lists) oracle="$root/golden-lists.ndjson" ;;
   *) echo "Unknown scenario $profile"; exit 2 ;;
 esac
 mkdir -p "$trial_dir"
@@ -23,7 +25,10 @@ trap cleanup EXIT
   date --iso-8601=seconds
   lscpu | grep -E '^(Architecture|CPU\(s\)|Model name|Hypervisor vendor|Thread\(s\) per core):'
   docker image inspect cribl/cribl:4.17.0 --format '{{join .RepoDigests "\n"}}'
-  sha256sum "$root/ab.test" "$root/ab_tcp_test.go" "$root/golden.ndjson" "$root/scenarios/$profile/hub.xml" "$root/scenarios/$profile/cribl.yml"
+  sha256sum "$root/ab.test" "$root/ab_tcp_test.go" "$oracle" "$root/scenarios/$profile/hub.xml" "$root/scenarios/$profile/cribl.yml"
+  if [[ "$profile" == lists ]]; then
+    sha256sum "$root/scenarios/lists/lists.json"
+  fi
 } > "$trial_dir/host.txt"
 n=0
 for subject in "$@"; do
@@ -71,7 +76,7 @@ for subject in "$@"; do
   status=0
   HUB_AB_MODE=driver HUB_AB_SUBJECT="$subject" HUB_AB_PROFILE="$profile" \
     HUB_AB_COUNT="${HUB_AB_COUNT:-2000000}" HUB_AB_WARMUP="${HUB_AB_WARMUP:-200000}" \
-    HUB_AB_ORACLE="$root/golden.ndjson" HUB_AB_CGROUP="$cg" GOMAXPROCS=4 \
+    HUB_AB_ORACLE="$oracle" HUB_AB_CGROUP="$cg" GOMAXPROCS=4 \
     taskset -c 0,1,6,7 "$root/ab.test" -test.run=^TestABDriver$ -test.v -test.timeout=165s \
     | tee "$trial_dir/$tag.txt" || status=$?
   if [[ "$subject" == "hub" ]]; then

@@ -1,0 +1,5 @@
+{"case":"missing","raw":"Jun  9 06:06:20 combo syslogd 1.4.1: restart.","list_key":"","list_decision":"unknown"}
+{"case":"block_only","raw":"Jun 12 01:12:13 combo sshd(pam_unix)[7822]: authentication failure; logname= uid=0 euid=0 tty=NODEVssh ruser= rhost=218.188.2.4  user=test","list_key":"218.188.2.4","list_decision":"block"}
+{"case":"neither","raw":"Jun 12 02:30:22 combo sshd(pam_unix)[7954]: authentication failure; logname= uid=0 euid=0 tty=NODEVssh ruser= rhost=211.46.241.200  user=guest","list_key":"211.46.241.200","list_decision":"unknown"}
+{"case":"allow_only","raw":"Jun 12 14:10:40 combo sshd(pam_unix)[13105]: authentication failure; logname= uid=0 euid=0 tty=NODEVssh ruser= rhost=218.38.14.205 ","list_key":"218.38.14.205","list_decision":"allow"}
+{"case":"both","raw":"Jul 10 16:33:01 combo sshd(pam_unix)[30725]: authentication failure; logname= uid=0 euid=0 tty=NODEVssh ruser= rhost=211.214.161.141  user=root","list_key":"211.214.161.141","list_decision":"allow"}

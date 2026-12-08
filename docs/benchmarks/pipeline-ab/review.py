@@ -17,6 +17,17 @@ ORDER = ("hub", "cribl", "cribl", "hub", "hub", "cribl")
 IMAGE = "sha256:968a5d3e315b69a0276fcb35eed368750272f6fcdd234ce768aa564f26fea359"
 REVISION = "c9c81a990b19424b3c03b5d611ff871d1f8aa60c"
 GOLDEN = "c330eacf2382026ac13a21556c629bd7c028c18093ddd41c9d86f5a6ed216a76"
+LIST_FIXTURE = {
+    "golden_sha256": "da153e21313770c7b43256daf7eb60210c00dccdbcac88fab63d3b393cef5224",
+    "lists_sha256": "f6c69d5c37c520b29b028a32ff3261d8f90137f7c4a158f1126c2b76d04d8d4d",
+    "records": 25567,
+    "coverage": {"allow_only": 871, "block_only": 860, "both": 323, "missing": 23159, "neither": 354},
+    "decisions": {"allow": 1194, "block": 860, "unknown": 23513},
+}
+DEFAULT_FIXTURE = {
+    "golden_sha256": GOLDEN, "mask_changes": 6125, "records": 25567,
+    "signals": {"auth_failure": 3934, "kernel_fault": 241, "network": 3626, "other": 17766},
+}
 
 
 def require(condition, context):
@@ -77,7 +88,12 @@ def review_group(path, profile, order, count, warmup, benchmark_root):
         benchmark_root / "scenarios" / profile / "cribl.yml",
     ]:
         require(digests.get(local.name) == sha(local), f"measured file fingerprint {local.name}")
-    require(digests.get("golden.ndjson") == GOLDEN, f"golden result fingerprint in {path}")
+    if profile == "lists":
+        require(digests.get("golden-lists.ndjson") == LIST_FIXTURE["golden_sha256"], f"golden result fingerprint in {path}")
+        require(digests.get("lists.json") == LIST_FIXTURE["lists_sha256"] == sha(benchmark_root / "scenarios/lists/lists.json"),
+                f"shared list fingerprint in {path}")
+    else:
+        require(digests.get("golden.ndjson") == GOLDEN, f"golden result fingerprint in {path}")
     require("ab.test" in digests, f"binary fingerprint in {path}")
     require(sorted(f.name for f in path.glob("[1-6]-*.txt") if not f.name.endswith(".subject.txt"))
             == sorted(f"{i}-{product}.txt" for i, product in enumerate(order, 1)), f"complete run set in {path}")
@@ -133,20 +149,21 @@ def main():
     parser.add_argument("evidence", type=pathlib.Path)
     parser.add_argument("--benchmark-root", type=pathlib.Path, default=pathlib.Path(__file__).resolve().parent)
     parser.add_argument("--checkout", type=pathlib.Path, help="Verify the source manifest against this Git checkout")
+    parser.add_argument("--lists", action="store_true", help="Review the allow/block scenario")
     args = parser.parse_args()
     root = args.evidence
     require((root / "revision.txt").read_text().strip() == REVISION, "HUB source revision")
     source_files = review_source(root / "source-manifest.sha256", args.checkout)
-    fixture = json.loads((root / "fixture.json").read_text())
-    require(fixture == {
-        "golden_sha256": GOLDEN, "mask_changes": 6125, "records": 25567,
-        "signals": {"auth_failure": 3934, "kernel_fault": 241, "network": 3626, "other": 17766},
-    }, "fixture identity and coverage")
+    fixture_name = "fixture-lists.json" if args.lists else "fixture.json"
+    fixture = json.loads((root / fixture_name).read_text())
+    require(fixture == (LIST_FIXTURE if args.lists else DEFAULT_FIXTURE), "fixture identity and coverage")
     report = {}
     binaries = set()
-    for profile in PROFILES:
+    profiles = ("lists",) if args.lists else PROFILES
+    count, warmup = 3000000, 400000
+    for profile in profiles:
         _, smoke_binary = review_group(root / "smoke" / profile, profile, ("hub", "cribl"), 25567, 1024, args.benchmark_root)
-        rows, timed_binary = review_group(root / "timed" / profile, profile, ORDER, 3000000, 400000, args.benchmark_root)
+        rows, timed_binary = review_group(root / "timed" / profile, profile, ORDER, count, warmup, args.benchmark_root)
         binaries.update((smoke_binary, timed_binary))
         report[profile] = {
             "hub": summarize([row for row in rows if row["subject"] == "hub"]),
@@ -155,8 +172,10 @@ def main():
             "output_bytes_per_event": rows[0]["mean_wire_output_bytes"],
         }
     require(len(binaries) == 1, "same benchmark binary for every run")
-    print(json.dumps({"measured_executions": 24, "smoke_executions": 8, "validated_timed_outputs": 72000000,
-                      "validated_warmup_outputs": 9600000, "profiles": report,
+    measured = len(profiles) * len(ORDER)
+    print(json.dumps({"measured_executions": measured, "smoke_executions": len(profiles) * 2,
+                      "validated_timed_outputs": measured * count, "validated_warmup_outputs": measured * warmup,
+                      "profiles": report,
                       "source_files": source_files, "source_rechecked_against_git": args.checkout is not None,
                       "binary_sha256": binaries.pop()}, indent=2, sort_keys=True))
 

@@ -33,6 +33,7 @@ const hubABInput = "type: kafka\nkafka:\n  brokers: ['127.0.0.1:1']\n  topic: un
 type benchABEvent struct {
 	ID          int    `json:"bench_id"`
 	Raw         string `json:"_raw"`
+	Key         string `json:"list_key,omitempty"`
 	Shifted     int64  `json:"shifted,omitempty"`
 	Signal      string `json:"signal,omitempty"`
 	Fingerprint string `json:"fingerprint,omitempty"`
@@ -40,11 +41,13 @@ type benchABEvent struct {
 }
 
 type benchABOracle struct {
-	Raw         string `json:"raw"`
-	Masked      string `json:"masked"`
-	Shifted     int64  `json:"shifted"`
-	Signal      string `json:"signal"`
-	Fingerprint string `json:"fingerprint"`
+	Raw          string `json:"raw"`
+	Masked       string `json:"masked"`
+	Shifted      int64  `json:"shifted"`
+	Signal       string `json:"signal"`
+	Fingerprint  string `json:"fingerprint"`
+	Key          string `json:"list_key"`
+	ListDecision string `json:"list_decision"`
 }
 
 func (record benchABOracle) output(profile string, id int) benchABEvent {
@@ -57,6 +60,9 @@ func (record benchABOracle) output(profile string, id int) benchABEvent {
 	case "detect":
 		result.Signal = record.Signal
 		result.Fingerprint = record.Fingerprint
+	case "lists":
+		result.Key = record.Key
+		result.Signal = record.ListDecision
 	}
 	return result
 }
@@ -140,11 +146,12 @@ func TestABHUBSubject(t *testing.T) {
 			out.SetTestCollector(func(event map[string]interface{}) {
 				id, _ := event["bench_id"].(float64)
 				raw, _ := event["_raw"].(string)
+				key, _ := event["list_key"].(string)
 				shifted, _ := event["shifted"].(int64)
 				signal, _ := event["signal"].(string)
 				fingerprint, _ := event["fingerprint"].(string)
 				select {
-				case outQueue <- benchABEvent{ID: int(id), Raw: raw, Shifted: shifted, Signal: signal, Fingerprint: fingerprint, Pipeline: "ab_shift"}:
+				case outQueue <- benchABEvent{ID: int(id), Raw: raw, Key: key, Shifted: shifted, Signal: signal, Fingerprint: fingerprint, Pipeline: "ab_shift"}:
 				case <-ctx.Done():
 				}
 			})
@@ -244,7 +251,7 @@ func TestABDriver(t *testing.T) {
 	}
 	profile := os.Getenv("HUB_AB_PROFILE")
 	switch profile {
-	case "passthrough", "mask", "timestamp", "detect":
+	case "passthrough", "mask", "timestamp", "detect", "lists":
 	default:
 		t.Fatalf("unexpected profile: %q", profile)
 	}
@@ -273,9 +280,13 @@ func TestABDriver(t *testing.T) {
 	var inputBytes, payloadBytes int64
 	for id := 1; id <= warm+count; id++ {
 		record := corpus[(id-1)%len(corpus)]
-		raw, err := sonic.Marshal(benchABEvent{ID: id, Raw: record.Raw})
+		raw, err := sonic.Marshal(benchABEvent{ID: id, Raw: record.Raw, Key: record.Key})
 		if err != nil {
 			t.Fatal(err)
+		}
+		if profile == "lists" && strings.ContainsRune(record.Raw, '\uFFFD') {
+			// Keep the corpus's replacement character intact across TCP read boundaries.
+			raw = bytes.ReplaceAll(raw, []byte("\uFFFD"), []byte(`\ufffd`))
 		}
 		if id <= warm {
 			warmPayload[id%streams].Write(raw)
@@ -328,8 +339,8 @@ func TestABDriver(t *testing.T) {
 					expect := corpus[(e.ID-1)%len(corpus)].output(profile, e.ID)
 					if e != expect {
 						select {
-						case bad <- fmt.Errorf("ID %d invalid output: raw=%v shifted=%v signal=%v fingerprint=%v pipeline=%v",
-							e.ID, e.Raw == expect.Raw, e.Shifted == expect.Shifted, e.Signal == expect.Signal, e.Fingerprint == expect.Fingerprint, e.Pipeline == expect.Pipeline):
+						case bad <- fmt.Errorf("ID %d invalid output: raw=%v list_key=%v shifted=%v signal=%v fingerprint=%v pipeline=%v",
+							e.ID, e.Raw == expect.Raw, e.Key == expect.Key, e.Shifted == expect.Shifted, e.Signal == expect.Signal, e.Fingerprint == expect.Fingerprint, e.Pipeline == expect.Pipeline):
 						default:
 						}
 						return

@@ -10,7 +10,7 @@ if [[ -e "$destination/source" ]]; then
   exit 2
 fi
 
-cp "$root/"{ab_tcp_test.go,make_fixture.py,render_rules.py,run-ab.sh,review.py} "$destination/"
+cp "$root/"{ab_tcp_test.go,make_fixture.py,make_list_fixture.py,render_rules.py,run-ab.sh,review.py} "$destination/"
 cp -a "$root/cribl" "$root/scenarios" "$destination/"
 python3 -B "$destination/render_rules.py" --check
 printf '%s\n' "$revision" > "$destination/revision.txt"
@@ -25,6 +25,10 @@ printf '%s  %s\n' 7e1f820d8d45ae086032e515d9ce8d079a102a9b37dcff5b41a8e60b1f8578
 tar -xOf "$destination/Linux.tar.gz" Linux.log > "$destination/Linux.log"
 python3 "$destination/make_fixture.py" "$destination/Linux.log" "$destination/golden.ndjson" \
   | tee "$destination/fixture.json"
+python3 -B "$destination/make_list_fixture.py" "$destination/Linux.log" "$destination/golden-lists.ndjson" \
+  --sample "$destination/sample-lists.ndjson" \
+  | tee "$destination/fixture-lists.json"
+cmp "$destination/sample-lists.ndjson" "$destination/scenarios/lists/sample.ndjson"
 
 (
   cd "$destination/source"

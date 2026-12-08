@@ -1,0 +1,1 @@
+Mounted Cribl pipeline matches the generated rule in the smoke run and all three measured runs.
