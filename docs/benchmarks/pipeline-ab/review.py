@@ -15,7 +15,7 @@ import tarfile
 PROFILES = ("passthrough", "mask", "timestamp", "detect")
 ORDER = ("hub", "cribl", "cribl", "hub", "hub", "cribl")
 IMAGE = "sha256:968a5d3e315b69a0276fcb35eed368750272f6fcdd234ce768aa564f26fea359"
-REVISION = "49120b1a46befbc95e00031784f8045768579164"
+REVISION = "c9c81a990b19424b3c03b5d611ff871d1f8aa60c"
 GOLDEN = "c330eacf2382026ac13a21556c629bd7c028c18093ddd41c9d86f5a6ed216a76"
 
 

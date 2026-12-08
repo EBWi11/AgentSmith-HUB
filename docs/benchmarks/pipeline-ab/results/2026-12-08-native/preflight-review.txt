@@ -1,0 +1,6 @@
+PASS: shell and Go checks and both engines' generated rule files match the shared contract.
+PASS: pinned Git source matches 215 production files used in the benchmark.
+PASS: all eight preflight runs agree with the oracle for all 25,567 original records.
+PASS: the official corpus regenerates the sample and expected results byte for byte.
+PASS: rule-parity check rejected a deliberate HUB rule change.
+PASS: rule-parity check rejected a deliberate Cribl rule change.

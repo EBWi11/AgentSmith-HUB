@@ -1,0 +1,6 @@
+PASS auth_failure: exactly 2 identical regex literals and the same output label and fingerprint algorithm
+PASS kernel_fault: exactly 4 identical regex literals and the same output label and fingerprint algorithm
+PASS network: exactly 5 identical regex literals and the same output label and fingerprint algorithm
+PASS other: exactly 5 identical regex literals and the same output label and fingerprint algorithm
+PASS timestamp: equal extraction expression, year 2000 and 3,600-second offset.
+PASS masking: equal global expression and literal replacement.

@@ -3,7 +3,7 @@ set -euo pipefail
 
 root=$(cd "$(dirname "$0")" && pwd)
 repo=$(git -C "$root" rev-parse --show-toplevel)
-revision=49120b1a46befbc95e00031784f8045768579164
+revision=c9c81a990b19424b3c03b5d611ff871d1f8aa60c
 destination=$(mkdir -p "$1" && cd "$1" && pwd)
 if [[ -e "$destination/source" ]]; then
   echo "Use a fresh benchmark directory." >&2

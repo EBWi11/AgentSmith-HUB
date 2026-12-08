@@ -2,16 +2,16 @@
 
 ## Results
 
-Each value is the median of three runs. The [machine-readable review](benchmarks/pipeline-ab/results/2026-12-08/review.json) includes the minimum and maximum throughput for each row.
+Each value is the median of three runs. The [machine-readable review](benchmarks/pipeline-ab/results/2026-12-08-native/review.json) includes the observed range for every row.
 
 | Scenario | HUB events/s | Cribl events/s | HUB CPU equivalents | Cribl CPU equivalents | HUB events/CPU-s | Cribl events/CPU-s |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Pass through | 486,982 | 272,671 | 1.93 | 1.63 | 252,521 | 168,941 |
-| IPv4 masking | 253,823 | 272,667 | 1.95 | 1.73 | 130,139 | 157,529 |
-| Timestamp conversion | 185,073 | 272,480 | 1.95 | 1.78 | 95,070 | 153,047 |
-| Multi-condition detection | 169,549 | 214,067 | 1.95 | 1.74 | 86,852 | 122,888 |
+| Pass through | 501,638 | 272,171 | 1.92 | 1.64 | 260,124 | 167,232 |
+| IPv4 masking | 253,848 | 272,619 | 1.94 | 1.79 | 129,783 | 155,592 |
+| Timestamp conversion | 247,744 | 249,888 | 1.94 | 1.74 | 128,429 | 142,416 |
+| Multi-condition detection | 191,704 | 190,142 | 1.94 | 1.80 | 98,836 | 106,124 |
 
-HUB delivered 1.79× Cribl’s pass-through throughput. Cribl delivered 1.07× HUB’s throughput for masking, 1.47× for timestamp conversion and 1.26× for multi-condition detection. The shared receiver verified all 72 million timed outputs and 9.6 million warm-up outputs without a missing, duplicate or incorrect record. The largest run-average CPU use of the sender and receiver together was 0.30 CPU equivalents.
+HUB delivered 1.84× Cribl’s pass-through throughput. Cribl delivered 1.07× HUB’s masking throughput. The timestamp and multi-condition detection medians were within 1%, and the observed ranges overlapped in both workloads. The receiver verified 72 million timed outputs and 9.6 million warm-up outputs.
 
 ## Workloads
 
@@ -22,20 +22,20 @@ HUB delivered 1.79× Cribl’s pass-through throughput. Cribl delivered 1.07× H
 | Timestamp conversion | Extract the Syslog timestamp, interpret it in UTC with the year fixed to 2000 and add one hour. Append the result as Unix seconds. | Compare the exact integer and preserve the original message. |
 | Multi-condition detection | Classify authentication failures, kernel faults and network events in that priority order, with an `other` fallback. Also append a SHA-1 fingerprint of the message. | Verify the mutually exclusive label and the complete fingerprint on every record. |
 
-The detection workload uses a source match combined with an error match for the first two categories, plus a network-term match. HUB uses regex checks and boolean checklists. Cribl evaluates the equivalent predicates in its Eval Function. SHA-1 serves here as a deterministic fingerprint. This workload measures per-event detection.
+A single [rule generator](benchmarks/pipeline-ab/render_rules.py) supplies both engines with identical regex literals, branch predicates, replacement values, and output fields. For detection, both configurations declare four eager predicate sets and emit the label and SHA-1 fingerprint for exactly one winning branch. HUB may reuse a static regex result for the same field value within an event. SHA-1 serves here as a deterministic fingerprint.
 
 ## Data and environment
 
 - The public [Loghub Linux corpus](https://zenodo.org/records/8196385/files/Linux.tar.gz?download=1) contains 25,567 records. The input producer replaces invalid UTF-8 consistently for both systems and wraps each real message in NDJSON with a unique integer `bench_id`. The same corpus ordering and ID assignment are repeated for every run.
 - The oracle finds 6,125 messages whose raw text changes under the mask. It assigns 3,934 records to `auth_failure`, 241 to `kernel_fault`, 3,626 to `network` and 17,766 to `other`. The checked-in [sample records](benchmarks/pipeline-ab/sample.ndjson) include input messages and their expected outputs. The [oracle](benchmarks/pipeline-ab/make_fixture.py) verifies the full corpus hash before generating expectations.
-- HUB was built from `49120b1a46befbc95e00031784f8045768579164`, whose `VERSION` is `v0.1.9`. Cribl Stream used the public 4.17.0 image pinned to `sha256:968a5d3e315b69a0276fcb35eed368750272f6fcdd234ce768aa564f26fea359`.
+- HUB was built from `c9c81a990b19424b3c03b5d611ff871d1f8aa60c`, whose `VERSION` is `v0.1.9`. Cribl Stream used the public 4.17.0 image pinned to `sha256:968a5d3e315b69a0276fcb35eed368750272f6fcdd234ce768aa564f26fea359`.
 - Both subjects ran separately on the same x86-64 KVM host, `root@test`, running Ubuntu 22.04.5 and Linux 5.15. The effective CPU sets were `4-5`, the CPU quotas were 200%, and the memory limits were 4 GiB. HUB used Go 1.27.1 with `GOMAXPROCS=2`. Cribl ran in standalone mode with two worker processes configured. The load driver and receiver used CPUs `0,1,6,7`.
 
 ## Measurement
 
 Both subjects received the same pre-encoded NDJSON over 16 TCP connections on `127.0.0.1`. Before warm-up, the driver verified socket owners with Linux `ss` and selected eight connections per Cribl worker. The HUB process accepted all 16 connections and dispatched events to its ruleset workers. Both subjects sent equal-size NDJSON records to the same validating receiver on the same host. No external broker, storage service, destination or load generator was used. Input files were loaded and encoded before timing. The test includes loopback framing and JSON serialization.
 
-HUB ran its normal Project graph, input dispatch, ruleset workers, and output processing with a benchmark-only TCP bridge. Timestamp conversion used the input Grok parser and a Yaegi plugin that calls Go's time parser. Cribl used its native TCP JSON Source and Destination, Mask Function and Eval Function. The bridge emits the same `cribl_pipe` tag added by Cribl, so both sides serialize equal-size outputs. The [scenario directory](benchmarks/pipeline-ab/scenarios) contains both implementations.
+HUB ran its normal Project graph, input dispatch, ruleset workers, and output processing with a benchmark-only TCP bridge. HUB timestamp conversion uses the built-in `regexExtract` and `parseTimestamp` functions. Cribl uses its native TCP JSON Source, Destination, Mask Function, Eval Function and date parser. The timestamp scenario uses the same extraction regex, fixed year, UTC timezone and 3,600-second offset. The bridge emits the same `cribl_pipe` tag added by Cribl, so both sides serialize equal-size outputs. The [scenario directory](benchmarks/pipeline-ab/scenarios) contains both implementations.
 
 Each scenario first ran a correctness check that replayed the full corpus through each product. The measured sequence was HUB, Cribl, Cribl, HUB, HUB, Cribl. Each measured run delivered 400,000 warm-up events before timing 3,000,000 events. Timing started immediately before sending and stopped when the receiver verified the final output. The receiver then kept checking for delayed duplicates for another 2.25 seconds. Startup, warm-up, and this final verification window are outside the timed result.
 
@@ -45,7 +45,7 @@ Throughput is verified outputs divided by elapsed wall time. CPU equivalents are
 
 - The driver compared each reply with the independent Python oracle, checked every ID and scenario output field and rejected missing, duplicate, out-of-range or incorrect records. The full-corpus preflight and all measured runs passed these checks.
 - The review checked the source manifest, Cribl image digest, benchmark binary and configuration digests, CPU limits, socket assignments, execution order, exact output counts and equal input and output sizes within each scenario. It recomputed the reported rates from the raw wall time and cgroup CPU counters.
-- The [evidence directory](benchmarks/pipeline-ab/results/2026-12-08) includes the raw driver logs, cgroup limits, host CPU snapshots, subject log tails and the machine-readable review output. See the [review notes](benchmarks/pipeline-ab/results/2026-12-08/review-notes.md) for the findings and the adjustments made before collecting formal results.
+- The [evidence directory](benchmarks/pipeline-ab/results/2026-12-08-native) includes the raw driver logs, cgroup limits, host CPU snapshots, subject log tails and the machine-readable review output. See the [review notes](benchmarks/pipeline-ab/results/2026-12-08-native/review-notes.md) for rule parity, source verification and the runtime audit.
 
 ## Reproduce
 
@@ -54,8 +54,11 @@ Use an x86-64 Linux Docker host with cgroup v2 and systemd, the same CPU layout,
 ```bash
 bash docs/benchmarks/pipeline-ab/prepare.sh /var/tmp/hub-pipeline-ab
 cd /var/tmp/hub-pipeline-ab
-for scenario in passthrough mask timestamp detect; do
+scenarios=(timestamp detect passthrough mask)
+for scenario in "${scenarios[@]}"; do
   HUB_AB_COUNT=25567 HUB_AB_WARMUP=1024 bash run-ab.sh "smoke/$scenario" "$scenario" hub cribl
+done
+for scenario in "${scenarios[@]}"; do
   HUB_AB_COUNT=3000000 HUB_AB_WARMUP=400000 bash run-ab.sh "timed/$scenario" "$scenario" hub cribl cribl hub hub cribl
 done
 python3 review.py . --benchmark-root .

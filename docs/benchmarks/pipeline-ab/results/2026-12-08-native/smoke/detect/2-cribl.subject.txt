@@ -1,0 +1,40 @@
+{"time":"2026-12-08T06:13:06.255Z","cid":"api","channel":"cribl","level":"info","message":"initializing local metrics"}
+{"time":"2026-12-08T06:13:06.256Z","cid":"api","channel":"MetricsStore","level":"info","message":"created metrics storage","bufSize":30000}
+{"time":"2026-12-08T06:13:06.256Z","cid":"api","channel":"MetricsStore","level":"info","message":"created metrics pool","opts":{"metricsLimit":1000000,"seriesBufferSize":30000,"gcMaxTimeHorizon":99000000,"gcPeriod":null,"gcCardinalityLimit":1000}}
+{"time":"2026-12-08T06:13:06.256Z","cid":"api","channel":"MetricsPool","level":"info","message":"updated garbage collection period","periodMs":null}
+{"time":"2026-12-08T06:13:06.256Z","cid":"api","channel":"MetricsSender","level":"info","message":"updated never drop list","neverDrop":["total.*"]}
+{"time":"2026-12-08T06:13:06.258Z","cid":"api","channel":"MetricsStore","level":"info","message":"created metrics store","garbageCollectionPeriodSecs":60,"maxMetrics":1000000,"maxDimensionValueSize":1024,"metricsMaxCardinality":1000,"metricsNeverDropList":["total.*","system.*"],"pointsPerInterval":150,"intervalsSecs":[60,600],"dims":["__internal","1","cid","standalone"]}
+{"time":"2026-12-08T06:13:06.258Z","cid":"api","channel":"MetricsStore","level":"info","message":"registering metrics store namespace","namespace":"full-fidelity"}
+{"time":"2026-12-08T06:13:06.258Z","cid":"api","channel":"MetricsStore","level":"info","message":"created metrics storage","namespace":"full-fidelity","bufSize":15000}
+{"time":"2026-12-08T06:13:06.258Z","cid":"api","channel":"MetricsStore","level":"info","message":"created metrics pool","namespace":"full-fidelity","opts":{"metricsLimit":1000000,"seriesBufferSize":15000,"gcMaxTimeHorizon":150000,"gcPeriod":null}}
+{"time":"2026-12-08T06:13:06.258Z","cid":"api","channel":"MetricsPool","level":"info","message":"updated garbage collection period","periodMs":null}
+{"time":"2026-12-08T06:13:06.258Z","cid":"api","channel":"MetricsSender","level":"info","message":"updated never drop list","neverDrop":["total.*"]}
+{"time":"2026-12-08T06:13:06.265Z","cid":"api","channel":"MetricsStore","level":"info","message":"created metrics store","namespace":"full-fidelity","maxMetrics":1000000,"maxDimensionValueSize":1024,"pointsPerInterval":150,"intervalsSecs":1,"metricsNeverDropList":["total.*","system.*"],"dims":["__internal","1","namespace","full-fidelity","cid","standalone"]}
+{"time":"2026-12-08T06:13:06.284Z","cid":"api","channel":"MetricsStore","level":"info","message":"created metrics storage","bufSize":500}
+{"time":"2026-12-08T06:13:06.284Z","cid":"api","channel":"MetricsStore","level":"info","message":"created metrics pool","opts":{"seriesBufferSize":500,"gcMaxTimeHorizon":5000,"gcPeriod":60000}}
+{"time":"2026-12-08T06:13:06.284Z","cid":"api","channel":"MetricsPool","level":"info","message":"updated garbage collection period","periodMs":60000}
+{"time":"2026-12-08T06:13:06.284Z","cid":"api","channel":"MetricsSender","level":"info","message":"updated never drop list","neverDrop":["total.*"]}
+{"time":"2026-12-08T06:13:06.291Z","cid":"api","channel":"MetricsStore","level":"info","message":"created metrics store","maxDimensionValueSize":1024,"metricsGCPeriod":60,"pointsPerInterval":5,"intervalsSecs":1,"dims":["__internal","1"]}
+{"time":"2026-12-08T06:13:06.291Z","cid":"api","channel":"cribl","level":"info","message":"initialized metrics"}
+{"time":"2026-12-08T06:13:06.295Z","cid":"api","channel":"Service","level":"info","message":"initializing service","serviceName":"notifications","sinceBoot":2128}
+{"time":"2026-12-08T06:13:06.295Z","cid":"api","channel":"service:notifications","level":"info","message":"Cribl service starting","VERSION":"4.17.0-7e952fa7","BRANCH":"v4.17.0","TIMESTAMP":"2026-03-10T21:54:54.230Z","isForkedProcess":false}
+{"time":"2026-12-08T06:13:06.335Z","cid":"api","channel":"NotificationTargetMgr","level":"info","message":"initializing outputter","type":"bulletin_message","severity":"warn","text":"Notification has been triggered","title":"Notification","onBackpressure":"drop","id":"system_notifications"}
+{"time":"2026-12-08T06:13:06.335Z","cid":"api","channel":"NotificationTargetMgr","level":"info","message":"initializing outputter","type":"notifications_log","onBackpressure":"drop","id":"_log"}
+{"time":"2026-12-08T06:13:06.354Z","cid":"api","channel":"NotificationTargetMgr","level":"info","message":"initializing outputter","type":"router","onBackpressure":"drop","id":"_router"}
+{"time":"2026-12-08T06:13:06.357Z","cid":"api","channel":"conf:notifications","level":"info","message":"start cleaning up notification server","context":"cribl"}
+{"time":"2026-12-08T06:13:06.357Z","cid":"api","channel":"conf:notifications","level":"info","message":"finished cleaning up notification server","context":"cribl"}
+{"time":"2026-12-08T06:13:06.357Z","cid":"api","channel":"conf:notifications","level":"warn","message":"notifications are prohibited by the current license","context":"cribl"}
+{"time":"2026-12-08T06:13:06.358Z","cid":"api","channel":"NodeInfoMgr","level":"info","message":"successfully created node info manager instance"}
+{"time":"2026-12-08T06:13:06.359Z","cid":"api","channel":"JobStore","level":"info","message":"finished marking jobs as orphaned","jobIds":[],"totalOrphaned":0}
+{"time":"2026-12-08T06:13:06.359Z","cid":"api","channel":"APIProcessThrottleMgr","level":"info","message":"Successfully registered APIProcessThrottleMgr","id":"APIProcessThrottleMgr"}
+{"time":"2026-12-08T06:13:06.359Z","cid":"api","channel":"executors","level":"info","message":"starting lister"}
+{"time":"2026-12-08T06:13:06.359Z","cid":"api","channel":"Dispatcher","level":"info","message":"reloaded settings","concurrentJobLimit":10,"concurrentSystemJobLimit":10,"concurrentScheduledJobLimit":8,"schedulingPolicy":"LeastInFlight"}
+{"time":"2026-12-08T06:13:06.360Z","cid":"api","channel":"PeriodicArtifactReaper","level":"info","message":"creating artifact reaper","type":"Standalone"}
+{"time":"2026-12-08T06:13:06.360Z","cid":"api","channel":"Limits","level":"info","message":"reloading limits"}
+{"time":"2026-12-08T06:13:06.361Z","cid":"api","channel":"PeriodicScheduler","level":"info","message":"loading jobs","jobs":[],"group":"default"}
+{"time":"2026-12-08T06:13:06.361Z","cid":"api","channel":"PeriodicScheduler","level":"info","message":"loaded jobs","scheduled":[]}
+{"time":"2026-12-08T06:13:06.367Z","cid":"api","channel":"executors","level":"info","message":"updated functions list","enabled":4,"all":4}
+{"time":"2026-12-08T06:13:07.255Z","cid":"api","channel":"MetricsStore","level":"info","message":"active metrics","numMetrics":1}
+{"time":"2026-12-08T06:13:07.258Z","cid":"api","channel":"MetricsStore","level":"info","message":"active metrics","namespace":"full-fidelity","numMetrics":1}
+{"time":"2026-12-08T06:13:07.284Z","cid":"api","channel":"MetricsStore","level":"info","message":"active metrics","numMetrics":1}
+{"time":"2026-12-08T06:13:07.292Z","cid":"api","channel":"output:MetricsPersister","level":"info","message":"stats","serviceId":1,"blockedSince":0,"openFiles":0,"closingFiles":0,"evictedFiles":0,"closedFiles":0,"activelyClosing":0,"reopenCount":0,"sent":0,"sidelinedPartitions":0,"totalSidelinedFiles":0}

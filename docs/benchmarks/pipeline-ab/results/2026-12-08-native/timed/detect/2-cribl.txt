@@ -1,0 +1,4 @@
+=== RUN   TestABDriver
+BENCH_AB {"connections":16,"subject":"cribl","cpu_seconds":28.348641,"cpu_equivalents":1.7967557058836863,"corpus_lines":25567,"worker_connections":{"1898272":8,"1898271":8},"outputs":3000000,"mean_event_bytes":90.92758766666667,"load_cpu_equivalents":0.13647834555976815,"profile":"detect","inputs":3000000,"records_per_s":190141.99367267935,"records_per_cpu_s":105825.17870962492,"duplicates":0,"elapsed_s":15.777682468,"mean_wire_input_bytes":121.904978,"warmup":400000,"mean_wire_output_bytes":221.33169433333333}
+--- PASS: TestABDriver (30.22s)
+PASS

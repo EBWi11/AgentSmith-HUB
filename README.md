@@ -17,7 +17,7 @@ Process, enrich, detect, and respond at scale — with simple XML-based rules, C
 If you work in security operations, you probably deal with massive volumes of raw logs and alerts every day. You need to normalize, enrich, correlate, and route them — and ideally detect threats in real time, not in batch jobs. AgentSmith-HUB is built to handle all of this in a single, opinionated platform:
 
 - **High-signal detections, not dashboards** — Design real-time detections and data transformations with simple, readable XML rules instead of ad‑hoc scripts
-- **Reproducible performance** — The [same-host benchmark](docs/performance-testing-report.md) compares HUB and Cribl Stream on real Loghub data across pass-through, masking, timestamp conversion, and detection.
+- **Reproducible performance** — The [same-host benchmark](docs/performance-testing-report.md) compares HUB and Cribl Stream on the same Loghub data and generated rules for pass-through, masking, timestamp conversion, and detection.
 - **All-in-one pipeline** — Input, normalization, enrichment, correlation, and output in one flow; no more glue scripts between Kafka, ES, ClickHouse, and “rule engines”
 - **First-class CEP** — Detect ordered event sequences, absence patterns, and multi-source correlations over time with `<sequence>`, `<threshold>`, `<iterator>`, and `<checklist>`
 - **LLM agents in the stream** — Drop LLM-powered agents into the same pipeline for alert triage, enrichment, rule authoring, and auto-whitelisting

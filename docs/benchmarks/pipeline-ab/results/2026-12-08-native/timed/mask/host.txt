@@ -1,0 +1,12 @@
+2026-12-08T06:20:15+00:00
+Architecture:                            x86_64
+CPU(s):                                  8
+Model name:                              Intel(R) Core(TM)2 Duo CPU     T7700  @ 2.40GHz
+Thread(s) per core:                      1
+Hypervisor vendor:                       KVM
+cribl/cribl@sha256:968a5d3e315b69a0276fcb35eed368750272f6fcdd234ce768aa564f26fea359
+b51b8c205dd005c492657acadf7300ada1ca7e6e7130331de6f5a9caa25a5256  /var/tmp/hub-sdpp-49120b1.jkKky3hV/native-final/ab.test
+78b0a034e404f3fa8688e3fb1e7b924cd95239d2118b3815121dd271aaed33e6  /var/tmp/hub-sdpp-49120b1.jkKky3hV/native-final/ab_tcp_test.go
+c330eacf2382026ac13a21556c629bd7c028c18093ddd41c9d86f5a6ed216a76  /var/tmp/hub-sdpp-49120b1.jkKky3hV/native-final/golden.ndjson
+fea09c8db65ae370e662c25255dc44ed1a62ec9b717b3d131d1e06b29c0a00c3  /var/tmp/hub-sdpp-49120b1.jkKky3hV/native-final/scenarios/mask/hub.xml
+49d2a861247eb1df00f9684685f77aa6039d7aabb814c8466c9d27e473702f8f  /var/tmp/hub-sdpp-49120b1.jkKky3hV/native-final/scenarios/mask/cribl.yml
