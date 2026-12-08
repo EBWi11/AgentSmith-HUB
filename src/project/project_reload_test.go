@@ -284,11 +284,11 @@ func TestReloadKeepsEventsQueuedUntilReplacementCanRead(t *testing.T) {
 func TestSharedAgentReloadAdoptsNewConfigWithoutRestart(t *testing.T) {
 	const id = "agent_reload"
 	const pns = "INPUT.agent_source.AGENT." + id
-	old, err := agent.NewAgent("", "system_prompt: old prompt", id)
+	old, err := agent.NewAgent("", "system_prompt: old prompt\nconcurrency: 2", id)
 	if err != nil {
 		t.Fatal(err)
 	}
-	template, err := agent.NewAgent("", "system_prompt: new prompt", id)
+	template, err := agent.NewAgent("", "system_prompt: new prompt\nconcurrency: 3", id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -320,7 +320,7 @@ func TestSharedAgentReloadAdoptsNewConfigWithoutRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	replacement := b.GetProjectAgents()[pns]
-	if replacement == old || replacement.Config.SystemPrompt != "new prompt" ||
+	if replacement == old || replacement.Config.SystemPrompt != "new prompt" || replacement.Config.Concurrency != 3 ||
 		replacement.UpStream[pns] != &incoming || replacement.CopyDownstream()["next"] != &outgoing {
 		t.Fatal("shared agent did not adopt the new config and original routes")
 	}

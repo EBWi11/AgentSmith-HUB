@@ -385,6 +385,7 @@ tools: []                          # Plugin tools: "all" or list of names; use [
 
 max_rounds: 1                      # Max ReAct tool-call rounds per message (default: 5)
 timeout: 30s                       # Per-message processing timeout (e.g. 30s, 1m)
+concurrency: 1                     # Maximum events in flight per Agent node
 
 # Optional reasoning params for models/providers that support "thinking" mode
 reasoning_mode: auto               # disabled | enabled | auto (default: disabled)
@@ -408,10 +409,13 @@ memory_notes:
 | `skills` | No | List of skill IDs. Skills provide tools/knowledge to the agent. |
 | `tools` | No | `"all"` exposes all plugins as tools; `[]` or a list of names to limit. Use `[]` when the agent does not need tools to reduce latency. |
 | `max_rounds` | No | Max ReAct rounds (tool-call loops) per message. Default `5`. |
+| `concurrency` | No | Positive integer limiting simultaneous events per Agent node on each HUB instance. Defaults to `1`. With a higher value, events can reach downstream components out of input order. |
 | `timeout` | No | Duration string. Aborts the LLM call if processing exceeds this. Default `30s`. |
 | `reasoning_mode` | No | Provider/model-specific reasoning toggle: `disabled` (default), `enabled`, or `auto`. |
 | `reasoning_budget_tokens` | No | Optional reasoning token budget for compatible providers/models. |
 | `memory_notes` | No | Durable guidance merged into the effective system prompt. Can also be automatically updated/extended via the Memory workflow (Memory Agent). Recommended format is a YAML string array; legacy multiline string is still accepted. |
+
+When you publish a concurrency change, HUB waits for the current Agent to finish its active events before switching. If the hot reload times out after 30 seconds, the running Agent keeps its current configuration. The saved concurrency is loaded the next time the Project starts.
 
 #### How It Works
 

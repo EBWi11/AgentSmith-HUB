@@ -3852,6 +3852,7 @@ function getAgentCompletions(fullText, lineText, range, position) {
       { key: 'tools', doc: 'Plugin tools: "all" or list of plugin names', snippet: 'tools: all' },
       { key: 'max_rounds', doc: 'Max ReAct loop rounds per message (default: 5)', snippet: 'max_rounds: 5' },
       { key: 'timeout', doc: 'Per-message processing timeout (default: 30s)', snippet: 'timeout: 30s' },
+      { key: 'concurrency', doc: 'Maximum events processed in parallel by each Agent node (default: 1). Higher values allow out-of-order output.', snippet: 'concurrency: 1' },
       { key: 'reasoning_mode', doc: 'Reasoning toggle: disabled | enabled | auto', snippet: 'reasoning_mode: disabled' },
       { key: 'reasoning_budget_tokens', doc: 'Optional reasoning token budget', snippet: 'reasoning_budget_tokens: 2048' },
       { key: 'memory_notes', doc: 'Long-term guidance merged into system prompt', snippet: 'memory_notes:\n  - ' },

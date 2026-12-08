@@ -114,8 +114,8 @@ func newLLMTraceStep(round int, model string, input []Message, resp *ChatResult,
 	return step
 }
 
-// Start launches a goroutine for each upstream channel.
-// Each message is treated as an independent event.
+// Start launches the configured number of workers on each upstream channel.
+// A Project provides one input channel per Agent instance.
 func (a *Agent) Start() error {
 	return a.start(false)
 }
@@ -142,45 +142,47 @@ func (a *Agent) start(testing bool) error {
 		a.sampler = common.GetSampler(a.Id)
 	}
 
-	for pns, upCh := range a.UpStream {
-		a.wg.Add(1)
-
-		go func(pns string, ch *chan map[string]interface{}) {
-			defer a.wg.Done()
-			for {
-				interrupt, entered := a.work.Enter(stop)
-				if !entered {
-					return
-				}
-				select {
-				case <-stop:
-					a.work.Leave()
-					return
-				case <-interrupt:
-					a.work.Leave()
-				case msg, ok := <-*ch:
-					if !ok {
-						a.work.Leave()
-						return
-					}
-					func() {
-						defer a.work.Leave()
-						a.inFlight.Add(1)
-						defer a.inFlight.Add(-1)
-						if a.testPipeline != nil {
-							defer a.testPipeline.Done()
-						}
-						a.processAndForward(stop, msg)
-					}()
-				}
-			}
-		}(pns, upCh)
+	concurrency := int(max(1, a.Config.Concurrency))
+	for _, upstream := range a.UpStream {
+		for range concurrency {
+			a.wg.Go(func() { a.runWorker(stop, *upstream) })
+		}
 	}
 
 	a.SetStatus(common.StatusRunning, nil)
 	logger.Info("Agent started", "id", a.Id, "model", a.Config.Model,
-		"skills", len(a.skills), "tools", len(a.toolDefs))
+		"concurrency", concurrency, "skills", len(a.skills), "tools", len(a.toolDefs))
 	return nil
+}
+
+func (a *Agent) runWorker(stop <-chan struct{}, upstream <-chan map[string]interface{}) {
+	for {
+		interrupt, entered := a.work.Enter(stop)
+		if !entered {
+			return
+		}
+		select {
+		case <-stop:
+			a.work.Leave()
+			return
+		case <-interrupt:
+			a.work.Leave()
+		case msg, ok := <-upstream:
+			if !ok {
+				a.work.Leave()
+				return
+			}
+			func() {
+				defer a.work.Leave()
+				a.inFlight.Add(1)
+				defer a.inFlight.Add(-1)
+				if a.testPipeline != nil {
+					defer a.testPipeline.Done()
+				}
+				a.processAndForward(stop, msg)
+			}()
+		}
+	}
 }
 
 func (a *Agent) processAndForward(stop <-chan struct{}, msg map[string]interface{}) {
@@ -193,7 +195,7 @@ func (a *Agent) processAndForward(stop <-chan struct{}, msg map[string]interface
 	origJSON := formatMessageAsJSON(msg)
 
 	start := time.Now()
-	result, trace := a.ProcessMessageWithTrace(msg)
+	result, trace := a.processMessageWithTrace(msg, stop)
 	elapsedNs := time.Since(start).Nanoseconds()
 	atomic.AddUint64(&a.processTotal, 1)
 	atomic.AddUint64(&a.processLatencyNs, uint64(elapsedNs))
@@ -379,6 +381,10 @@ func (a *Agent) processMessage(msg map[string]interface{}) map[string]interface{
 // plus a full trace: every LLM call (input_messages + model output) and every tool
 // execution (arguments + result). The final JSON-only LLM round is included.
 func (a *Agent) ProcessMessageWithTrace(msg map[string]interface{}) (result map[string]interface{}, trace []AgentTraceStep) {
+	return a.processMessageWithTrace(msg, nil)
+}
+
+func (a *Agent) processMessageWithTrace(msg map[string]interface{}, stop <-chan struct{}) (result map[string]interface{}, trace []AgentTraceStep) {
 	// A fan-out can deliver this event to several nodes. The Agent owns its copy.
 	if msg != nil {
 		msg = common.MapDeepCopy(msg)
@@ -391,6 +397,13 @@ func (a *Agent) ProcessMessageWithTrace(msg map[string]interface{}) (result map[
 	defer cancel()
 	untrack := a.trackActiveProcess(cancel)
 	defer untrack()
+	// Stop closes the channel before cancelling active calls. Catch a stop that
+	// raced with this worker registering its call.
+	select {
+	case <-stop:
+		cancel()
+	default:
+	}
 
 	conversation := []Message{
 		{Role: "system", Content: a.buildEffectiveSystemPrompt()},

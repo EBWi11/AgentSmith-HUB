@@ -34,12 +34,13 @@ type AgentConfig struct {
 	//   - "max_tokens"                 : classic OpenAI-compatible APIs
 	//   - "max_completion_tokens"      : OpenAI reasoning models and other supported models
 	//   - "auto"                      : pick from model name heuristics
-	TokenLimitParam string      `yaml:"token_limit_param"`
-	SystemPrompt    string      `yaml:"system_prompt"`
-	Skills          []string    `yaml:"skills"`
-	Tools           interface{} `yaml:"tools"` // "all" or []string
-	MaxRounds       int         `yaml:"max_rounds"`
-	Timeout         string      `yaml:"timeout"`
+	TokenLimitParam string           `yaml:"token_limit_param"`
+	SystemPrompt    string           `yaml:"system_prompt"`
+	Skills          []string         `yaml:"skills"`
+	Tools           interface{}      `yaml:"tools"` // "all" or []string
+	MaxRounds       int              `yaml:"max_rounds"`
+	Timeout         string           `yaml:"timeout"`
+	Concurrency     eventConcurrency `yaml:"concurrency,omitempty" json:"concurrency"`
 
 	// Reasoning / thinking configuration for models that support it (e.g. kimi-k2.5).
 	// reasoning_mode:
@@ -55,6 +56,17 @@ type AgentConfig struct {
 
 	RawConfig string `yaml:"-"`
 	Path      string `yaml:"-"`
+}
+
+type eventConcurrency int
+
+func (n *eventConcurrency) UnmarshalYAML(node *yaml.Node) error {
+	var value int
+	if node.ShortTag() != "!!int" || node.Decode(&value) != nil || value < 1 {
+		return fmt.Errorf("concurrency must be a positive integer")
+	}
+	*n = eventConcurrency(value)
+	return nil
 }
 
 type Agent struct {
@@ -445,6 +457,9 @@ func applyDefaults(cfg *AgentConfig) {
 	}
 	if cfg.MaxRounds == 0 {
 		cfg.MaxRounds = 5
+	}
+	if cfg.Concurrency == 0 {
+		cfg.Concurrency = 1
 	}
 	if strings.TrimSpace(cfg.Timeout) == "" {
 		cfg.Timeout = "60s"

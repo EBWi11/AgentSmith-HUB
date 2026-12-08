@@ -384,6 +384,7 @@ tools: []                          # 插件工具："all" 或名称列表；用 
 
 max_rounds: 1                      # 每条消息最大 ReAct 工具调用轮数（默认: 5）
 timeout: 30s                       # 单条消息处理超时（如 30s、1m）
+concurrency: 1                     # 每个 Agent 节点同时处理的事件数上限
 
 # 可选：支持“思考/推理”参数的模型可启用
 reasoning_mode: auto               # disabled | enabled | auto（默认: disabled）
@@ -407,10 +408,13 @@ memory_notes:
 | `skills` | 否 | Skill ID 列表，为 Agent 提供工具和知识。 |
 | `tools` | 否 | `"all"` 暴露所有插件为工具；`[]` 或名称列表可限制。不需要工具时用 `[]` 可降低延迟。 |
 | `max_rounds` | 否 | 每条消息最大 ReAct 轮数（工具调用循环）。默认 `5`。 |
+| `concurrency` | 否 | 每个 HUB 实例上，单个 Agent 节点同时处理的事件数上限。须为正整数，默认 `1`。设为更高值时，事件可能不按输入顺序到达下游。 |
 | `timeout` | 否 | 时间字符串。若处理超过此时长会中止 LLM 调用。默认 `30s`。 |
 | `reasoning_mode` | 否 | 推理开关：`disabled`（默认）、`enabled`、`auto`（是否发送 provider/model 特定推理参数）。 |
 | `reasoning_budget_tokens` | 否 | 推理预算 token（仅对兼容的 provider/model 生效）。 |
 | `memory_notes` | 否 | 长期指导信息，会并入有效 system prompt。也可以通过 Memory 工作流（自动 Memory Agent）自动追加/更新。推荐 YAML 字符串数组；兼容旧版多行字符串。 |
+
+发布并发数变更时，HUB 等待旧节点处理完成再切换。如果热更新在 30 秒内未完成，运行中的节点继续使用原配置。已保存的并发数会在 Project 下次启动时加载。
 
 #### 工作原理
 

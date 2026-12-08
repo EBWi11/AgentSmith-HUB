@@ -32,6 +32,7 @@ tools: []
 
 max_rounds: 1
 timeout: 30s
+concurrency: 1
 `
 
 func getAgents(c echo.Context) error {
