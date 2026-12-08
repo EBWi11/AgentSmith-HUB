@@ -1,0 +1,21 @@
+output: default
+groups: {}
+asyncFuncTimeout: 1000
+functions:
+  - id: eval
+    filter: "true"
+    disabled: false
+    conf:
+      add:
+        - name: signal
+          value: "/^.{16}[^ ]+ (?:sshd|su)(?:\\(|\\[|:)/.test(_raw) && /authentication failure|Failed password|Failed publickey|FAILED LOGIN|authentication error|Illegal user/.test(_raw) ? 'auth_failure' : /^.{16}[^ ]+ kernel:/.test(_raw) && /\\b(?:error|failed|segfault|timeout|denied|failure)\\b/.test(_raw) ? 'kernel_fault' : /\\b(?:nfs|eth[0-9]|port|connection|network)\\b/.test(_raw) ? 'network' : 'other'"
+        - name: fingerprint
+          value: "C.Mask.sha1(_raw)"
+      keep:
+        - _raw
+        - bench_id
+        - shifted
+        - signal
+        - fingerprint
+      remove:
+        - '*'

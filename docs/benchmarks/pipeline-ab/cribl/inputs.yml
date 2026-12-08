@@ -1,0 +1,11 @@
+inputs:
+  ab_in:
+    type: tcpjson
+    host: 127.0.0.1
+    port: 29160
+    disabled: false
+    tls:
+      disabled: true
+    sendToRoutes: true
+    pqEnabled: false
+    authType: manual

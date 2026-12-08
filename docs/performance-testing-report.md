@@ -1,119 +1,64 @@
-# AgentSmith-HUB Performance Testing Report
+# AgentSmith-HUB and Cribl Stream pipeline benchmark
 
-## Executive Summary
+## Results
 
-This document presents the performance testing results for AgentSmith-HUB, a high-performance rules engine for real-time data processing. The tests were conducted to evaluate the system's capability to handle high-throughput message processing with complex rule evaluation.
+Each value is the median of three runs. The [machine-readable review](benchmarks/pipeline-ab/results/2026-12-08/review.json) includes the minimum and maximum throughput for each row.
 
-## Test Environment
+| Scenario | HUB events/s | Cribl events/s | HUB CPU equivalents | Cribl CPU equivalents | HUB events/CPU-s | Cribl events/CPU-s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Pass through | 486,982 | 272,671 | 1.93 | 1.63 | 252,521 | 168,941 |
+| IPv4 masking | 253,823 | 272,667 | 1.95 | 1.73 | 130,139 | 157,529 |
+| Timestamp conversion | 185,073 | 272,480 | 1.95 | 1.78 | 95,070 | 153,047 |
+| Multi-condition detection | 169,549 | 214,067 | 1.95 | 1.74 | 86,852 | 122,888 |
 
-### System Configuration
-- **OS**: Debian 12.10 VM
-- **CPU**: 2 vCPUs (allocated from M3 cores)
-- **Memory**: 4GB RAM
-- **Storage**: Virtual disk on SSD
+HUB delivered 1.79× Cribl’s pass-through throughput. Cribl delivered 1.07× HUB’s throughput for masking, 1.47× for timestamp conversion and 1.26× for multi-condition detection. The shared receiver verified all 72 million timed outputs and 9.6 million warm-up outputs without a missing, duplicate or incorrect record. The largest run-average CPU use of the sender and receiver together was 0.30 CPU equivalents.
 
-## Test Data
+## Workloads
 
-### Sample Message Structure
-```json
-{
-    "name": "John Doe",
-    "age": 30,
-    "city": "New York",
-    "isStudent": false,
-    "ip": "192.168.76.135",
-    "port": 9092,
-    "protocol": "kafka",
-    "topic": "test",
-    "data": {
-        "sub_01": "# Initialize Kafka producer - Updated to match Hub configuration",
-        "sub_02": "# value_serializer=lambda x: json.dumps(x).encode('utf-8'), 78d9j1mdk1adf_67"
-    },
-    "partition": 0,
-    "offset": 0,
-    "courses": [
-        "Math",
-        "Science"
-    ]
-}
+| Scenario | Work performed for each record | Correctness oracle |
+| --- | --- | --- |
+| Pass through | Decode a TCP JSON record, route it through the pipeline and encode the output. | Preserve the ID and message. |
+| IPv4 masking | Replace every match of the same IPv4-shaped regex with `[IP]`. | Compare the whole masked message. |
+| Timestamp conversion | Extract the Syslog timestamp, interpret it in UTC with the year fixed to 2000 and add one hour. Append the result as Unix seconds. | Compare the exact integer and preserve the original message. |
+| Multi-condition detection | Classify authentication failures, kernel faults and network events in that priority order, with an `other` fallback. Also append a SHA-1 fingerprint of the message. | Verify the mutually exclusive label and the complete fingerprint on every record. |
+
+The detection workload uses a source match combined with an error match for the first two categories, plus a network-term match. HUB uses regex checks and boolean checklists. Cribl evaluates the equivalent predicates in its Eval Function. SHA-1 serves here as a deterministic fingerprint. This workload measures per-event detection.
+
+## Data and environment
+
+- The public [Loghub Linux corpus](https://zenodo.org/records/8196385/files/Linux.tar.gz?download=1) contains 25,567 records. The input producer replaces invalid UTF-8 consistently for both systems and wraps each real message in NDJSON with a unique integer `bench_id`. The same corpus ordering and ID assignment are repeated for every run.
+- The oracle finds 6,125 messages whose raw text changes under the mask. It assigns 3,934 records to `auth_failure`, 241 to `kernel_fault`, 3,626 to `network` and 17,766 to `other`. The checked-in [sample records](benchmarks/pipeline-ab/sample.ndjson) include input messages and their expected outputs. The [oracle](benchmarks/pipeline-ab/make_fixture.py) verifies the full corpus hash before generating expectations.
+- HUB was built from `49120b1a46befbc95e00031784f8045768579164`, whose `VERSION` is `v0.1.9`. Cribl Stream used the public 4.17.0 image pinned to `sha256:968a5d3e315b69a0276fcb35eed368750272f6fcdd234ce768aa564f26fea359`.
+- Both subjects ran separately on the same x86-64 KVM host, `root@test`, running Ubuntu 22.04.5 and Linux 5.15. The effective CPU sets were `4-5`, the CPU quotas were 200%, and the memory limits were 4 GiB. HUB used Go 1.27.1 with `GOMAXPROCS=2`. Cribl ran in standalone mode with two worker processes configured. The load driver and receiver used CPUs `0,1,6,7`.
+
+## Measurement
+
+Both subjects received the same pre-encoded NDJSON over 16 TCP connections on `127.0.0.1`. Before warm-up, the driver verified socket owners with Linux `ss` and selected eight connections per Cribl worker. The HUB process accepted all 16 connections and dispatched events to its ruleset workers. Both subjects sent equal-size NDJSON records to the same validating receiver on the same host. No external broker, storage service, destination or load generator was used. Input files were loaded and encoded before timing. The test includes loopback framing and JSON serialization.
+
+HUB ran its normal Project graph, input dispatch, ruleset workers, and output processing with a benchmark-only TCP bridge. Timestamp conversion used the input Grok parser and a Yaegi plugin that calls Go's time parser. Cribl used its native TCP JSON Source and Destination, Mask Function and Eval Function. The bridge emits the same `cribl_pipe` tag added by Cribl, so both sides serialize equal-size outputs. The [scenario directory](benchmarks/pipeline-ab/scenarios) contains both implementations.
+
+Each scenario first ran a correctness check that replayed the full corpus through each product. The measured sequence was HUB, Cribl, Cribl, HUB, HUB, Cribl. Each measured run delivered 400,000 warm-up events before timing 3,000,000 events. Timing started immediately before sending and stopped when the receiver verified the final output. The receiver then kept checking for delayed duplicates for another 2.25 seconds. Startup, warm-up, and this final verification window are outside the timed result.
+
+Throughput is verified outputs divided by elapsed wall time. CPU equivalents are cgroup CPU-seconds divided by wall time. Events per CPU-second describe CPU efficiency and are reported separately from wall-clock throughput. Results summarize three runs per engine and scenario. The machine, TCP buffering choices and workload definitions are part of the test result.
+
+## Review and evidence
+
+- The driver compared each reply with the independent Python oracle, checked every ID and scenario output field and rejected missing, duplicate, out-of-range or incorrect records. The full-corpus preflight and all measured runs passed these checks.
+- The review checked the source manifest, Cribl image digest, benchmark binary and configuration digests, CPU limits, socket assignments, execution order, exact output counts and equal input and output sizes within each scenario. It recomputed the reported rates from the raw wall time and cgroup CPU counters.
+- The [evidence directory](benchmarks/pipeline-ab/results/2026-12-08) includes the raw driver logs, cgroup limits, host CPU snapshots, subject log tails and the machine-readable review output. See the [review notes](benchmarks/pipeline-ab/results/2026-12-08/review-notes.md) for the findings and the adjustments made before collecting formal results.
+
+## Reproduce
+
+Use an x86-64 Linux Docker host with cgroup v2 and systemd, the same CPU layout, a working C compiler, Python 3, the `ss` utility, and the Go toolchain requested by `src/go.mod`. Run the benchmark with permission to launch a transient systemd service and a Docker container. The runner uses loopback ports 29160–29162.
+
+```bash
+bash docs/benchmarks/pipeline-ab/prepare.sh /var/tmp/hub-pipeline-ab
+cd /var/tmp/hub-pipeline-ab
+for scenario in passthrough mask timestamp detect; do
+  HUB_AB_COUNT=25567 HUB_AB_WARMUP=1024 bash run-ab.sh "smoke/$scenario" "$scenario" hub cribl
+  HUB_AB_COUNT=3000000 HUB_AB_WARMUP=400000 bash run-ab.sh "timed/$scenario" "$scenario" hub cribl cribl hub hub cribl
+done
+python3 review.py . --benchmark-root .
 ```
 
-### Test Project Configuration
-
-#### Project Flow
-```
-INPUT.test -> RULESET.test
-RULESET.test -> RULESET.test_exclude
-```
-
-#### Primary Ruleset (test)
-```xml
-<root author="name">
-    <rule id="rule_01">
-        <check type="EQU" field="name">Doe</check>
-        <check type="MT" field="age">30</check>
-    </rule>
-
-    <rule id="rule_02">
-        <checklist condition="a and b or c">
-            <check id="a" type="INCL" field="name">John</check>
-            <check id="b" type="LT" field="age">50</check>
-            <check id="c" type="REGEX" field="data.sub_01">s+Updated[a-z]+</check>
-        </checklist>
-    </rule>
-
-    <rule id="rule_03">
-        <check type="REGEX" field="data.sub_02">^\d{2}[a-z]\d[a-z]\d[a-z]{2}\d[a-z]{3}_\d{2}[\s\S]*$</check>
-    </rule>
-
-    <rule id="rule_04">
-        <check type="PLUGIN">isPrivateIP(ip)</check>
-    </rule>
-
-    <rule id="rule_05">
-        <check type="EQU" field="protocol">kafka</check>
-        <check type="START" field="topic">test</check>
-        <append field="test_field">test_value</append>
-        <append type="PLUGIN" field="now">now()</append>
-        <check type="INCL" field="test_field">value</check>
-    </rule>
-
-    <rule id="rule_06">
-        <check type="NCS_INCL" field="city">york</check>
-        <check type="NCS_INCL" field="city">new</check>
-        <append field="base64">base64Encode(data.sub_01)</append>
-        <append field="unbase64">base64Decode(base64)</append>
-        <check type="NOTNULL" field="unbase64"></check>
-        <del>base64</del>
-    </rule>
-
-    <rule id="rule_07">
-        <check type="NCS_INCL" field="city">york</check>
-        <check type="NCS_INCL" field="city">new</check>
-        <check type="EQU" field="port">9092</check>
-        <check type="REGEX" field="isStudent">.*alse</check>
-    </rule>
-</root>
-```
-
-#### Exclude Ruleset (test_exclude)
-```xml
-<root author="will" type="EXCLUDE">
-    <rule id="rule_01" name="name">
-        <check type="INCL" field="city">new</check>
-        <check type="INCL" field="city">york</check>
-    </rule>
-
-    <rule id="rule_02" name="name">
-        <check type="INCL" field="data.sub_01" logic="OR" delimiter="|">Python|world|people|China|Java|one|two|three|innovation|language|cloud|futudre|digital|learn|create|sun|moon|star|river|mountain|forest|ocean|city|village|school|book|pen|music|art|love|peace|hope|dream|success|failure|time|space|energy|light|dark|science|technology|history|culture|travel|adventure|food|water|fire|earth|air|animal|plant|tree|flower|bird|fish|dog|cat|friend|family|teacher|student|idea|thought|question|answer|problem|solution|change|growth|beginning|end|today|tomorrow|yesterday|moment|memory|future|past|secret|truth|lie|story|journey|path|road|door|window|house|room|garden|field|sky|weather|rain|snow|wind|hot|cold|warm|cool|color|sound|silence|voice|laugh|smile|producer</check>
-    </rule>
-</root>
-```
-
-## Performance Test Results
-
-### Throughput Performance
-- **Average QPS**: 3.90M messages per second (3,900,000 msg/s)
-- **Average CPU Utilization**: 200%
-- **Average Memory Usage**: 85MB
-- **Latency**: Sub-millisecond processing time per message (with minor variations) 
+Run artifacts include the pinned source revision, fixture statistics and rule hashes needed to audit a rerun.

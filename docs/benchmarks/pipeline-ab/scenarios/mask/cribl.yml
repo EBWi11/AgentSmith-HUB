@@ -1,0 +1,25 @@
+output: default
+groups: {}
+asyncFuncTimeout: 1000
+functions:
+  - id: mask
+    filter: "true"
+    disabled: false
+    conf:
+      rules:
+        - matchRegex: "/\\b(?:[0-9]{1,3}\\.){3}[0-9]{1,3}\\b/g"
+          replaceExpr: "'[IP]'"
+      fields:
+        - _raw
+  - id: eval
+    filter: "true"
+    disabled: false
+    conf:
+      keep:
+        - _raw
+        - bench_id
+        - shifted
+        - signal
+        - fingerprint
+      remove:
+        - '*'

@@ -1,0 +1,99 @@
+{
+  "binary_sha256": "f2aa3ad14f441a5d2255e2494b24c2a4df80e0a2fff1dc6f6f126c29ddf8129e",
+  "measured_executions": 24,
+  "profiles": {
+    "detect": {
+      "cribl": {
+        "cpu_equivalents_median": 1.7419670995591654,
+        "driver_cpu_max": 0.1545704680457452,
+        "elapsed_s_median": 14.014330699,
+        "events_cpu_s_median": 122887.84972192322,
+        "events_s_max": 214229.89359590653,
+        "events_s_median": 214066.59115116118,
+        "events_s_min": 213842.86239743247
+      },
+      "hub": {
+        "cpu_equivalents_median": 1.9521656065393098,
+        "driver_cpu_max": 0.1517024260937459,
+        "elapsed_s_median": 17.694006023,
+        "events_cpu_s_median": 86851.72066286391,
+        "events_s_max": 175851.93831302214,
+        "events_s_median": 169548.94194680246,
+        "events_s_min": 169120.41529514952
+      },
+      "input_bytes_per_event": 121.904978,
+      "output_bytes_per_event": 221.33169433333333
+    },
+    "mask": {
+      "cribl": {
+        "cpu_equivalents_median": 1.7309513949252846,
+        "driver_cpu_max": 0.1498282854269026,
+        "elapsed_s_median": 11.002421724,
+        "events_cpu_s_median": 157528.8884352057,
+        "events_s_max": 272674.84917794884,
+        "events_s_median": 272667.2431993755,
+        "events_s_min": 265271.46465452603
+      },
+      "hub": {
+        "cpu_equivalents_median": 1.9530281398637193,
+        "driver_cpu_max": 0.16835558279292917,
+        "elapsed_s_median": 11.819260647,
+        "events_cpu_s_median": 130139.21382120094,
+        "events_s_max": 255763.1512635499,
+        "events_s_median": 253822.98348429002,
+        "events_s_min": 250210.40841705765
+      },
+      "input_bytes_per_event": 121.904978,
+      "output_bytes_per_event": 143.70773366666666
+    },
+    "passthrough": {
+      "cribl": {
+        "cpu_equivalents_median": 1.633526679329984,
+        "driver_cpu_max": 0.15812749501868675,
+        "elapsed_s_median": 11.002278735,
+        "events_cpu_s_median": 168941.32076635162,
+        "events_s_max": 275970.15471308003,
+        "events_s_median": 272670.7868667717,
+        "events_s_min": 272569.32737560285
+      },
+      "hub": {
+        "cpu_equivalents_median": 1.928484155854461,
+        "driver_cpu_max": 0.30080087065490435,
+        "elapsed_s_median": 6.160394403,
+        "events_cpu_s_median": 252520.51245166018,
+        "events_s_max": 494238.00594475796,
+        "events_s_median": 486981.8072912758,
+        "events_s_min": 480831.5474624579
+      },
+      "input_bytes_per_event": 121.904978,
+      "output_bytes_per_event": 145.904978
+    },
+    "timestamp": {
+      "cribl": {
+        "cpu_equivalents_median": 1.7803764383478833,
+        "driver_cpu_max": 0.17046783671170268,
+        "elapsed_s_median": 11.00996597,
+        "events_cpu_s_median": 153046.51328413127,
+        "events_s_max": 272555.9325463915,
+        "events_s_median": 272480.40622236364,
+        "events_s_min": 267652.8043751358
+      },
+      "hub": {
+        "cpu_equivalents_median": 1.9455873397213155,
+        "driver_cpu_max": 0.1366027488454635,
+        "elapsed_s_median": 16.209798256,
+        "events_cpu_s_median": 95070.31273569514,
+        "events_s_max": 185301.57032198086,
+        "events_s_median": 185073.24721882708,
+        "events_s_min": 184278.66277265
+      },
+      "input_bytes_per_event": 121.904978,
+      "output_bytes_per_event": 165.904978
+    }
+  },
+  "smoke_executions": 8,
+  "source_files": 212,
+  "source_rechecked_against_git": true,
+  "validated_timed_outputs": 72000000,
+  "validated_warmup_outputs": 9600000
+}

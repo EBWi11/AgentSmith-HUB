@@ -1,0 +1,5 @@
+<root type="DETECTION" name="Timestamp shift">
+  <rule id="shift">
+    <append type="PLUGIN" field="shifted">benchABShift(stamp)</append>
+  </rule>
+</root>

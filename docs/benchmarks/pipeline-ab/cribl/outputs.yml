@@ -1,0 +1,14 @@
+outputs:
+  default:
+    defaultId: ab_out
+    type: default
+  ab_out:
+    type: tcpjson
+    host: 127.0.0.1
+    port: 29161
+    nestedFields: none
+    throttleRatePerSec: "0"
+    compression: none
+    tls:
+      disabled: true
+    authType: manual

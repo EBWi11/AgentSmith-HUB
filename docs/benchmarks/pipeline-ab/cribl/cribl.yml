@@ -1,0 +1,13 @@
+api:
+  host: 127.0.0.1
+  port: 29162
+  disabled: false
+auth:
+  type: local
+system:
+  installType: standalone
+  intercom: false
+workers:
+  count: 2
+  minimum: 1
+  memory: 1536

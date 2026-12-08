@@ -1,0 +1,19 @@
+output: default
+groups: {}
+asyncFuncTimeout: 1000
+functions:
+  - id: eval
+    filter: "true"
+    disabled: false
+    conf:
+      add:
+        - name: shifted
+          value: "Date.parse('2000 ' + _raw.match(/^[A-Z][a-z]{2} +[0-9]{1,2} [0-9]{2}:[0-9]{2}:[0-9]{2}/)[0] + ' GMT') / 1000 + 3600"
+      keep:
+        - _raw
+        - bench_id
+        - shifted
+        - signal
+        - fingerprint
+      remove:
+        - '*'

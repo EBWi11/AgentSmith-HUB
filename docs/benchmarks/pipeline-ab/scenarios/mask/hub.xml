@@ -1,0 +1,5 @@
+<root type="EXCLUDE" name="IPv4 masking">
+  <rule id="mask_ipv4">
+    <mask field="_raw" pattern="\b(?:[0-9]{1,3}\.){3}[0-9]{1,3}\b">[IP]</mask>
+  </rule>
+</root>

@@ -1,0 +1,11 @@
+id: default
+groups: {}
+comments: []
+routes:
+  - id: ab_route
+    name: ab_route
+    final: true
+    disabled: false
+    pipeline: ab_shift
+    filter: "true"
+    output: ab_out

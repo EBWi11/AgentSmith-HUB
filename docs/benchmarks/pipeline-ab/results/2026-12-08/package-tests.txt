@@ -1,0 +1,6 @@
+Clean-source package regression check
+CEP_STRESS_DURATION_SECONDS=5 go test -short -count=1 -timeout=100s -p 4 ./input ./output ./project ./rules_engine
+ok  	AgentSmith-HUB/input	0.331s
+ok  	AgentSmith-HUB/output	0.048s
+ok  	AgentSmith-HUB/project	3.280s
+ok  	AgentSmith-HUB/rules_engine	61.312s

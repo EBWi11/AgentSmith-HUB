@@ -1,10 +1,8 @@
 #!/usr/bin/env python3
 """
 Kafka Producer Performance Test Script
-Based on AgentSmith-HUB Performance Testing Report
-
-This script generates and sends test messages to Kafka for performance testing.
-Supports high-throughput message generation with configurable QPS.
+Generate test traffic for a Kafka deployment with configurable events per second.
+The HUB and Cribl Stream comparison uses the harness in benchmarks/pipeline-ab.
 """
 
 import json
@@ -18,7 +16,7 @@ from kafka.errors import KafkaError
 import signal
 import sys
 
-# Default message template based on performance test document
+# Default Kafka load-generator message
 DEFAULT_MESSAGE = {
     "name": "John Doe",
     "age": 30,

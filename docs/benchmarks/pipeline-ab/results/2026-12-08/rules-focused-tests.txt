@@ -1,0 +1,3 @@
+Clean-source targeted rules-engine regression check
+go test -short -count=1 -timeout=45s -run "Test.*(Mask|Regex|CheckList|CheckNode|Plugin)" ./rules_engine
+ok  	AgentSmith-HUB/rules_engine	0.037s
