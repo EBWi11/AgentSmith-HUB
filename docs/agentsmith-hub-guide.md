@@ -1059,9 +1059,8 @@ One of the major features of the rules engine is flexible execution order:
 - **Conditional Processing**: Some operations may depend on results from previous operations
 
 **Execution Flow:**
-- The rules engine executes operations according to the appearance order of tags in XML
-- If check operations (check, threshold) fail, the rule ends immediately
-- Processing operations (append, modify, del, plugin) only execute after all checks pass
+- Checks and data operations run in document order.
+- A failed check ends the current `DETECTION` rule. An `EXCLUDE` rule continues running data operations and discards an event when all checks pass.
 
 #### 🔍 Syntax Details: `<threshold>` Tag
 
@@ -1632,7 +1631,7 @@ On completion, the emitted payload is enriched with:
 - `_sequence_condition`: the compiled condition expression (e.g. the original `a -> b` expression)
 - Cross-event references for post-operations: use `_$#event_id.field` (internally the engine keeps `#<event_id>` snapshots during execution), but internal `#<event_id>` keys are removed before output is sent downstream
 
-If the sequence completes via absence (e.g. `login -> !mfa`), post-sequence operations execute only data-modifying types (`append`, `modify`, `del`, `plugin`), so non-modifying checks won’t run there.
+If the sequence completes via absence (e.g. `login -> !mfa`), post-sequence operations run only data operations (`append`, `modify`, `mask`, `del`, `plugin`).
 
 ## 🔧 Part 5: Advanced Features Detailed Explanation
 
@@ -2054,9 +2053,7 @@ Log processing rule:
     <append type="PLUGIN" field="hour">hourOfDay(timestamp)</append>
     
     <!-- Data masking -->
-    <append type="PLUGIN" field="sanitized_message">
-        regexReplace(message, "password\":\"[^\"]+", "password\":\"***")
-    </append>
+    <mask field="message" pattern='("password"\s*:\s*")[^"]*'>$1[REDACTED]</mask>
     
     <!-- Alert suppression: same type error only alert once in 5 minutes -->
     <check type="PLUGIN">suppressOnce(error_type, 300, "error_log_analysis")</check>
@@ -2113,24 +2110,17 @@ The `parseURI` plugin returns a JSON object with the following structure:
 ##### Data Masking and Security Processing
 
 ```xml
-<rule id="data_masking" name="Data Masking Processing">
-    <check type="EQU" field="contains_sensitive_data">true</check>
-    
-    <!-- Data hashing -->
-    <append type="PLUGIN" field="user_id_hash">hashSHA256(user_id)</append>
-    <append type="PLUGIN" field="session_hash">hashMD5(session_id)</append>
-    
-    <!-- Sensitive information encoding -->
-    <append type="PLUGIN" field="encoded_payload">base64Encode(sensitive_payload)</append>
-    
-    <!-- Clean and replace -->
-    <append type="PLUGIN" field="cleaned_log">replace(raw_log, user_password, "***")</append>
-    <append type="PLUGIN" field="masked_phone">regexReplace(phone_number, "(\\d{3})\\d{4}(\\d{4})", "$1****$2")</append>
-    
-    <!-- Delete original sensitive data -->
-    <del>user_password,raw_sensitive_data,unencrypted_payload</del>
-</rule>
+<root type="EXCLUDE" name="Outbound redaction">
+  <rule id="data_masking">
+    <mask field="request.headers.authorization"/>
+    <mask field="url" pattern="(?i)([?&amp;]token=)[^&amp;#\s]+">$1[REDACTED]</mask>
+    <mask field="phone_number" pattern="^(\d{3})\d{4}(\d{4})$">$1****$2</mask>
+    <del>raw_sensitive_data</del>
+  </rule>
+</root>
 ```
+
+Place this Ruleset on the branch that sends events to an external destination. A separate route can handle the raw archive. If a sensitive value also appears in `raw_log`, another field, or CEP `_sequence_events`, mask or remove those copies explicitly.
 
 #### ⚠️ Alert Suppression Best Practices
 
@@ -2687,6 +2677,14 @@ Syntax (PLUGIN mode):
 <!-- Replace entire data with plugin result (must return a map) -->
 <modify type="PLUGIN">transformRecord(_$ORIDATA)</modify>
 ```
+
+#### Field Redaction `<mask>`
+
+Use `<mask>` directly under `<rule>` to overwrite an existing field in the outgoing event. Operations run in document order. The required `field` attribute takes an object path. Use dots for nesting and `\.` for literal dots in keys. The body sets the replacement text and defaults to `[REDACTED]` when omitted or blank.
+
+- Omit `pattern` to overwrite the entire value. Set `pattern` to replace every match in a string using Go's RE2 syntax. The replacement supports `$1` and `${name}` capture references. Patterns are validated before publishing.
+- Missing and `null` values are left as-is. In pattern mode a string with no matches stays as-is, while non-string values are replaced with `[REDACTED]`. If a nested path encounters a non-object value such as a string or an array, HUB redacts that value in full.
+- An `EXCLUDE` rule with a mask and no checks transforms and passes the event. Later rules in that Ruleset see the redacted fields. An `EXCLUDE` rule with checks still drops the event when all its checks pass.
 
 ### 8.6 Field Access Syntax
 

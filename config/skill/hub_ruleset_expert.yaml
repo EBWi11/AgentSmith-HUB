@@ -82,6 +82,13 @@ content: |
   <modify type="PLUGIN" field="f">calcRisk(amount)</modify>
   <modify type="PLUGIN">transformRecord(_$ORIDATA)</modify>  <!-- replaces entire record when field is omitted -->
 
+  ### <mask> — redact an existing field in place
+  <mask field="request.headers.authorization"/>
+  <mask field="url" pattern="(?i)([?&amp;]token=)[^&amp;#\s]+">$1[REDACTED]</mask>
+  - Empty body defaults to [REDACTED]. Without pattern the whole field is replaced.
+  - Use a standalone rule without checks in an EXCLUDE ruleset to redact and pass events on an outbound branch.
+  - Mask or delete any other fields that retain the sensitive value, including raw payloads and sequence snapshots.
+
   ### <del> — delete fields (comma-separated, supports nested paths)
   <del>password,session.token,temp_field</del>
 

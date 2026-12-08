@@ -425,9 +425,9 @@ func (r *Ruleset) scanAbsenceTimeouts() {
 			// Build result data from the stored stage match snapshots
 			resultData := r.buildAbsenceResult(state, &seq, absencePath)
 			if resultData != nil {
-				// Execute post-sequence operations (append/plugin/del/modify)
-				// that follow the sequence in the rule's operation queue
+				// Apply post-sequence operations and strip private event references before delivery.
 				resultData = r.executePostSequenceOps(rule, info.SeqID, resultData)
+				sanitizeOutputData(resultData)
 
 				// Add hit rule ID
 				sb := stringBuilderPool.Get().(*strings.Builder)
@@ -453,7 +453,7 @@ func (r *Ruleset) scanAbsenceTimeouts() {
 
 // executePostSequenceOps executes operations that follow a sequence in the rule's queue.
 // This is needed for absence-triggered sequences which bypass the normal rule execution pipeline.
-// Only executes data-modifying operations: append, modify, del, plugin.
+// Only executes data-modifying operations: append, modify, mask, del, plugin.
 func (r *Ruleset) executePostSequenceOps(rule *Rule, seqOpID int, data map[string]interface{}) map[string]interface{} {
 	if rule.Queue == nil {
 		return data
@@ -480,6 +480,11 @@ func (r *Ruleset) executePostSequenceOps(rule *Rule, seqOpID int, data map[strin
 			}
 		case T_Modify:
 			if modified := r.executeModify(rule, op.ID, true, data, ruleCache); modified != nil {
+				data = modified
+				clear(ruleCache)
+			}
+		case T_Mask:
+			if modified := executeMask(rule.MaskMap[op.ID], true, data); modified != nil {
 				data = modified
 				clear(ruleCache)
 			}
@@ -840,6 +845,8 @@ func (r *Ruleset) EngineCheck(data map[string]interface{}) []map[string]interfac
 
 	// For exclude, keep track of the last modified data
 	var lastModifiedData map[string]interface{}
+	// Once a rule masks an EXCLUDE event, later rules must use that redacted baseline.
+	var maskedData map[string]interface{}
 
 	// For empty exclude, data should pass through
 	if !r.IsDetection && len(r.Rules) == 0 {
@@ -854,9 +861,13 @@ func (r *Ruleset) EngineCheck(data map[string]interface{}) []map[string]interfac
 	// Process each rule in the ruleset
 	for ruleIndex := range r.Rules {
 		rule := &r.Rules[ruleIndex] // Use pointer to avoid copying
+		ruleData := data
+		if maskedData != nil {
+			ruleData = maskedData
+		}
 
 		// Execute all operations in the order specified by the Queue
-		ruleCheckRes, copied, modifiedData := r.executeRuleOperations(rule, data, ruleCache)
+		ruleCheckRes, copied, modifiedData := r.executeRuleOperations(rule, ruleData, ruleCache)
 		if copied {
 			clear(ruleCache)
 		}
@@ -892,9 +903,12 @@ func (r *Ruleset) EngineCheck(data map[string]interface{}) []map[string]interfac
 			// For exclude rules
 			// Always update lastModifiedData with the result of rule execution
 			if modifiedData == nil {
-				lastModifiedData = data
+				lastModifiedData = ruleData
 			} else {
 				lastModifiedData = modifiedData
+			}
+			if len(rule.MaskMap) != 0 {
+				maskedData = lastModifiedData
 			}
 
 			if ruleCheckRes {
@@ -945,6 +959,10 @@ func (r *Ruleset) executeRuleOperations(rule *Rule, data map[string]interface{},
 		return false, copied, nil
 	}
 	ruleResult := true
+	if !r.IsDetection && len(rule.MaskMap) != 0 {
+		// A mask-only transformation must not make an EXCLUDE rule drop the event.
+		ruleResult = len(rule.CheckMap)+len(rule.ChecklistMap)+len(rule.ThresholdMap)+len(rule.IteratorMap)+len(rule.SequenceMap) != 0
+	}
 	// Execute operations in the exact order specified by the Queue
 	for _, op := range *rule.Queue {
 		var modifiedRes map[string]interface{}
@@ -996,6 +1014,8 @@ func (r *Ruleset) executeRuleOperations(rule *Rule, data map[string]interface{},
 		case T_Modify:
 			// Execute modify operation according to user-defined order
 			modifiedRes = r.executeModify(rule, op.ID, copied, data, ruleCache)
+		case T_Mask:
+			modifiedRes = executeMask(rule.MaskMap[op.ID], copied, data)
 		case T_Del:
 			// Execute del operation according to user-defined order
 			modifiedRes = r.executeDel(rule, op.ID, copied, data)

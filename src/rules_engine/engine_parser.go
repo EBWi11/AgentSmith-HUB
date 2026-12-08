@@ -6,6 +6,8 @@ import (
 	"encoding/xml"
 	"fmt"
 	"io"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -13,7 +15,8 @@ import (
 // XMLDecoder is a wrapper around xml.Decoder that tracks line numbers
 type XMLDecoder struct {
 	*xml.Decoder
-	line int
+	line    int
+	parents []xml.Name
 }
 
 // NewXMLDecoder creates a new XMLDecoder
@@ -24,7 +27,7 @@ func NewXMLDecoder(r io.Reader) *XMLDecoder {
 	}
 }
 
-// Token wraps the xml.Decoder Token method to track line numbers
+// Token tracks line numbers and enforces mask placement, including inside operations that read their own XML.
 func (d *XMLDecoder) Token() (xml.Token, error) {
 	token, err := d.Decoder.Token()
 	if err != nil {
@@ -35,9 +38,27 @@ func (d *XMLDecoder) Token() (xml.Token, error) {
 	switch t := token.(type) {
 	case xml.CharData:
 		d.line += strings.Count(string(t), "\n")
+	case xml.StartElement:
+		if t.Name.Local == "mask" && (len(d.parents) == 0 || d.parents[len(d.parents)-1].Local != "rule") {
+			return nil, fmt.Errorf("<mask> must be a direct child of <rule> at line %d", d.line)
+		}
+		d.parents = append(d.parents, t.Name)
+	case xml.EndElement:
+		d.parents = d.parents[:len(d.parents)-1]
 	}
 
 	return token, nil
+}
+
+// Skip uses Token so skipped XML still obeys placement checks and line tracking.
+func (d *XMLDecoder) Skip() error {
+	depth := len(d.parents)
+	for len(d.parents) >= depth {
+		if _, err := d.Token(); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func ParseRuleset(rawRuleset []byte) (*Ruleset, error) {
@@ -225,6 +246,18 @@ func ParseRuleset(rawRuleset []byte) (*Ruleset, error) {
 						ID:   operatorIDCounter,
 					})
 				}
+
+			case "mask":
+				mask, err := parseMask(element, decoder, elementLine)
+				if err != nil {
+					return nil, err
+				}
+				if currentRule.MaskMap == nil {
+					currentRule.MaskMap = make(map[int]Mask)
+				}
+				operatorIDCounter++
+				currentRule.MaskMap[operatorIDCounter] = mask
+				*currentRule.Queue = append(*currentRule.Queue, EngineOperator{Type: T_Mask, ID: operatorIDCounter})
 
 			case "plugin":
 				if currentRule != nil {
@@ -995,6 +1028,61 @@ func parseModify(element xml.StartElement, decoder *XMLDecoder, elementLine int)
 
 				return modifyElem, nil
 			}
+		}
+	}
+}
+
+func parseMask(element xml.StartElement, decoder *XMLDecoder, elementLine int) (Mask, error) {
+	var mask Mask
+	var field string
+	seen := make(map[string]bool, 2)
+	for _, attr := range element.Attr {
+		name := attr.Name.Local
+		if seen[name] {
+			return mask, fmt.Errorf("duplicate mask attribute %q at line %d", name, elementLine)
+		}
+		seen[name] = true
+		switch name {
+		case "field":
+			field = strings.TrimSpace(attr.Value)
+		case "pattern":
+			if strings.TrimSpace(attr.Value) == "" {
+				return mask, fmt.Errorf("mask pattern cannot be empty at line %d", elementLine)
+			}
+			pattern, err := regexp.Compile(attr.Value)
+			if err != nil {
+				return mask, fmt.Errorf("invalid mask pattern at line %d: %w", elementLine, err)
+			}
+			mask.Pattern = pattern
+		default:
+			return mask, fmt.Errorf("unknown mask attribute %q at line %d", name, elementLine)
+		}
+	}
+	if field == "" {
+		return mask, fmt.Errorf("mask field is required at line %d", elementLine)
+	}
+	mask.FieldPath = common.StringToList(field)
+	if slices.Contains(mask.FieldPath, "") || (strings.HasSuffix(field, ".") && !strings.HasSuffix(field, `\.`)) {
+		return mask, fmt.Errorf("invalid mask field path %q at line %d", field, elementLine)
+	}
+
+	var replacement strings.Builder
+	for {
+		token, err := decoder.Token()
+		if err != nil {
+			return mask, fmt.Errorf("invalid mask content at line %d: %w", elementLine, err)
+		}
+		switch t := token.(type) {
+		case xml.CharData:
+			replacement.Write(t)
+		case xml.StartElement:
+			return mask, fmt.Errorf("<mask> only accepts replacement text at line %d", elementLine)
+		case xml.EndElement:
+			mask.Replacement = strings.TrimSpace(replacement.String())
+			if mask.Replacement == "" {
+				mask.Replacement = defaultMaskReplacement
+			}
+			return mask, nil
 		}
 	}
 }

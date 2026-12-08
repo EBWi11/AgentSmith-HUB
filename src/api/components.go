@@ -2137,6 +2137,8 @@ func extractFieldKeys(sampleData []map[string]interface{}) []string {
 // extractKeysFromMap recursively extracts keys from a nested map structure
 func extractKeysFromMap(data map[string]interface{}, prefix string, fieldSet map[string]bool) {
 	for key, value := range data {
+		// The rules engine uses an escaped dot for a literal dot in a field name.
+		key = strings.ReplaceAll(key, ".", `\.`)
 		// Build the field path
 		var fieldPath string
 		if prefix == "" {

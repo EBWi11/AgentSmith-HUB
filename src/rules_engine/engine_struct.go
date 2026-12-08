@@ -115,6 +115,7 @@ const (
 	T_Iterator                      // Iterator = 6
 	T_Modify                        // Modify = 7
 	T_Sequence                      // Sequence = 8 (CEP sequence detection)
+	T_Mask
 )
 
 type EngineOperator struct {
@@ -137,6 +138,7 @@ type Rule struct {
 	ModifyMap    map[int]Modify
 	DelMap       map[int][][]string
 	SequenceMap  map[int]Sequence
+	MaskMap      map[int]Mask
 
 	HitFields []string // Pre-collected field names relevant to this rule's matching logic
 }
@@ -411,6 +413,13 @@ type Modify struct {
 
 	Plugin     *plugin.Plugin
 	PluginArgs []*PluginArg
+}
+
+// Mask replaces an existing field or the text matched by a compiled pattern.
+type Mask struct {
+	FieldPath   []string
+	Pattern     *regexpgo.Regexp
+	Replacement string
 }
 
 // Plugin represents a plugin configuration with its execution parameters
@@ -1877,7 +1886,11 @@ func Verify(path string, raw string) error {
 	}
 
 	if valiRes != nil && len(valiRes.Errors) > 0 {
-		return fmt.Errorf("%s", valiRes.Errors[0].Message)
+		first := valiRes.Errors[0]
+		if first.Message == "XML parsing error" && first.Detail != "" {
+			return fmt.Errorf("%s: %s", first.Message, first.Detail)
+		}
+		return fmt.Errorf("%s", first.Message)
 	}
 
 	// Parse with new flexible ruleset syntax

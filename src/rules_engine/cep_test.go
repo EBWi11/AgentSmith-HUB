@@ -2751,6 +2751,8 @@ func TestCEP_AbsenceScanner_RealTimer_EndToEnd(t *testing.T) {
 				</event>
 				<condition>test1 -> !test2</condition>
 			</sequence>
+			<mask field="token"/>
+			<mask field="_sequence_events.test1.token"/>
 		</rule>
 	</root>`
 
@@ -2772,8 +2774,9 @@ func TestCEP_AbsenceScanner_RealTimer_EndToEnd(t *testing.T) {
 
 	// Step 1: Send event directly via EngineCheck
 	results := rs.EngineCheck(map[string]interface{}{
-		"city": "Chicago",
-		"ip":   "10.0.0.1",
+		"city":  "Chicago",
+		"ip":    "10.0.0.1",
+		"token": "test-credential",
 	})
 	if len(results) != 0 {
 		t.Fatalf("expected 0 results after Chicago event, got %d", len(results))
@@ -2818,6 +2821,12 @@ func TestCEP_AbsenceScanner_RealTimer_EndToEnd(t *testing.T) {
 	// Step 6: Check if alert was sent to downstream
 	select {
 	case res := <-outputCh:
+		if _, hasInternalCopy := res["#test1"]; hasInternalCopy {
+			t.Fatal("absence alert included the private, unmasked event copy")
+		}
+		if res["token"] != "[REDACTED]" || res["_sequence_events"].(map[string]interface{})["test1"].(map[string]interface{})["token"] != "[REDACTED]" {
+			t.Fatalf("absence alert did not mask both configured fields: %v", res)
+		}
 		t.Logf("SUCCESS: Got absence alert: %v", res)
 	default:
 		// Check if the key was even found by GetExpiredAbsenceKeys

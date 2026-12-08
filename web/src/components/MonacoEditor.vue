@@ -3994,6 +3994,7 @@ function parseXmlContext(fullText, lineNumber, column) {
   let inQuotes = false;
   let quoteChar = '';
   let attributeName = '';
+  let hasTagEnd = false;
   
   // 简单计算：从行开始到光标位置，计算引号数量
   for (let i = 0; i < beforeCursor.length; i++) {
@@ -4013,6 +4014,8 @@ function parseXmlContext(fullText, lineNumber, column) {
       inQuotes = false;
       quoteChar = '';
       attributeName = '';
+    } else if (char === '>' && !inQuotes) {
+      hasTagEnd = true;
     }
   }
   
@@ -4026,7 +4029,7 @@ function parseXmlContext(fullText, lineNumber, column) {
     if (beforeCursor.match(/<[a-zA-Z]*$/)) {
       // 光标前是 < 加可选的字母（可能正在输入标签名）
       context.isInTagName = true;
-    } else if (currentLine.includes('<') && !currentLine.includes('>')) {
+    } else if (beforeCursor.includes('<') && !hasTagEnd) {
       // 在未完成的标签内
       if (beforeCursor.includes(' ')) {
         // 有空格，说明在属性区域
@@ -4059,7 +4062,7 @@ function parseXmlContext(fullText, lineNumber, column) {
 // 获取父标签层级
 function getParentTags(textBeforeCursor) {
   const tags = [];
-  const tagRegex = /<\/?(\w+)[^>]*>/g;
+  const tagRegex = /<\/?(\w+)(?:"[^"]*"|'[^']*'|[^"'<>])*>/g;
   let match;
   
   while ((match = tagRegex.exec(textBeforeCursor)) !== null) {
@@ -4074,8 +4077,8 @@ function getParentTags(textBeforeCursor) {
           break;
         }
       }
-    } else {
-      // 添加开启标签
+    } else if (!match[0].endsWith('/>')) {
+      // 添加开启标签，自闭合标签不进入父级堆栈
       tags.push(tagName);
     }
   }
@@ -4240,6 +4243,25 @@ function getXmlAttributeValueCompletions(context, range) {
         }
       });
     }
+  }
+
+  else if (context.currentTag === 'mask' && context.currentAttribute === 'field') {
+    const attribute = context.beforeCursor.match(/\bfield\s*=\s*(["'])(.*)$/);
+    const valueRange = {
+      ...range,
+      startColumn: context.beforeCursor.length + 1 - (attribute?.[2].length ?? 0)
+    };
+    const xmlEntities = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' };
+    dynamicFieldKeys.value.forEach(field => {
+      if (/(?<!\\)\.#_?\d+(?:\.|$)/.test(field)) return;
+      suggestions.push({
+        label: field,
+        kind: monaco.languages.CompletionItemKind.Field,
+        documentation: 'Sample data field path',
+        insertText: field.replace(/[&<>"']/g, char => xmlEntities[char]),
+        range: valueRange
+      });
+    });
   }
 
   // Field name suggestions (common fields + dynamic fields from sample data)
@@ -4483,6 +4505,15 @@ function getXmlAttributeNameCompletions(context, range) {
       );
       break;
 
+    case 'mask':
+      if (!/\bfield\s*=/.test(context.currentLine)) {
+        suggestions.push({ label: 'field', kind: monaco.languages.CompletionItemKind.Property, documentation: 'Existing field path to redact', insertText: 'field="field_name"', range });
+      }
+      if (!/\bpattern\s*=/.test(context.currentLine)) {
+        suggestions.push({ label: 'pattern', kind: monaco.languages.CompletionItemKind.Property, documentation: 'Optional RE2 pattern. All matches are replaced with the tag body or [REDACTED].', insertText: 'pattern="(token=)[^&amp;\\s]+"', range });
+      }
+      break;
+
     case 'iterator':
       suggestions.push(
         { label: 'type', kind: monaco.languages.CompletionItemKind.Property, documentation: 'Iterator type', insertText: 'type="ALL"', range: range },
@@ -4616,6 +4647,13 @@ function getXmlTagNameCompletions(context, range, fullText) {
         insertText: 'modify field="field_name">value</modify',
         range: range,
         sortText: '4_modify'
+      },
+      {
+        label: 'mask',
+        kind: monaco.languages.CompletionItemKind.Property,
+        documentation: 'Replace an existing field with [REDACTED]. Use pattern for partial redaction.',
+        insertText: 'mask field="field_name" />',
+        range
       },
       {
         label: 'plugin',

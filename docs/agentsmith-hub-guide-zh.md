@@ -1053,9 +1053,8 @@ HUB 通过 Chat Completions 调用 GPT-6 Luna 时会发送 `reasoning_effort: no
 - **条件处理**：某些操作可能依赖前面操作的结果
 
 **执行流程：**
-- 规则引擎按照 XML 中标签的出现顺序执行操作
-- 检查类操作（check、threshold）如果失败，规则立即结束
-- 处理类操作（append、modify、del、plugin）只在所有检查通过后执行
+- 规则引擎按照 XML 中标签的出现顺序执行检查和数据处理。
+- `DETECTION` 规则遇到失败的检查时结束该规则。`EXCLUDE` 规则继续执行数据处理，检查全部通过时丢弃事件。
 
 #### 🔍 语法详解：`<threshold>` 标签
 
@@ -1625,7 +1624,7 @@ HUB 通过 Chat Completions 调用 GPT-6 Luna 时会发送 `reasoning_effort: no
 - `_sequence_condition`：编译后的条件表达式（例如原始 `a -> b` 表达式）
 - 序列完成后的跨事件字段引用：使用 `_$#event_id.field`（引擎在执行期间使用 `#<event_id>` 快照），但内部的 `#<event_id>` 键会在输出前被移除
 
-如果序列是通过缺席完成的（例如 `login -> !mfa`），那么序列后的操作只会执行数据修改类类型（`append`、`modify`、`del`、`plugin`），非修改类检查不会在这里运行。
+如果序列通过缺席完成（例如 `login -> !mfa`），序列后只运行数据处理操作（`append`、`modify`、`mask`、`del`、`plugin`）。
 
 ## 🔧 第五部分：高级特性详解
 
@@ -2045,10 +2044,8 @@ llm_base_url: "https://api.openai.com/v1"   # 可选，默认为 OpenAI
     <append type="PLUGIN" field="readable_time">tsToDate(timestamp)</append>
     <append type="PLUGIN" field="hour">hourOfDay(timestamp)</append>
     
-    <!-- 数据脱敏 -->
-    <append type="PLUGIN" field="sanitized_message">
-        regexReplace(message, "password\":\"[^\"]+", "password\":\"***")
-    </append>
+    <!-- 覆盖消息中的密码片段 -->
+    <mask field="message" pattern='("password"\s*:\s*")[^"]*'>$1[REDACTED]</mask>
     
     <!-- 告警抑制：同类错误5分钟只报一次 -->
     <check type="PLUGIN">suppressOnce(error_type, 300, "error_log_analysis")</check>
@@ -2105,24 +2102,17 @@ llm_base_url: "https://api.openai.com/v1"   # 可选，默认为 OpenAI
 ##### 数据脱敏和安全处理
 
 ```xml
-<rule id="data_masking" name="数据脱敏处理">
-    <check type="EQU" field="contains_sensitive_data">true</check>
-    
-    <!-- 数据哈希化 -->
-    <append type="PLUGIN" field="user_id_hash">hashSHA256(user_id)</append>
-    <append type="PLUGIN" field="session_hash">hashMD5(session_id)</append>
-    
-    <!-- 敏感信息编码 -->
-    <append type="PLUGIN" field="encoded_payload">base64Encode(sensitive_payload)</append>
-    
-    <!-- 清理和替换 -->
-    <append type="PLUGIN" field="cleaned_log">replace(raw_log, user_password, "***")</append>
-    <append type="PLUGIN" field="masked_phone">regexReplace(phone_number, "(\\d{3})\\d{4}(\\d{4})", "$1****$2")</append>
-    
-    <!-- 删除原始敏感数据 -->
-    <del>user_password,raw_sensitive_data,unencrypted_payload</del>
-</rule>
+<root type="EXCLUDE" name="外发脱敏">
+  <rule id="data_masking">
+    <mask field="request.headers.authorization"/>
+    <mask field="url" pattern="(?i)([?&amp;]token=)[^&amp;#\s]+">$1[REDACTED]</mask>
+    <mask field="phone_number" pattern="^(\d{3})\d{4}(\d{4})$">$1****$2</mask>
+    <del>raw_sensitive_data</del>
+  </rule>
+</root>
 ```
+
+将该 Ruleset 放在发往外部系统的分支上。原始归档分支可以使用另一条路由。若原文还保存在 `raw_log`、其他字段或 CEP 的 `_sequence_events` 中，需要对这些路径单独脱敏或删除。
 
 #### ⚠️ 告警抑制最佳实践
 
@@ -2678,6 +2668,14 @@ llm_base_url: "https://api.openai.com/v1"   # 可选，默认为 OpenAI
 <!-- 用插件返回的整对象替换当前记录 -->
 <modify type="PLUGIN">transformRecord(_$ORIDATA)</modify>
 ```
+
+#### 字段掩码 `<mask>`
+
+`<mask>` 直接写在 `<rule>` 下，按 XML 顺序覆盖当前输出事件中的已有字段。`field` 为必填对象路径，嵌套字段用点分隔，字段名里的字面点写作 `\.`。标签正文是替换文本，省略或留空时使用 `[REDACTED]`。
+
+- 省略 `pattern` 时覆盖整个值。提供 `pattern` 时使用 Go 的 RE2 正则替换字符串里的所有匹配，支持 `$1` 和 `${name}` 捕获组。正则在发布前校验。
+- 缺失字段和 `null` 保持原样。使用 `pattern` 时，未匹配的字符串保持原样，非字符串值整体替换为 `[REDACTED]`。若嵌套路径中途遇到字符串、数组等非对象值，则整体覆盖该值。
+- `EXCLUDE` 中包含 `<mask>` 且没有检查条件的规则会处理并放行事件。掩码结果会供同一 Ruleset 的后续规则使用。带条件的 `EXCLUDE` 规则仍然在条件全部通过时丢弃事件。
 
 ### 8.6 字段访问语法
 
