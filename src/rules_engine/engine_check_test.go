@@ -9,6 +9,7 @@ package rules_engine
 // names are cleaner and less fragile.
 
 import (
+	"fmt"
 	"testing"
 )
 
@@ -501,6 +502,39 @@ func TestCheck_MultiValue_OR_NoMatch(t *testing.T) {
 </root>`)
 	if out := rs.EngineCheck(map[string]interface{}{"verb": "delete"}); len(out) != 0 {
 		t.Fatalf("multi-value OR: 'delete' should not match, got %d", len(out))
+	}
+}
+
+func TestCheck_MultiValueEqualityOR(t *testing.T) {
+	tests := []struct {
+		name  string
+		event map[string]interface{}
+		want  bool
+	}{
+		{name: "missing field"},
+		{name: "null field", event: map[string]interface{}{"key": nil}},
+		{name: "empty candidate", event: map[string]interface{}{"key": ""}, want: true},
+		{name: "Unicode case fold", event: map[string]interface{}{"key": "ſ"}, want: true},
+		{name: "numeric field", event: map[string]interface{}{"key": 7}, want: true},
+		{name: "dynamic match", event: map[string]interface{}{"key": "BOB", "expected": "bob"}, want: true},
+		{name: "missing dynamic candidate", event: map[string]interface{}{"key": "bob"}},
+		{name: "exact match required", event: map[string]interface{}{"key": "SS", "expected": "bob"}},
+	}
+	for _, operator := range []string{"EQU", "NCS_EQU"} {
+		rules := buildRulesetFromXML(t, fmt.Sprintf(`
+<root type="DETECTION" name="test">
+  <rule id="r1">
+    <check type="%s" field="event.key" logic="OR" delimiter="|">S|7|_$event.expected|</check>
+  </rule>
+</root>`, operator))
+		for _, tt := range tests {
+			t.Run(operator+"/"+tt.name, func(t *testing.T) {
+				input := map[string]interface{}{"event": tt.event}
+				if got := len(rules.EngineCheck(input)) > 0; got != tt.want {
+					t.Fatalf("matched %t, want %t", got, tt.want)
+				}
+			})
+		}
 	}
 }
 

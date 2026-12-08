@@ -1124,6 +1124,26 @@ func (r *Ruleset) executeCheckNode(checkNode *CheckNodes, data map[string]interf
 		}
 		return true
 	case "OR":
+		if checkNode.Type == "EQU" || checkNode.Type == "NCS_EQU" {
+			// Every candidate is compared with the same left-hand field.
+			field, found := common.GetCheckData(data, checkNode.FieldList)
+			if !found {
+				return false
+			}
+			for _, candidate := range checkNode.DelimiterFieldList {
+				if hasFromRawPrefix(candidate) {
+					value, found := getRuleValueFromRaw(ruleCache, candidate, data)
+					if !found {
+						continue
+					}
+					candidate = value
+				}
+				if match, _ := checkNode.CheckFunc(field, candidate); match {
+					return true
+				}
+			}
+			return false
+		}
 		for _, v := range checkNode.DelimiterFieldList {
 			if checkNodeLogic(r, checkNode, data, v, ruleCache) {
 				return true
