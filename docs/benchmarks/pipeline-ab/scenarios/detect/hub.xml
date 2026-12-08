@@ -1,42 +1,42 @@
-<root type="DETECTION" name="System log classification">
+<root type="DETECTION" name="detect">
   <rule id="auth_failure">
-    <checklist condition="auth_source and auth_error">
-      <check id="auth_source" type="REGEX" field="_raw">^.{16}[^ ]+ (?:sshd|su)(?:\(|\[|:)</check>
+    <checklist condition="(auth_source and auth_error)">
+      <check id="auth_source" type="REGEX" field="_raw">^[A-Z][a-z]{2} +[0-9]{1,2} [0-9]{2}:[0-9]{2}:[0-9]{2} [^ ]+ (?:sshd|su)(?:\(|\[|:)</check>
       <check id="auth_error" type="REGEX" field="_raw">authentication failure|Failed password|Failed publickey|FAILED LOGIN|authentication error|Illegal user</check>
     </checklist>
     <append field="signal">auth_failure</append>
-    <append type="PLUGIN" field="fingerprint">hashSHA1(_raw)</append>
+    <append field="fingerprint" type="PLUGIN">hashSHA1(_raw)</append>
   </rule>
   <rule id="kernel_fault">
-    <checklist condition="not (auth_source and auth_error) and kernel_source and kernel_error">
-      <check id="auth_source" type="REGEX" field="_raw">^.{16}[^ ]+ (?:sshd|su)(?:\(|\[|:)</check>
+    <checklist condition="not (auth_source and auth_error) and (kernel_source and kernel_error)">
+      <check id="auth_source" type="REGEX" field="_raw">^[A-Z][a-z]{2} +[0-9]{1,2} [0-9]{2}:[0-9]{2}:[0-9]{2} [^ ]+ (?:sshd|su)(?:\(|\[|:)</check>
       <check id="auth_error" type="REGEX" field="_raw">authentication failure|Failed password|Failed publickey|FAILED LOGIN|authentication error|Illegal user</check>
-      <check id="kernel_source" type="REGEX" field="_raw">^.{16}[^ ]+ kernel:</check>
-      <check id="kernel_error" type="REGEX" field="_raw">\b(?:error|failed|segfault|timeout|denied|failure)\b</check>
+      <check id="kernel_source" type="REGEX" field="_raw">^[A-Z][a-z]{2} +[0-9]{1,2} [0-9]{2}:[0-9]{2}:[0-9]{2} [^ ]+ kernel:</check>
+      <check id="kernel_error" type="REGEX" field="_raw">(?:^|[^A-Za-z0-9_])(?:error|failed|segfault|timeout|denied|failure)(?:$|[^A-Za-z0-9_])</check>
     </checklist>
     <append field="signal">kernel_fault</append>
-    <append type="PLUGIN" field="fingerprint">hashSHA1(_raw)</append>
+    <append field="fingerprint" type="PLUGIN">hashSHA1(_raw)</append>
   </rule>
   <rule id="network">
     <checklist condition="not (auth_source and auth_error) and not (kernel_source and kernel_error) and network">
-      <check id="auth_source" type="REGEX" field="_raw">^.{16}[^ ]+ (?:sshd|su)(?:\(|\[|:)</check>
+      <check id="auth_source" type="REGEX" field="_raw">^[A-Z][a-z]{2} +[0-9]{1,2} [0-9]{2}:[0-9]{2}:[0-9]{2} [^ ]+ (?:sshd|su)(?:\(|\[|:)</check>
       <check id="auth_error" type="REGEX" field="_raw">authentication failure|Failed password|Failed publickey|FAILED LOGIN|authentication error|Illegal user</check>
-      <check id="kernel_source" type="REGEX" field="_raw">^.{16}[^ ]+ kernel:</check>
-      <check id="kernel_error" type="REGEX" field="_raw">\b(?:error|failed|segfault|timeout|denied|failure)\b</check>
-      <check id="network" type="REGEX" field="_raw">\b(?:nfs|eth[0-9]|port|connection|network)\b</check>
+      <check id="kernel_source" type="REGEX" field="_raw">^[A-Z][a-z]{2} +[0-9]{1,2} [0-9]{2}:[0-9]{2}:[0-9]{2} [^ ]+ kernel:</check>
+      <check id="kernel_error" type="REGEX" field="_raw">(?:^|[^A-Za-z0-9_])(?:error|failed|segfault|timeout|denied|failure)(?:$|[^A-Za-z0-9_])</check>
+      <check id="network" type="REGEX" field="_raw">(?:^|[^A-Za-z0-9_])(?:nfs|eth[0-9]|port|connection|network)(?:$|[^A-Za-z0-9_])</check>
     </checklist>
     <append field="signal">network</append>
-    <append type="PLUGIN" field="fingerprint">hashSHA1(_raw)</append>
+    <append field="fingerprint" type="PLUGIN">hashSHA1(_raw)</append>
   </rule>
   <rule id="other">
     <checklist condition="not (auth_source and auth_error) and not (kernel_source and kernel_error) and not network">
-      <check id="auth_source" type="REGEX" field="_raw">^.{16}[^ ]+ (?:sshd|su)(?:\(|\[|:)</check>
+      <check id="auth_source" type="REGEX" field="_raw">^[A-Z][a-z]{2} +[0-9]{1,2} [0-9]{2}:[0-9]{2}:[0-9]{2} [^ ]+ (?:sshd|su)(?:\(|\[|:)</check>
       <check id="auth_error" type="REGEX" field="_raw">authentication failure|Failed password|Failed publickey|FAILED LOGIN|authentication error|Illegal user</check>
-      <check id="kernel_source" type="REGEX" field="_raw">^.{16}[^ ]+ kernel:</check>
-      <check id="kernel_error" type="REGEX" field="_raw">\b(?:error|failed|segfault|timeout|denied|failure)\b</check>
-      <check id="network" type="REGEX" field="_raw">\b(?:nfs|eth[0-9]|port|connection|network)\b</check>
+      <check id="kernel_source" type="REGEX" field="_raw">^[A-Z][a-z]{2} +[0-9]{1,2} [0-9]{2}:[0-9]{2}:[0-9]{2} [^ ]+ kernel:</check>
+      <check id="kernel_error" type="REGEX" field="_raw">(?:^|[^A-Za-z0-9_])(?:error|failed|segfault|timeout|denied|failure)(?:$|[^A-Za-z0-9_])</check>
+      <check id="network" type="REGEX" field="_raw">(?:^|[^A-Za-z0-9_])(?:nfs|eth[0-9]|port|connection|network)(?:$|[^A-Za-z0-9_])</check>
     </checklist>
     <append field="signal">other</append>
-    <append type="PLUGIN" field="fingerprint">hashSHA1(_raw)</append>
+    <append field="fingerprint" type="PLUGIN">hashSHA1(_raw)</append>
   </rule>
 </root>

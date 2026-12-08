@@ -1774,6 +1774,7 @@ AgentSmith-HUB provides rich built-in plugins that can be used without additiona
 | `dayOfWeek` | Get day of week (0-6, 0=Sunday) | Optional: timestamp (int64) | `dayOfWeek()` |
 | `hourOfDay` | Get hour (0-23) | Optional: timestamp (int64) | `hourOfDay()` |
 | `tsToDate` | Convert timestamp to RFC3339 format | timestamp (int64) | `tsToDate(timestamp)` |
+| `parseTimestamp` | Parse a date into Unix seconds. Defaults to UTC when the layout has no timezone. | text (string), Go time layout (string), optional offset in seconds (integer) | `parseTimestamp(event_time, "2006-01-02 15:04:05", 3600)` |
 
 #### Encoding and Hash Plugins
 | Plugin | Function | Parameters | Example |

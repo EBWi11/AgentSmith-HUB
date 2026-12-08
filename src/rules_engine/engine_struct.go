@@ -318,6 +318,7 @@ type CheckNodes struct {
 	Value              string `xml:",chardata"`
 	Regex              *regexp.Regex
 	DelimiterRegex     map[string]*regexp.Regex
+	regexMemoKey       string
 
 	Plugin     *plugin.Plugin
 	PluginArgs []*PluginArg
@@ -2990,12 +2991,37 @@ func RulesetBuild(ruleset *Ruleset) error {
 		ruleset.ruleByID[ruleset.Rules[i].ID] = &ruleset.Rules[i]
 	}
 
+	markRepeatedChecklistRegexes(ruleset.Rules)
+
 	// Initialize regex result cache
 	if ruleset.RegexResultCache == nil {
 		ruleset.RegexResultCache = NewRegexResultCache(1000) // Default capacity: 1000 entries
 	}
 
 	return nil
+}
+
+// Mark only static regex checks that can benefit from reuse within one event.
+func markRepeatedChecklistRegexes(rules []Rule) {
+	first := make(map[string]*CheckNodes)
+	for _, rule := range rules {
+		for _, checklist := range rule.ChecklistMap {
+			for i := range checklist.CheckNodes {
+				node := &checklist.CheckNodes[i]
+				if node.Regex == nil || node.Logic != "" {
+					continue
+				}
+				// XML field paths and pattern literals cannot contain a NUL.
+				key := "\x00regex\x00" + strings.TrimSpace(node.Field) + "\x00" + node.Value
+				if previous := first[key]; previous != nil {
+					previous.regexMemoKey = key
+					node.regexMemoKey = key
+				} else {
+					first[key] = node
+				}
+			}
+		}
+	}
 }
 
 func (cl *Checklist) compileCondition() error {

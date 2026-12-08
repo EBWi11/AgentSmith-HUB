@@ -9,6 +9,7 @@ import (
 	tday "AgentSmith-HUB/local_plugin/time/dayofweek"
 	thour "AgentSmith-HUB/local_plugin/time/hourofday"
 	tnow "AgentSmith-HUB/local_plugin/time/now"
+	tparse "AgentSmith-HUB/local_plugin/time/parse_timestamp"
 	tdate "AgentSmith-HUB/local_plugin/time/timestamp_to_date"
 
 	// encoding / hash
@@ -72,10 +73,11 @@ var LocalPluginInterfaceAndBoolRes = map[string]func(...interface{}) (interface{
 	"parseJSON": parse_json_data.Eval,
 
 	// time helpers
-	"now":       tnow.Eval,
-	"dayOfWeek": tday.Eval,
-	"hourOfDay": thour.Eval,
-	"tsToDate":  tdate.Eval,
+	"now":            tnow.Eval,
+	"dayOfWeek":      tday.Eval,
+	"hourOfDay":      thour.Eval,
+	"tsToDate":       tdate.Eval,
+	"parseTimestamp": tparse.Eval,
 
 	// encoding / hash
 	"base64Encode": b64enc.Eval,
@@ -138,10 +140,11 @@ var LocalPluginDesc = map[string]string{
 	"suppressOnce":         "Check node: alert suppression. Args: key(any), windowSec, ruleid(optional). Returns true only first time within window. Use ruleid to isolate different rules.",
 
 	// time append
-	"now":       "Append: current time. Args: optional format (unix|ms|rfc3339).",
-	"dayOfWeek": "Append: day of week 0-6 (Sun=0). Args: optional timestamp.",
-	"hourOfDay": "Append: hour of day 0-23. Args: optional timestamp.",
-	"tsToDate":  "Append: convert Unix timestamp to RFC3339 string. Args: timestamp int64.",
+	"now":            "Append: current time. Args: optional format (unix|ms|rfc3339).",
+	"dayOfWeek":      "Append: day of week 0-6 (Sun=0). Args: optional timestamp.",
+	"hourOfDay":      "Append: hour of day 0-23. Args: optional timestamp.",
+	"tsToDate":       "Append: convert Unix timestamp to RFC3339 string. Args: timestamp int64.",
+	"parseTimestamp": "Append: parse text into Unix seconds using a Go time layout. Defaults to UTC without a timezone in the layout. Args: text, layout, optional offsetSeconds.",
 
 	// encoding / hash append
 	"base64Encode": "Append: Base64-encode input. Args: input, optional format (std, rawstd, url, rawurl), optional charset (utf8, utf16le, utf16be, utf16, wide).",

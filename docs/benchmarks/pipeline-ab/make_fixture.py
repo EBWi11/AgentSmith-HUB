@@ -8,12 +8,13 @@ import pathlib
 import re
 from collections import Counter
 
+STAMP = r"^[A-Z][a-z]{2} +[0-9]{1,2} [0-9]{2}:[0-9]{2}:[0-9]{2}"
 IP = re.compile(r"\b(?:[0-9]{1,3}\.){3}[0-9]{1,3}\b", re.ASCII)
-AUTH_SOURCE = re.compile(r"^.{16}[^ ]+ (?:sshd|su)(?:\(|\[|:)")
+AUTH_SOURCE = re.compile(STAMP + r" [^ ]+ (?:sshd|su)(?:\(|\[|:)")
 AUTH_ERROR = re.compile(r"authentication failure|Failed password|Failed publickey|FAILED LOGIN|authentication error|Illegal user")
-KERNEL_SOURCE = re.compile(r"^.{16}[^ ]+ kernel:")
-KERNEL_ERROR = re.compile(r"\b(?:error|failed|segfault|timeout|denied|failure)\b", re.ASCII)
-NETWORK = re.compile(r"\b(?:nfs|eth[0-9]|port|connection|network)\b", re.ASCII)
+KERNEL_SOURCE = re.compile(STAMP + r" [^ ]+ kernel:")
+KERNEL_ERROR = re.compile(r"(?:^|[^A-Za-z0-9_])(?:error|failed|segfault|timeout|denied|failure)(?:$|[^A-Za-z0-9_])")
+NETWORK = re.compile(r"(?:^|[^A-Za-z0-9_])(?:nfs|eth[0-9]|port|connection|network)(?:$|[^A-Za-z0-9_])")
 MONTH = {abbr: i + 1 for i, abbr in enumerate("Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split())}
 
 

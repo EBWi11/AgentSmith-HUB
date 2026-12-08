@@ -2500,6 +2500,14 @@ func checkNodeLogic(r *Ruleset, checkNode *CheckNodes, data map[string]interface
 	switch checkNode.Type {
 	case "REGEX":
 		if !checkNodeValueFromRaw {
+			if key := checkNode.regexMemoKey; key != "" && ruleCache != nil {
+				if cached, ok := ruleCache[key]; ok && cached.Data == needCheckData {
+					return cached.TypedData.(bool)
+				}
+				matched := checkNode.Regex.IsMatch(needCheckData)
+				ruleCache[key] = common.CheckCoreCache{Data: needCheckData, TypedData: matched}
+				return matched
+			}
 			compiled := checkNode.Regex
 			if checkNode.DelimiterRegex != nil {
 				compiled = checkNode.DelimiterRegex[checkNodeValue]

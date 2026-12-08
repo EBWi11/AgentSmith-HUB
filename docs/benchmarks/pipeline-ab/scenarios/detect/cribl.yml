@@ -1,21 +1,91 @@
-output: default
-groups: {}
-asyncFuncTimeout: 1000
-functions:
-  - id: eval
-    filter: "true"
-    disabled: false
-    conf:
-      add:
-        - name: signal
-          value: "/^.{16}[^ ]+ (?:sshd|su)(?:\\(|\\[|:)/.test(_raw) && /authentication failure|Failed password|Failed publickey|FAILED LOGIN|authentication error|Illegal user/.test(_raw) ? 'auth_failure' : /^.{16}[^ ]+ kernel:/.test(_raw) && /\\b(?:error|failed|segfault|timeout|denied|failure)\\b/.test(_raw) ? 'kernel_fault' : /\\b(?:nfs|eth[0-9]|port|connection|network)\\b/.test(_raw) ? 'network' : 'other'"
-        - name: fingerprint
-          value: "C.Mask.sha1(_raw)"
-      keep:
-        - _raw
-        - bench_id
-        - shifted
-        - signal
-        - fingerprint
-      remove:
-        - '*'
+{
+  "output": "default",
+  "groups": {},
+  "asyncFuncTimeout": 1000,
+  "functions": [
+    {
+      "id": "eval",
+      "filter": "(((/^[A-Z][a-z]{2} +[0-9]{1,2} [0-9]{2}:[0-9]{2}:[0-9]{2} [^ ]+ (?:sshd|su)(?:\\(|\\[|:)/.test(_raw) & /authentication failure|Failed password|Failed publickey|FAILED LOGIN|authentication error|Illegal user/.test(_raw))) === 1)",
+      "disabled": false,
+      "conf": {
+        "add": [
+          {
+            "name": "signal",
+            "value": "\"auth_failure\""
+          },
+          {
+            "name": "fingerprint",
+            "value": "C.Mask.sha1(_raw)"
+          }
+        ]
+      }
+    },
+    {
+      "id": "eval",
+      "filter": "((! (/^[A-Z][a-z]{2} +[0-9]{1,2} [0-9]{2}:[0-9]{2}:[0-9]{2} [^ ]+ (?:sshd|su)(?:\\(|\\[|:)/.test(_raw) & /authentication failure|Failed password|Failed publickey|FAILED LOGIN|authentication error|Illegal user/.test(_raw)) & (/^[A-Z][a-z]{2} +[0-9]{1,2} [0-9]{2}:[0-9]{2}:[0-9]{2} [^ ]+ kernel:/.test(_raw) & /(?:^|[^A-Za-z0-9_])(?:error|failed|segfault|timeout|denied|failure)(?:$|[^A-Za-z0-9_])/.test(_raw))) === 1)",
+      "disabled": false,
+      "conf": {
+        "add": [
+          {
+            "name": "signal",
+            "value": "\"kernel_fault\""
+          },
+          {
+            "name": "fingerprint",
+            "value": "C.Mask.sha1(_raw)"
+          }
+        ]
+      }
+    },
+    {
+      "id": "eval",
+      "filter": "((! (/^[A-Z][a-z]{2} +[0-9]{1,2} [0-9]{2}:[0-9]{2}:[0-9]{2} [^ ]+ (?:sshd|su)(?:\\(|\\[|:)/.test(_raw) & /authentication failure|Failed password|Failed publickey|FAILED LOGIN|authentication error|Illegal user/.test(_raw)) & ! (/^[A-Z][a-z]{2} +[0-9]{1,2} [0-9]{2}:[0-9]{2}:[0-9]{2} [^ ]+ kernel:/.test(_raw) & /(?:^|[^A-Za-z0-9_])(?:error|failed|segfault|timeout|denied|failure)(?:$|[^A-Za-z0-9_])/.test(_raw)) & /(?:^|[^A-Za-z0-9_])(?:nfs|eth[0-9]|port|connection|network)(?:$|[^A-Za-z0-9_])/.test(_raw)) === 1)",
+      "disabled": false,
+      "conf": {
+        "add": [
+          {
+            "name": "signal",
+            "value": "\"network\""
+          },
+          {
+            "name": "fingerprint",
+            "value": "C.Mask.sha1(_raw)"
+          }
+        ]
+      }
+    },
+    {
+      "id": "eval",
+      "filter": "((! (/^[A-Z][a-z]{2} +[0-9]{1,2} [0-9]{2}:[0-9]{2}:[0-9]{2} [^ ]+ (?:sshd|su)(?:\\(|\\[|:)/.test(_raw) & /authentication failure|Failed password|Failed publickey|FAILED LOGIN|authentication error|Illegal user/.test(_raw)) & ! (/^[A-Z][a-z]{2} +[0-9]{1,2} [0-9]{2}:[0-9]{2}:[0-9]{2} [^ ]+ kernel:/.test(_raw) & /(?:^|[^A-Za-z0-9_])(?:error|failed|segfault|timeout|denied|failure)(?:$|[^A-Za-z0-9_])/.test(_raw)) & ! /(?:^|[^A-Za-z0-9_])(?:nfs|eth[0-9]|port|connection|network)(?:$|[^A-Za-z0-9_])/.test(_raw)) === 1)",
+      "disabled": false,
+      "conf": {
+        "add": [
+          {
+            "name": "signal",
+            "value": "\"other\""
+          },
+          {
+            "name": "fingerprint",
+            "value": "C.Mask.sha1(_raw)"
+          }
+        ]
+      }
+    },
+    {
+      "id": "eval",
+      "filter": "true",
+      "disabled": false,
+      "conf": {
+        "keep": [
+          "_raw",
+          "bench_id",
+          "signal",
+          "fingerprint"
+        ],
+        "remove": [
+          "*"
+        ]
+      }
+    }
+  ]
+}

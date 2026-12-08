@@ -756,6 +756,13 @@ func (p *Plugin) parsePluginParameters() {
 	if p.Type == LOCAL_PLUGIN {
 		var params []PluginParameter
 		switch p.Name {
+		case "parseTimestamp":
+			p.Parameters = []PluginParameter{
+				{Name: "text", Type: "string", Required: true},
+				{Name: "layout", Type: "string", Required: true},
+				{Name: "offsetSeconds", Type: "int64"},
+			}
+			return
 		case "base64Encode", "base64Decode":
 			params = []PluginParameter{{Name: "input", Type: "string", Required: true}}
 		case "base64OffsetContains":

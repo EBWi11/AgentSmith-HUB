@@ -1767,6 +1767,7 @@ AgentSmith-HUB 提供了丰富的内置插件，无需额外开发即可使用�
 | `dayOfWeek` | 获取星期几 (0-6, 0=周日) | 可选：timestamp (int64) | `dayOfWeek()` |
 | `hourOfDay` | 获取小时 (0-23) | 可选：timestamp (int64) | `hourOfDay()` |
 | `tsToDate` | 时间戳转RFC3339格式 | timestamp (int64) | `tsToDate(timestamp)` |
+| `parseTimestamp` | 解析日期文本并返回 Unix 秒。格式未指定时区时按 UTC 解析 | text (string), Go 时间格式 (string), 可选秒偏移量 (integer) | `parseTimestamp(event_time, "2006-01-02 15:04:05", 3600)` |
 
 #### 编码和哈希插件
 | 插件 | 功能 | 参数 | 示例 |

@@ -10,8 +10,9 @@ if [[ -e "$destination/source" ]]; then
   exit 2
 fi
 
-cp "$root/"{ab_tcp_test.go,make_fixture.py,run-ab.sh,review.py} "$destination/"
+cp "$root/"{ab_tcp_test.go,make_fixture.py,render_rules.py,run-ab.sh,review.py} "$destination/"
 cp -a "$root/cribl" "$root/scenarios" "$destination/"
+python3 -B "$destination/render_rules.py" --check
 printf '%s\n' "$revision" > "$destination/revision.txt"
 mkdir -p "$destination/source"
 git -C "$repo" archive "$revision" src lib/linux/amd64 VERSION | tar -x -C "$destination/source"

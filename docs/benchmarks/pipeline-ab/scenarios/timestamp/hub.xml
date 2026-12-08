@@ -1,5 +1,7 @@
-<root type="DETECTION" name="Timestamp shift">
+<root type="DETECTION" name="timestamp">
   <rule id="shift">
-    <append type="PLUGIN" field="shifted">benchABShift(stamp)</append>
+    <append field="bench_stamp" type="PLUGIN">regexExtract(_raw, "^[A-Z][a-z]{2} +[0-9]{1,2} [0-9]{2}:[0-9]{2}:[0-9]{2}")</append>
+    <append field="bench_parse_input">2000 _$bench_stamp</append>
+    <append field="shifted" type="PLUGIN">parseTimestamp(bench_parse_input, "2006 Jan _2 15:04:05", 3600)</append>
   </rule>
 </root>

@@ -3,7 +3,12 @@ package extract
 import (
 	"fmt"
 	"regexp"
+	"sync/atomic"
 )
+
+// Most calls use the same rule literal. Retain one compiled pattern so
+// event-supplied patterns cannot grow the cache.
+var lastPattern atomic.Pointer[regexp.Regexp]
 
 // Eval extracts text using a regular expression pattern.
 // Returns the first match if no capture groups, or an array of capture groups.
@@ -20,10 +25,14 @@ func Eval(args ...interface{}) (interface{}, bool, error) {
 		return nil, false, fmt.Errorf("both arguments must be strings")
 	}
 
-	// Compile the regex pattern
-	regex, err := regexp.Compile(pattern)
-	if err != nil {
-		return nil, false, fmt.Errorf("invalid regex pattern: %v", err)
+	regex := lastPattern.Load()
+	if regex == nil || regex.String() != pattern {
+		var err error
+		regex, err = regexp.Compile(pattern)
+		if err != nil {
+			return nil, false, fmt.Errorf("invalid regex pattern: %v", err)
+		}
+		lastPattern.Store(regex)
 	}
 
 	// Find submatch (includes full match and capture groups)

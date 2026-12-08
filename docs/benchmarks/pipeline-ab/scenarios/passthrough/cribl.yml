@@ -1,16 +1,21 @@
-output: default
-groups: {}
-asyncFuncTimeout: 1000
-functions:
-  - id: eval
-    filter: "true"
-    disabled: false
-    conf:
-      keep:
-        - _raw
-        - bench_id
-        - shifted
-        - signal
-        - fingerprint
-      remove:
-        - '*'
+{
+  "output": "default",
+  "groups": {},
+  "asyncFuncTimeout": 1000,
+  "functions": [
+    {
+      "id": "eval",
+      "filter": "true",
+      "disabled": false,
+      "conf": {
+        "keep": [
+          "_raw",
+          "bench_id"
+        ],
+        "remove": [
+          "*"
+        ]
+      }
+    }
+  ]
+}

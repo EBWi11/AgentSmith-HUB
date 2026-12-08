@@ -5,7 +5,6 @@ import (
 	"AgentSmith-HUB/common"
 	"AgentSmith-HUB/input"
 	"AgentSmith-HUB/output"
-	"AgentSmith-HUB/plugin"
 	"AgentSmith-HUB/rules_engine"
 	"bufio"
 	"bytes"
@@ -30,8 +29,6 @@ const benchInAddr = "127.0.0.1:29160"
 const benchOutAddr = "127.0.0.1:29161"
 
 const hubABInput = "type: kafka\nkafka:\n  brokers: ['127.0.0.1:1']\n  topic: unused\n"
-const hubABGrok = "grok_field: _raw\ngrok_pattern: '^%{SYSLOGTIMESTAMP:stamp} '\n"
-const hubABPlugin = "package plugin\nimport \"time\"\nfunc Eval(stamp string) (interface{}, bool, error) { ts, err := time.Parse(\"2006 Jan _2 15:04:05\", \"2000 \" + stamp); if err != nil { return nil, false, err }; return ts.Unix() + 3600, true, nil }\n"
 
 type benchABEvent struct {
 	ID          int    `json:"bench_id"`
@@ -70,15 +67,7 @@ func TestABHUBSubject(t *testing.T) {
 	}
 	ctx := t.Context()
 	common.Config = &common.HubConfig{}
-	if err := plugin.NewPlugin("", hubABPlugin, "benchABShift", plugin.YAEGI_PLUGIN); err != nil {
-		t.Fatal(err)
-	}
-	profile := os.Getenv("HUB_AB_PROFILE")
-	inputConfig := hubABInput
-	if profile == "timestamp" {
-		inputConfig += hubABGrok
-	}
-	src, err := input.NewInput("", inputConfig, "ab_tcp")
+	src, err := input.NewInput("", hubABInput, "ab_tcp")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,7 +94,7 @@ func TestABHUBSubject(t *testing.T) {
 		MsgChannels: map[string]*chan map[string]interface{}{},
 	}
 	// The transport bridge is attached only in the benchmark process. Throughput
-	// still includes the actual Project, Grok, rule executor and Yaegi plugin.
+	// still includes the production Project, rule executor and built-in functions.
 	collectorErr := make(chan error, 1)
 	outQueue := make(chan benchABEvent, 1024)
 	go func() {
