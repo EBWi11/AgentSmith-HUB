@@ -1,5 +1,0 @@
-PASS passthrough: verified 25,567 timed outputs per engine and equal serialized record sizes
-PASS mask: verified 25,567 timed outputs per engine and equal serialized record sizes
-PASS timestamp: verified 25,567 timed outputs per engine and equal serialized record sizes
-PASS detect: verified 25,567 timed outputs per engine and equal serialized record sizes
-PASS: all four workloads reproduced on a separately built, clean binary

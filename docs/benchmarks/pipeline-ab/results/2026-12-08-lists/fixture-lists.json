@@ -1,1 +1,0 @@
-{"coverage": {"allow_only": 871, "block_only": 860, "both": 323, "missing": 23159, "neither": 354}, "decisions": {"allow": 1194, "block": 860, "unknown": 23513}, "golden_sha256": "da153e21313770c7b43256daf7eb60210c00dccdbcac88fab63d3b393cef5224", "lists_sha256": "f6c69d5c37c520b29b028a32ff3261d8f90137f7c4a158f1126c2b76d04d8d4d", "records": 25567}

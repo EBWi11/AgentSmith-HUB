@@ -7,10 +7,10 @@ allocation-path changes and profile-guided optimization (PGO). Only the current
 HUB binary was timed. Earlier HUB builds, including the copy-on-write-only
 binary, were deliberately excluded.
 
-Every scenario reuses the rule contract and corpus of the
-[native-rule review](../2026-12-08-native/review-notes.md): masking, timestamp
-conversion, detection, list membership, pass-through and the combined pipeline.
-The Python oracle verifies every output byte-for-byte; all runs passed.
+Every scenario reuses the established rule contract and corpus: masking,
+timestamp conversion, detection, list membership, pass-through and the combined
+pipeline. The Python oracle verifies every output byte-for-byte; all runs
+passed.
 
 ## Configuration
 
@@ -60,12 +60,12 @@ The HUB build combines two kinds of change:
   `regexExtract` caches its capture-group metadata with the compiled pattern.
 - PGO from the two rule-heavy scenarios.
 
-The host was stable across the comparison: Cribl's 3M results match the
-[2026-12-08 native run](../2026-12-08-native/review-notes.md) almost exactly
-(timestamp 249078 vs 248964, detect 185791 vs 185589). Under that same stable
-host, HUB moved from 230593 to 280375 on `timestamp` (+21.6%) and from 199744
-to 218992 on `detect` (+9.6%). The former was the only scenario where HUB
-trailed Cribl in the earlier run (0.926 raw); it now leads.
+The host was stable across the comparison: Cribl's 3M results match its own
+prior-session figures almost exactly (timestamp 249078 vs 248964, detect 185791
+vs 185589). Under that same stable host, HUB moved from 230593 to 280375 on
+`timestamp` (+21.6%) and from 199744 to 218992 on `detect` (+9.6%). The former
+was the only scenario where HUB trailed Cribl in the earlier run (0.926 raw); it
+now leads.
 
 ## Caveats
 
@@ -73,9 +73,9 @@ trailed Cribl in the earlier run (0.926 raw); it now leads.
   is 12.6%. HUB consumes 1.89–1.95 CPU equivalents, Cribl 1.21–1.77, so raw
   throughput and per-CPU throughput tell different stories.
 - The 1M set understates Cribl throughput by roughly 20% versus its own 3M
-  results (mask 199858 vs 253591 on 2026-12-08), consistent with JIT warm-up.
-  The 3M verification is the authoritative comparison for every scenario at
-  both sample sizes.
+  results (mask 199858 vs 253591), consistent with JIT warm-up. The 3M
+  verification is the authoritative comparison for every scenario at both
+  sample sizes.
 - PGO gains depend on shipping a representative `default.pgo`. A build that
   omits the profile loses roughly 6% on the rule-heavy scenarios.
 

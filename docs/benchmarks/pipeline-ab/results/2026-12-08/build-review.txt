@@ -1,2 +1,0 @@
-go version go1.27.1 linux/amd64
-PASS: clean source compiled with the A/B harness as the only added Go source file

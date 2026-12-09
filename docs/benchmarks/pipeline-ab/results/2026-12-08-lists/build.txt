@@ -1,3 +1,0 @@
-Pinned archive matches the source manifest.
-go version go1.27.1 linux/amd64
-1ac5a608bc70dfdd53b798025f7e445267b9eb53d62b5d402c3b30d8e11d3a5e  /var/tmp/hub-sdpp-49120b1.jkKky3hV/list-detection-reviewed/ab.test

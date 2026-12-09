@@ -17,7 +17,7 @@ Process, enrich, detect, and respond at scale — with simple XML-based rules, C
 If you work in security operations, you probably deal with massive volumes of raw logs and alerts every day. You need to normalize, enrich, correlate, and route them — and ideally detect threats in real time, not in batch jobs. AgentSmith-HUB is built to handle all of this in a single, opinionated platform:
 
 - **High-signal detections, not dashboards** — Design real-time detections and data transformations with simple, readable XML rules instead of ad‑hoc scripts
-- **Reproducible performance** — The [same-host benchmark](docs/performance-testing-report.md) compares HUB and Cribl Stream on Loghub data with matched rules for pass-through, masking, timestamp conversion, multi-condition detection, and allowlist/blocklist detection.
+- **Reproducible performance** — Published, script-reproducible benchmarks on the Loghub Linux corpus: six workloads from pure pass-through to a 12-rule combined pipeline, run under pinned cgroup limits with byte-exact output verification and per-CPU efficiency reported next to wall-clock throughput.
 - **All-in-one pipeline** — Input, normalization, enrichment, correlation, and output in one flow; no more glue scripts between Kafka, ES, ClickHouse, and “rule engines”
 - **First-class CEP** — Detect ordered event sequences, absence patterns, and multi-source correlations over time with `<sequence>`, `<threshold>`, `<iterator>`, and `<checklist>`
 - **LLM agents in the stream** — Drop LLM-powered agents into the same pipeline for alert triage, enrichment, rule authoring, and auto-whitelisting
@@ -227,6 +227,21 @@ More built-in rulesets for additional data sources are on the roadmap. Contribut
 </table>
 
 
+
+## Performance
+
+Measured on the public [Loghub Linux corpus](https://zenodo.org/records/8196385/files/Linux.tar.gz?download=1) (25,567 records) with the full Project pipeline — input dispatch, ruleset workers, output processing — over loopback TCP. The ruleset is pinned to 2 CPUs with a 200% quota and 4 GiB of memory; every emitted record is checked byte-for-byte against an independent oracle before it counts. Figures are steady state after 400,000 warm-up records.
+
+| Scenario | Ruleset | Events/s | Events/CPU-s | CPU used |
+| --- | --- | ---: | ---: | ---: |
+| Pass through | Empty root | 506,752 | 262,307 | 1.93 / 2 |
+| IPv4 masking | 1 native mask rule | 332,200 | 174,359 | 1.91 / 2 |
+| Timestamp conversion | 3 append rules, 2 plugin calls | 280,375 | 145,316 | 1.93 / 2 |
+| Multi-condition detection | 4 exclusive branches, SHA-1 fingerprint | 218,992 | 112,864 | 1.94 / 2 |
+| Allowlist/blocklist | 3 branches, two 64-entry OR lists | 359,555 | 187,476 | 1.92 / 2 |
+| Combined pipeline | 12 rules: 4 detections × 3 verdicts, plus fingerprint, timestamp and masking | 136,174 | 70,296 | 1.94 / 2 |
+
+CPU used is cgroup CPU-seconds divided by wall time against the 2 allocated CPUs. Absolute rates depend on the host; the [performance report](docs/performance-testing-report.md) records the hardware, the full rule text, the fixture statistics, the digests of every input, and the harness used to reproduce the numbers.
 
 ## Deployment
 

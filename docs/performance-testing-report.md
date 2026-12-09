@@ -319,10 +319,9 @@ output counts and equal mean event sizes across the two subjects.
 
 Why two sample sizes: Cribl's pipeline JIT-compiles filters, and its throughput
 at 1M is about 20% below its own 3M figure for the same scenario (mask 199,858
-vs 253,591 in the [2026-12-08 run](benchmarks/pipeline-ab/results/2026-12-08-native/review-notes.md)).
-HUB does not show this warm-up penalty. The 3M set therefore compares both
-subjects at steady state; the 1M set shows that the ordering and the margins are
-reproducible and is not used for the headline claims.
+vs 253,591). HUB does not show this warm-up penalty. The 3M set therefore
+compares both subjects at steady state; the 1M set shows that the ordering and
+the margins are reproducible and is not used for the headline claims.
 
 Noise: the zero-rule pass-through scenario, which isolates transport and
 serialization, varied 2.6% between HUB's two 1M samples and 2.3% between
@@ -352,10 +351,9 @@ rules-engine golden tests:
 
 PGO from `combo` and `timestamp` was layered on top. On this host, HUB moved
 from 230,593 to 280,375 events/s on timestamp (+21.6%) and from 199,744 to
-218,992 on detect (+9.6%) relative to the 2026-12-08 run. Timestamp was the one
-scenario where HUB previously trailed Cribl (0.926 raw); it now leads. Because
-Cribl's own 3M numbers are unchanged, the movement is attributable to the HUB
-build rather than to host drift.
+218,992 on detect (+9.6%) relative to an earlier HUB build measured on the same
+host in a previous session. Timestamp was the one scenario where HUB previously
+trailed Cribl (0.926 raw); it now leads.
 
 ## Caveats
 

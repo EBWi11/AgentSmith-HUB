@@ -1,4 +1,0 @@
-=== RUN   TestABDriver
-BENCH_AB {"inputs":3000000,"records_per_s":254462.4281896796,"warmup":400000,"subject":"hub","outputs":3000000,"corpus_lines":25567,"duplicates":0,"profile":"mask","cpu_seconds":22.910076,"cpu_equivalents":1.9432511896567009,"records_per_cpu_s":130946.75024212054,"mean_event_bytes":90.92758766666667,"mean_wire_input_bytes":121.904978,"load_cpu_equivalents":0.17437657083606392,"connections":16,"elapsed_s":11.789559745,"mean_wire_output_bytes":143.70773366666666,"worker_connections":{"1907471":16}}
---- PASS: TestABDriver (16.71s)
-PASS

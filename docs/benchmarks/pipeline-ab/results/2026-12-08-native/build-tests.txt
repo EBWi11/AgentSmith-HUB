@@ -1,5 +1,0 @@
-go version go1.27.1 linux/amd64
-ok  	AgentSmith-HUB/local_plugin/time/parse_timestamp	0.008s
-ok  	AgentSmith-HUB/local_plugin/regex/extract	0.002s
-ok  	AgentSmith-HUB/plugin	0.045s
-ok  	AgentSmith-HUB/rules_engine	0.266s

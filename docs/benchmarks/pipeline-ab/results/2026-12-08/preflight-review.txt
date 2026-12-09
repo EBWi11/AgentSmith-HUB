@@ -1,8 +1,0 @@
-PASS: benchmark shell syntax and Go formatting
-PASS: pinned raw data regenerates the checked-in sample and expected-output digest
-PASS: Git archive matches all 212 recorded production files
-PASS: all eight full-corpus runs verified, with matching bytes and balanced socket assignments
-PASS: verifier rejected a missing output
-PASS: verifier rejected a duplicate output
-PASS: verifier rejected an uneven worker assignment
-PASS: verifier rejected different output byte counts

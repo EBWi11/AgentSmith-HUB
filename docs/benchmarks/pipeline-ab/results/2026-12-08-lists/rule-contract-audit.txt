@@ -1,3 +1,0 @@
-HUB XML and Cribl Eval agree on three branch labels and five ordered literal membership checks.
-Actual Cribl filter expressions produced exactly one oracle verdict for 25567 source records and 3 extra edge cases.
-Peer extraction rejected hostnames, extended octets and partial field names. A later complete IPv4 token was accepted.
