@@ -8,6 +8,7 @@ oracle="$root/golden.ndjson"
 case "$profile" in
   passthrough|mask|timestamp|detect) ;;
   lists) oracle="$root/golden-lists.ndjson" ;;
+  combo) oracle="$root/golden-combo.ndjson" ;;
   *) echo "Unknown scenario $profile"; exit 2 ;;
 esac
 mkdir -p "$trial_dir"

@@ -25,6 +25,12 @@ type ReCepAST struct {
 	ExprAST    ExprAST
 	TokenVal   map[string]bool
 	AllLiteral map[string]bool
+
+	// IndexedIDs lists the node IDs in the order their results are collected,
+	// and IndexedExpr is ExprAST with every reference resolved to a position in
+	// that list. When IndexedIDs is nil the evaluator falls back to the map.
+	IndexedIDs  []string
+	IndexedExpr ExprAST
 }
 
 func ErrPos(s string, pos int) string {
@@ -43,6 +49,9 @@ type ExprAST interface {
 
 type NumberExprAST struct {
 	Val string
+	// Index is the slot this reference occupies in the pre-resolved result
+	// slice. -1 means the reference did not resolve to any node.
+	Index int
 }
 
 type BinaryExprAST struct {
@@ -206,6 +215,62 @@ func (a *ReCepAST) ExprASTResult(e ExprAST, tokenVal map[string]bool) bool {
 		return tokenVal[ast.Val]
 	}
 	return false
+}
+
+// ExprASTResultIndexed evaluates against pre-resolved results instead of a
+// string-keyed map. It mirrors ExprASTResult exactly; the only difference is
+// that a leaf reads a slice slot rather than hashing its ID.
+func (a *ReCepAST) ExprASTResultIndexed(e ExprAST, values []bool) bool {
+	switch ast := e.(type) {
+	case BinaryExprAST:
+		l := a.ExprASTResultIndexed(ast.Lhs, values)
+		switch ast.Op {
+		case "&":
+			if !l {
+				return false
+			}
+			return a.ExprASTResultIndexed(ast.Rhs, values)
+		case "|":
+			if l {
+				return true
+			}
+			return a.ExprASTResultIndexed(ast.Rhs, values)
+		}
+	case UnaryExprAST:
+		operand := a.ExprASTResultIndexed(ast.Operand, values)
+		switch ast.Op {
+		case "!":
+			return !operand
+		}
+	case NumberExprAST:
+		// An unresolved reference reads as false, exactly like a missing map key.
+		if ast.Index < 0 || ast.Index >= len(values) {
+			return false
+		}
+		return values[ast.Index]
+	}
+	return false
+}
+
+// indexAST rebuilds the tree with every reference resolved to a slot. Nodes are
+// held by value, so the tree is rebuilt rather than mutated in place.
+func indexAST(e ExprAST, index map[string]int) (ExprAST, bool) {
+	switch ast := e.(type) {
+	case NumberExprAST:
+		slot, ok := index[ast.Val]
+		if !ok {
+			slot = -1
+		}
+		return NumberExprAST{Val: ast.Val, Index: slot}, true
+	case BinaryExprAST:
+		lhs, _ := indexAST(ast.Lhs, index)
+		rhs, _ := indexAST(ast.Rhs, index)
+		return BinaryExprAST{Op: ast.Op, Lhs: lhs, Rhs: rhs}, true
+	case UnaryExprAST:
+		operand, _ := indexAST(ast.Operand, index)
+		return UnaryExprAST{Op: ast.Op, Operand: operand}, true
+	}
+	return e, false
 }
 
 func (a *ReCepAST) AddTokenVal(data map[string]int) {

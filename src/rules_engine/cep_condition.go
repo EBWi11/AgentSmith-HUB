@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -112,11 +113,15 @@ type CompletionPath struct {
 func (s *SequenceState) AddMatch(stageIdx int, match StageMatch) {
 	matches := s.StageMatches[stageIdx]
 
-	// Insert in sorted order by timestamp
-	insertIdx := len(matches)
-	for i, m := range matches {
-		if match.Timestamp < m.Timestamp {
-			insertIdx = i
+	// Insert in timestamp-sorted order. Scan from the tail: CEP events almost
+	// always arrive in order, so the new entry belongs at the end and the loop
+	// exits on its first iteration instead of walking the whole slice.
+	// Equal timestamps still land after the existing ones, as with a forward scan.
+	// Nothing at or before the new timestamp means it belongs at the head.
+	insertIdx := 0
+	for i := len(matches) - 1; i >= 0; i-- {
+		if matches[i].Timestamp <= match.Timestamp {
+			insertIdx = i + 1
 			break
 		}
 	}
@@ -642,10 +647,23 @@ type cepPathCursor struct {
 	previousTimestamp int64
 }
 
+// cepPathFailedPool reuses the memo of cursors already proven dead. That map is
+// rebuilt per search and grows with every explored branch, which made it the
+// single largest allocation source on the CEP path. Cursor keys are plain value
+// structs, so a recycled map retains nothing that needs collecting.
+var cepPathFailedPool = sync.Pool{
+	New: func() any { return make(map[cepPathCursor]struct{}, 16) },
+}
+
 func (c *CEPCondition) findCompletionPath(state *SequenceState, allowTrailingAbsence bool) *CompletionPath {
 	var matchIndices map[int]int
 	// A later first match can make the same suffix fit within the window.
-	failed := make(map[cepPathCursor]struct{})
+	failed := cepPathFailedPool.Get().(map[cepPathCursor]struct{})
+	// A recycled map must start empty, otherwise a cursor that failed for a
+	// previous event would suppress a valid path for this one.
+	clear(failed)
+	defer cepPathFailedPool.Put(failed)
+
 	if c.matchPath(state, cepPathCursor{}, allowTrailingAbsence, &matchIndices, failed) {
 		return &CompletionPath{MatchIndices: matchIndices}
 	}

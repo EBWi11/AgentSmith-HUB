@@ -31,11 +31,21 @@ LIST_BRANCHES = [
     ("unknown", "not allow_list and not block_list"),
 ]
 OUTPUT_FIELDS = {"passthrough": [], "mask": [], "timestamp": ["shifted"], "detect": ["signal", "fingerprint"],
-                 "lists": ["list_key", "signal"]}
+                 "lists": ["list_key", "signal"],
+                 "combo": ["signal", "fingerprint", "shifted", "list_decision", "list_key"]}
+
+# Combined workload: every branch of the multi-condition classifier crossed with
+# every allow/blocklist verdict, so a record runs detection, list membership and
+# data processing in a single pass. Only built-in plugins are used.
+COMBO_VERDICTS = [
+    ("allow", "allow_list"),
+    ("block", "not allow_list and block_list"),
+    ("unknown", "not allow_list and not block_list"),
+]
 
 
 def hub(profile):
-    root = ET.Element("root", {"type": "DETECTION" if profile in ("timestamp", "detect", "lists") else "EXCLUDE", "name": profile})
+    root = ET.Element("root", {"type": "DETECTION" if profile in ("timestamp", "detect", "lists", "combo") else "EXCLUDE", "name": profile})
     if profile == "mask":
         rule = ET.SubElement(root, "rule", id="mask_ipv4")
         ET.SubElement(rule, "mask", field="_raw", pattern=IP.pattern).text = "[IP]"
@@ -55,6 +65,31 @@ def hub(profile):
                     ET.SubElement(checklist, "check", id=name, type="REGEX", field="_raw").text = pattern
             ET.SubElement(rule, "append", field="signal").text = label
             ET.SubElement(rule, "append", field="fingerprint", type="PLUGIN").text = "hashSHA1(_raw)"
+    elif profile == "combo":
+        lists = read_lists()
+        for branch, branch_condition in BRANCHES:
+            for verdict, verdict_condition in COMBO_VERDICTS:
+                rule = ET.SubElement(root, "rule", id=f"{branch}_{verdict}")
+                condition = f"({branch_condition}) and ({verdict_condition})"
+                checklist = ET.SubElement(rule, "checklist", condition=condition)
+                for name, pattern in PREDICATES.items():
+                    if re.search(rf"\b{re.escape(name)}\b", condition):
+                        ET.SubElement(checklist, "check", id=name, type="REGEX", field="_raw").text = pattern
+                for name, entries in lists.items():
+                    check_id = f"{name}_list"
+                    if re.search(rf"\b{re.escape(check_id)}\b", condition):
+                        ET.SubElement(checklist, "check", id=check_id, type="EQU", field="list_key",
+                                      logic="OR", delimiter=",").text = ",".join(entries)
+                ET.SubElement(rule, "append", field="signal").text = branch
+                ET.SubElement(rule, "append", field="list_decision").text = verdict
+                ET.SubElement(rule, "append", field="fingerprint", type="PLUGIN").text = "hashSHA1(_raw)"
+                ET.SubElement(rule, "append", field="bench_stamp", type="PLUGIN").text = f'regexExtract(_raw, "{STAMP}")'
+                ET.SubElement(rule, "append", field="bench_parse_input").text = "2000 _$bench_stamp"
+                ET.SubElement(rule, "append", field="shifted", type="PLUGIN").text = (
+                    'parseTimestamp(bench_parse_input, "2006 Jan _2 15:04:05", 3600)'
+                )
+                # Masking runs last so the fingerprint and stamp read the raw line.
+                ET.SubElement(rule, "mask", field="_raw", pattern=IP.pattern).text = "[IP]"
     elif profile == "lists":
         lists = read_lists()
         for label, condition in LIST_BRANCHES:
@@ -101,6 +136,33 @@ def cribl(profile):
             condition = re.sub(r"\b\w+\b", expand, condition)
             functions.append(evaluation([("signal", json.dumps(label)), ("fingerprint", "C.Mask.sha1(_raw)")],
                                         f"(({condition}) === 1)"))
+    elif profile == "combo":
+        list_checks = {
+            f"{name}_list": f"{json.dumps(entries, separators=(',', ':'))}.includes(list_key)"
+            for name, entries in read_lists().items()
+        }
+        # Bitwise AND evaluates every term, matching an eager HUB checklist.
+        tokens = {
+            **{name: f"/{pattern}/.test(_raw)" for name, pattern in PREDICATES.items()},
+            **list_checks,
+            "and": "&",
+            "not": "!",
+        }
+        for branch, branch_condition in BRANCHES:
+            for verdict, verdict_condition in COMBO_VERDICTS:
+                condition = f"({branch_condition}) and ({verdict_condition})"
+                expression = re.sub(r"\b\w+\b", lambda match: tokens[match[0]], condition)
+                functions.append(evaluation([
+                    ("signal", json.dumps(branch)),
+                    ("list_decision", json.dumps(verdict)),
+                    ("fingerprint", "C.Mask.sha1(_raw)"),
+                    ("shifted", f"Date.parse('2000 ' + _raw.match(/{STAMP}/)[0] + ' GMT') / 1000 + 3600"),
+                ], f"Boolean({expression})"))
+        # Masking runs after the evals so the fingerprint and stamp read the raw line.
+        functions.append({
+            "id": "mask", "filter": "true", "disabled": False,
+            "conf": {"rules": [{"matchRegex": f"/{IP.pattern}/g", "replaceExpr": "'[IP]'"}], "fields": ["_raw"]},
+        })
     elif profile == "lists":
         checks = {
             f"{name}_list": f"{json.dumps(entries, separators=(',', ':'))}.includes(list_key)"
@@ -125,6 +187,7 @@ def main():
     for profile in OUTPUT_FIELDS:
         for filename, content in [("hub.xml", hub(profile)), ("cribl.yml", cribl(profile))]:
             path = ROOT / profile / filename
+            path.parent.mkdir(parents=True, exist_ok=True)
             if args.check:
                 if path.read_text() != content:
                     raise SystemExit(f"Rule does not match workload contract: {path}")

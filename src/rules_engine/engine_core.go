@@ -461,6 +461,10 @@ func (r *Ruleset) executePostSequenceOps(rule *Rule, seqOpID int, data map[strin
 
 	ruleCache := make(map[string]common.CheckCoreCache)
 	foundSequence := false
+	// The sequence result is a fresh deep copy owned by this rule, with no path
+	// privatized yet.
+	memo := writeMemo{}
+	memo.resetRooted()
 
 	for _, op := range *rule.Queue {
 		if op.Type == T_Sequence && op.ID == seqOpID {
@@ -474,22 +478,22 @@ func (r *Ruleset) executePostSequenceOps(rule *Rule, seqOpID int, data map[strin
 		// Only execute data-modifying operations after the sequence
 		switch op.Type {
 		case T_Append:
-			if modified := r.executeAppend(rule, op.ID, true, data, ruleCache); modified != nil {
+			if modified := r.executeAppend(rule, op.ID, &memo, data, ruleCache); modified != nil {
 				data = modified
 				clear(ruleCache)
 			}
 		case T_Modify:
-			if modified := r.executeModify(rule, op.ID, true, data, ruleCache); modified != nil {
+			if modified := r.executeModify(rule, op.ID, &memo, data, ruleCache); modified != nil {
 				data = modified
 				clear(ruleCache)
 			}
 		case T_Mask:
-			if modified := executeMask(rule.MaskMap[op.ID], true, data); modified != nil {
+			if modified := executeMask(rule.MaskMap[op.ID], &memo, data, rule.writeExtraCap); modified != nil {
 				data = modified
 				clear(ruleCache)
 			}
 		case T_Del:
-			if modified := r.executeDel(rule, op.ID, true, data); modified != nil {
+			if modified := r.executeDel(rule, op.ID, &memo, data); modified != nil {
 				data = modified
 				clear(ruleCache)
 			}
@@ -819,6 +823,12 @@ func minDuration(a, b time.Duration) time.Duration {
 }
 
 // EngineCheck executes all rules in the ruleset on the provided data using the new flexible syntax.
+//
+// Ownership: the engine never mutates data or any container it contains. Results
+// own their top level, but nested containers may be shared with data and with
+// each other, because a rule only privatizes the path it writes. Callers that
+// mutate a result must copy the containers they touch first; every in-process
+// consumer of these results already does so.
 func (r *Ruleset) EngineCheck(data map[string]interface{}) []map[string]interface{} {
 	// Pre-allocate result slice with better capacity estimation
 	var initialCap int
@@ -837,10 +847,7 @@ func (r *Ruleset) EngineCheck(data map[string]interface{}) []map[string]interfac
 
 	// More efficient cache clearing - only clear if not empty
 	if len(ruleCache) > 0 {
-		// Faster map clearing for Go 1.11+
-		for k := range ruleCache {
-			delete(ruleCache, k)
-		}
+		clear(ruleCache)
 	}
 
 	// For exclude, keep track of the last modified data
@@ -877,7 +884,8 @@ func (r *Ruleset) EngineCheck(data map[string]interface{}) []map[string]interfac
 			// For detection rules, if rule passes, add to results
 			if ruleCheckRes {
 				if !copied {
-					modifiedData = mapDeepCopyWithExtraCapacity(data, 1)
+					// Reserve room for the hit markers written just below.
+					modifiedData = cloneRootOnWrite(data, 2)
 				}
 				// Keep internal sequence helper fields out of output payloads.
 				// Non-sequence rules never write "#" keys, so skip the scan entirely.
@@ -951,6 +959,9 @@ func sanitizeOutputData(data map[string]interface{}) {
 // executeRuleOperations executes all operations in a rule according to the Queue order
 func (r *Ruleset) executeRuleOperations(rule *Rule, data map[string]interface{}, ruleCache map[string]common.CheckCoreCache) (bool, bool, map[string]interface{}) {
 	copied := false
+	// Write memo is scoped to this rule: it records which paths this rule has
+	// already privatized so repeated writes under one prefix clone it once.
+	memo := writeMemo{}
 
 	if rule.Queue == nil || len(*rule.Queue) == 0 {
 		// No operations to execute
@@ -1009,16 +1020,16 @@ func (r *Ruleset) executeRuleOperations(rule *Rule, data map[string]interface{},
 			}
 		case T_Append:
 			// Execute append operation according to user-defined order
-			modifiedRes = r.executeAppend(rule, op.ID, copied, data, ruleCache)
+			modifiedRes = r.executeAppend(rule, op.ID, &memo, data, ruleCache)
 
 		case T_Modify:
 			// Execute modify operation according to user-defined order
-			modifiedRes = r.executeModify(rule, op.ID, copied, data, ruleCache)
+			modifiedRes = r.executeModify(rule, op.ID, &memo, data, ruleCache)
 		case T_Mask:
-			modifiedRes = executeMask(rule.MaskMap[op.ID], copied, data)
+			modifiedRes = executeMask(rule.MaskMap[op.ID], &memo, data, rule.writeExtraCap)
 		case T_Del:
 			// Execute del operation according to user-defined order
-			modifiedRes = r.executeDel(rule, op.ID, copied, data)
+			modifiedRes = r.executeDel(rule, op.ID, &memo, data)
 		case T_Plugin:
 			// Execute plugin operation according to user-defined order
 			r.executePlugin(rule, op.ID, data, ruleCache)
@@ -1030,9 +1041,11 @@ func (r *Ruleset) executeRuleOperations(rule *Rule, data map[string]interface{},
 					return false, copied, data
 				}
 			} else if seqData != nil {
-				// Sequence completed: use the enriched data
+				// Sequence completed: use the enriched data. It is a fresh deep
+				// copy owned by this rule, with no path privatized yet.
 				copied = true
 				data = seqData
+				memo.resetRooted()
 				clear(ruleCache)
 			}
 		}
@@ -1053,19 +1066,32 @@ func (r *Ruleset) executeCheckList(rule *Rule, operationID int, data map[string]
 		return true
 	}
 
-	// Pre-allocate conditionMap only if needed
+	// Pre-allocate the collector only if needed. A compiled condition collects
+	// into a slice indexed by node position; anything without a compiled form
+	// (duplicate IDs, CEP conditions) keeps the string-keyed map.
+	nodeCount := len(checklist.CheckNodes) + len(checklist.ThresholdNodes)
 	var conditionMap map[string]bool
+	var conditionValues []bool
 	if checklist.ConditionFlag {
-		conditionMap = make(map[string]bool, len(checklist.CheckNodes)+len(checklist.ThresholdNodes))
+		if ast := checklist.ConditionAST; ast != nil && ast.IndexedIDs != nil && len(ast.IndexedIDs) == nodeCount {
+			conditionValues = make([]bool, nodeCount)
+		} else {
+			conditionMap = make(map[string]bool, nodeCount)
+		}
 	}
 
-	// Execute each check node in the checklist
-	for _, checkNode := range checklist.CheckNodes {
-		checkResult := r.executeCheckNode(&checkNode, data, ruleCache)
+	// Execute each check node in the checklist. Index the slice instead of
+	// ranging by value so a CheckNodes is not copied for every evaluation.
+	for i := range checklist.CheckNodes {
+		checkNode := &checklist.CheckNodes[i]
+		checkResult := r.executeCheckNode(checkNode, data, ruleCache)
 
-		if checklist.ConditionFlag {
+		switch {
+		case conditionValues != nil:
+			conditionValues[i] = checkResult
+		case checklist.ConditionFlag:
 			conditionMap[checkNode.ID] = checkResult
-		} else {
+		default:
 			// Simple AND logic for non-condition checklists
 			if !checkResult {
 				return false
@@ -1074,6 +1100,7 @@ func (r *Ruleset) executeCheckList(rule *Rule, operationID int, data map[string]
 	}
 
 	// Execute each threshold node in the checklist
+	thresholdBase := len(checklist.CheckNodes)
 	for i := range checklist.ThresholdNodes {
 		threshold := &checklist.ThresholdNodes[i]
 		thresholdID := threshold.ID
@@ -1083,9 +1110,12 @@ func (r *Ruleset) executeCheckList(rule *Rule, operationID int, data map[string]
 
 		thresholdResult := r.executeThresholdNode(threshold, rule.ID, data, ruleCache)
 
-		if checklist.ConditionFlag {
+		switch {
+		case conditionValues != nil:
+			conditionValues[thresholdBase+i] = thresholdResult
+		case checklist.ConditionFlag:
 			conditionMap[thresholdID] = thresholdResult
-		} else {
+		default:
 			if !thresholdResult {
 				return false
 			}
@@ -1093,9 +1123,11 @@ func (r *Ruleset) executeCheckList(rule *Rule, operationID int, data map[string]
 	}
 
 	// If using condition expression, evaluate it
+	if conditionValues != nil {
+		return checklist.ConditionAST.ExprASTResultIndexed(checklist.ConditionAST.IndexedExpr, conditionValues)
+	}
 	if checklist.ConditionFlag {
-		result := checklist.ConditionAST.ExprASTResult(checklist.ConditionAST.ExprAST, conditionMap)
-		return result
+		return checklist.ConditionAST.ExprASTResult(checklist.ConditionAST.ExprAST, conditionMap)
 	}
 
 	return true
@@ -1130,19 +1162,18 @@ func (r *Ruleset) executeCheckNode(checkNode *CheckNodes, data map[string]interf
 			if !found {
 				return false
 			}
-			for _, candidate := range checkNode.DelimiterFieldList {
-				if hasFromRawPrefix(candidate) {
-					value, found := getRuleValueFromRaw(ruleCache, candidate, data)
-					if !found {
-						continue
-					}
-					candidate = value
+			// Several rules commonly restate the same field/list question. The
+			// answer depends only on the field value and the constant candidates,
+			// so a shared slot answers for all of them within one event.
+			if key := checkNode.valueMemoKey; key != "" && ruleCache != nil {
+				if cached, ok := ruleCache[key]; ok && cached.Data == field {
+					return cached.TypedData.(bool)
 				}
-				if match, _ := checkNode.CheckFunc(field, candidate); match {
-					return true
-				}
+				matched := checkNode.anyCandidateMatches(field, data, ruleCache)
+				ruleCache[key] = common.CheckCoreCache{Data: field, TypedData: matched}
+				return matched
 			}
-			return false
+			return checkNode.anyCandidateMatches(field, data, ruleCache)
 		}
 		for _, v := range checkNode.DelimiterFieldList {
 			if checkNodeLogic(r, checkNode, data, v, ruleCache) {
@@ -1152,6 +1183,45 @@ func (r *Ruleset) executeCheckNode(checkNode *CheckNodes, data map[string]interf
 		return false
 	}
 
+	return false
+}
+
+// maxFoldBuffer bounds the stack buffer used to case-fold a field before a
+// precomputed list lookup. Longer values fall back to the scan.
+const maxFoldBuffer = 64
+
+// anyCandidateMatches reports whether field equals any candidate of a multi-value
+// OR check. Candidates that reference "_$" values are resolved per event first.
+func (n *CheckNodes) anyCandidateMatches(field string, data map[string]interface{}, ruleCache map[string]common.CheckCoreCache) bool {
+	// A large static, fully-ASCII list is answered by one case-folded lookup.
+	// EQU/NCS_EQU use strings.EqualFold, which over ASCII is plain case folding,
+	// so this agrees with the scan below on every input it handles.
+	if set := n.valueLowerSet; set != nil && len(field) <= maxFoldBuffer && isASCIIString(field) {
+		var buf [maxFoldBuffer]byte
+		lowered := buf[:len(field)]
+		for i := 0; i < len(field); i++ {
+			c := field[i]
+			if c >= 'A' && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			lowered[i] = c
+		}
+		_, hit := set[string(lowered)]
+		return hit
+	}
+
+	for _, candidate := range n.DelimiterFieldList {
+		if hasFromRawPrefix(candidate) {
+			value, found := getRuleValueFromRaw(ruleCache, candidate, data)
+			if !found {
+				continue
+			}
+			candidate = value
+		}
+		if match, _ := n.CheckFunc(field, candidate); match {
+			return true
+		}
+	}
 	return false
 }
 
@@ -1460,19 +1530,11 @@ func (r *Ruleset) executeSequence(rule *Rule, operationID int, data map[string]i
 	// For absence stages, recording a match means the absent event WAS observed,
 	// which causes CheckComplete to return false for that stage.
 	// For normal stages, recording advances the sequence towards completion.
-	dataSnapshot := r.snapshotEventData(data, matchedEventIDs, &seq)
-	var valueRef string
-	if seq.LocalCache && r.cepValueStore != nil {
-		// Add grace period so the absence scanner can still read the snapshot
-		// after the sequence window expires (same reason as ristretto TTL grace).
-		expiresAtMs := state.ExpiresAt + int64(localCacheTTLGracePeriod)*1000
-		expiresAtNs := expiresAtMs * int64(time.Millisecond)
-		if ref, err := r.cepValueStore.PutSnapshot(dataSnapshot, expiresAtNs); err == nil {
-			valueRef = ref
-			// Keep only pointer in memory for local_cache mode.
-			dataSnapshot = nil
-		}
-	}
+	//
+	// The local-cache store serializes the snapshot before returning, so it sees
+	// the same bytes a deep copy would have produced. Only when the store cannot
+	// take the snapshot does the state keep an in-memory copy.
+	dataSnapshot, valueRef := r.snapshotForStageMatch(&seq, data, state)
 	for _, stageIdx := range matchedStages {
 		matchedIDs, bindingExists := stageBindings[stageIdx]
 		if !bindingExists {
@@ -1698,8 +1760,9 @@ func (r *Ruleset) evaluateEventChecklist(cl *Checklist, data map[string]interfac
 		conditionMap = make(map[string]bool, len(cl.CheckNodes)+len(cl.ThresholdNodes))
 	}
 
-	for _, checkNode := range cl.CheckNodes {
-		result := r.executeCheckNode(&checkNode, data, ruleCache)
+	for i := range cl.CheckNodes {
+		checkNode := &cl.CheckNodes[i]
+		result := r.executeCheckNode(checkNode, data, ruleCache)
 		if cl.ConditionFlag {
 			conditionMap[checkNode.ID] = result
 		} else if !result {
@@ -1956,8 +2019,30 @@ func parseTimestampToNs(val string) int64 {
 // snapshotEventData creates a deep copy snapshot of event data for cross-event reference.
 // Deep copy is essential because the original data may be modified by subsequent operations
 // (append/modify/del), and we need the snapshot to remain unchanged in stored state.
-func (r *Ruleset) snapshotEventData(data map[string]interface{}, matchedEventIDs []string, seq *Sequence) map[string]interface{} {
+func (r *Ruleset) snapshotEventData(data map[string]interface{}) map[string]interface{} {
 	return common.MapDeepCopy(data)
+}
+
+// snapshotForStageMatch records one event for a sequence stage and returns either
+// the in-memory snapshot or a value-store reference.
+//
+// The value store serializes synchronously, so handing it the live event captures
+// exactly the bytes a deep copy would have produced, without paying for the copy.
+// The rule engine never mutates a subtree it does not own, so the event is stable
+// for the duration of that call. Only the in-memory fallback keeps a copy, because
+// stored state outlives the event and must not alias it.
+func (r *Ruleset) snapshotForStageMatch(seq *Sequence, data map[string]interface{}, state *SequenceState) (map[string]interface{}, string) {
+	if seq.LocalCache && r.cepValueStore != nil {
+		// Add grace period so the absence scanner can still read the snapshot
+		// after the sequence window expires (same reason as ristretto TTL grace).
+		expiresAtMs := state.ExpiresAt + int64(localCacheTTLGracePeriod)*1000
+		expiresAtNs := expiresAtMs * int64(time.Millisecond)
+		if ref, err := r.cepValueStore.PutSnapshot(data, expiresAtNs); err == nil {
+			// Keep only the pointer in memory for local_cache mode.
+			return nil, ref
+		}
+	}
+	return r.snapshotEventData(data), ""
 }
 
 // buildSequenceResult builds the final enriched data when a sequence completes.
@@ -2034,16 +2119,14 @@ func (r *Ruleset) enrichSequenceResultData(result map[string]interface{}, state 
 }
 
 // executeAppend executes an append operation
-func (r *Ruleset) executeAppend(rule *Rule, operationID int, copied bool, data map[string]interface{}, ruleCache map[string]common.CheckCoreCache) (modifiedData map[string]interface{}) {
+func (r *Ruleset) executeAppend(rule *Rule, operationID int, memo *writeMemo, data map[string]interface{}, ruleCache map[string]common.CheckCoreCache) (modifiedData map[string]interface{}) {
 	appendOp, exists := rule.AppendsMap[operationID]
 	if !exists {
 		return
 	}
-	if !copied {
-		modifiedData = common.MapDeepCopy(data)
-	} else {
-		modifiedData = data
-	}
+	// Append writes one top-level field, so it replaces that whole subtree.
+	memo.invalidateTop(appendOp.FieldName)
+	modifiedData = memo.prepareField(data, rule.writeExtraCap)
 	if appendOp.Type == "" {
 		appendData := appendOp.Value
 		// Support inline interpolation of multiple _$placeholders in static text
@@ -2110,16 +2193,17 @@ func (r *Ruleset) executeAppend(rule *Rule, operationID int, copied bool, data m
 }
 
 // executeModify executes a modify operation
-func (r *Ruleset) executeModify(rule *Rule, operationID int, copied bool, data map[string]interface{}, ruleCache map[string]common.CheckCoreCache) (modifiedData map[string]interface{}) {
+func (r *Ruleset) executeModify(rule *Rule, operationID int, memo *writeMemo, data map[string]interface{}, ruleCache map[string]common.CheckCoreCache) (modifiedData map[string]interface{}) {
 	modifyOp, exists := rule.ModifyMap[operationID]
 	if !exists {
 		return
 	}
-	if !copied {
-		modifiedData = common.MapDeepCopy(data)
-	} else {
-		modifiedData = data
+	// A modify with a field replaces that top-level key; without a field a
+	// plugin result replaces the whole event.
+	if modifyOp.FieldName != "" {
+		memo.invalidateTop(modifyOp.FieldName)
 	}
+	modifiedData = memo.prepareField(data, rule.writeExtraCap)
 	// Handle by type
 	if strings.TrimSpace(modifyOp.Type) == "" {
 		// Literal assignment mode; field must be present (enforced in build/validation)
@@ -2180,6 +2264,7 @@ func (r *Ruleset) executeModify(rule *Rule, operationID int, copied bool, data m
 	if modifyOp.FieldName != "" {
 		if modifyOp.FieldName == PluginArgFromRawSymbol {
 			if rmap, ok := res.(map[string]interface{}); ok {
+				memo.resetRooted()
 				modifiedData = rmap
 				return
 			} else {
@@ -2200,6 +2285,7 @@ func (r *Ruleset) executeModify(rule *Rule, operationID int, copied bool, data m
 
 	// rmap from plugin's result without any race condition
 	if rmap, ok := res.(map[string]interface{}); ok {
+		memo.resetRooted()
 		modifiedData = rmap
 		return
 	} else {
@@ -2216,18 +2302,17 @@ func (r *Ruleset) executeModify(rule *Rule, operationID int, copied bool, data m
 }
 
 // executeDel executes a delete operation
-func (r *Ruleset) executeDel(rule *Rule, operationID int, copied bool, data map[string]interface{}) (modifiedData map[string]interface{}) {
+func (r *Ruleset) executeDel(rule *Rule, operationID int, memo *writeMemo, data map[string]interface{}) (modifiedData map[string]interface{}) {
 	delFields, exists := rule.DelMap[operationID]
 	if !exists {
 		return
 	}
-	if !copied {
-		modifiedData = common.MapDeepCopy(data)
-	} else {
-		modifiedData = data
-	}
+	modifiedData = memo.prepareMany(data, delFields, rule.writeExtraCap)
 	for _, fieldPath := range delFields {
 		common.MapDel(modifiedData, fieldPath)
+		// The deleted subtree no longer exists, so nothing recorded under it
+		// can be reused.
+		memo.invalidateUnder(fieldPath)
 	}
 	return modifiedData
 }
@@ -2587,23 +2672,6 @@ func checkNodeLogic(r *Ruleset, checkNode *CheckNodes, data map[string]interface
 	}
 
 	return checkListFlag
-}
-
-// mapDeepCopyWithExtraCapacity performs a deep copy with additional capacity for rule operations
-// extraCap: additional capacity for fields that will be added (hit_rule_id, append)
-// This function only adds extra capacity at the top level; nested structures use standard deep copy
-func mapDeepCopyWithExtraCapacity(m map[string]interface{}, extraCap int) map[string]interface{} {
-	if m == nil {
-		return nil
-	}
-
-	result := make(map[string]interface{}, len(m)+extraCap)
-	for k, v := range m {
-		// Use common.MapDeepCopyAction for recursive deep copy of all nested structures
-		// This ensures correct handling of nested maps, slices, and any combination
-		result[k] = common.MapDeepCopyAction(v)
-	}
-	return result
 }
 
 // addHitRuleID appends the hit rule ID to the data map.

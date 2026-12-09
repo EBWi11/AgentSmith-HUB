@@ -36,6 +36,7 @@ type benchABEvent struct {
 	Key         string `json:"list_key,omitempty"`
 	Shifted     int64  `json:"shifted,omitempty"`
 	Signal      string `json:"signal,omitempty"`
+	Decision    string `json:"list_decision,omitempty"`
 	Fingerprint string `json:"fingerprint,omitempty"`
 	Pipeline    string `json:"cribl_pipe,omitempty"`
 }
@@ -63,6 +64,13 @@ func (record benchABOracle) output(profile string, id int) benchABEvent {
 	case "lists":
 		result.Key = record.Key
 		result.Signal = record.ListDecision
+	case "combo":
+		result.Key = record.Key
+		result.Raw = record.Masked
+		result.Shifted = record.Shifted
+		result.Signal = record.Signal
+		result.Decision = record.ListDecision
+		result.Fingerprint = record.Fingerprint
 	}
 	return result
 }
@@ -149,9 +157,10 @@ func TestABHUBSubject(t *testing.T) {
 				key, _ := event["list_key"].(string)
 				shifted, _ := event["shifted"].(int64)
 				signal, _ := event["signal"].(string)
+				decision, _ := event["list_decision"].(string)
 				fingerprint, _ := event["fingerprint"].(string)
 				select {
-				case outQueue <- benchABEvent{ID: int(id), Raw: raw, Key: key, Shifted: shifted, Signal: signal, Fingerprint: fingerprint, Pipeline: "ab_shift"}:
+				case outQueue <- benchABEvent{ID: int(id), Raw: raw, Key: key, Shifted: shifted, Signal: signal, Decision: decision, Fingerprint: fingerprint, Pipeline: "ab_shift"}:
 				case <-ctx.Done():
 				}
 			})
@@ -251,7 +260,7 @@ func TestABDriver(t *testing.T) {
 	}
 	profile := os.Getenv("HUB_AB_PROFILE")
 	switch profile {
-	case "passthrough", "mask", "timestamp", "detect", "lists":
+	case "passthrough", "mask", "timestamp", "detect", "lists", "combo":
 	default:
 		t.Fatalf("unexpected profile: %q", profile)
 	}
@@ -284,7 +293,7 @@ func TestABDriver(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if profile == "lists" && strings.ContainsRune(record.Raw, '\uFFFD') {
+		if (profile == "lists" || profile == "combo") && strings.ContainsRune(record.Raw, '\uFFFD') {
 			// Keep the corpus's replacement character intact across TCP read boundaries.
 			raw = bytes.ReplaceAll(raw, []byte("\uFFFD"), []byte(`\ufffd`))
 		}

@@ -141,6 +141,10 @@ type Rule struct {
 	MaskMap      map[int]Mask
 
 	HitFields []string // Pre-collected field names relevant to this rule's matching logic
+
+	// writeExtraCap sizes the root clone so this rule's top-level writes and
+	// the hit markers fit without rehashing. Computed once at parse time.
+	writeExtraCap int
 }
 
 type Ruleset struct {
@@ -319,6 +323,13 @@ type CheckNodes struct {
 	Regex              *regexp.Regex
 	DelimiterRegex     map[string]*regexp.Regex
 	regexMemoKey       string
+	// valueMemoKey marks an equality OR-check whose candidate list is a
+	// compile-time constant shared with at least one sibling check.
+	valueMemoKey string
+	// valueLowerSet holds the ASCII case-folded form of a large static equality
+	// list. EQU/NCS_EQU compare with strings.EqualFold; when both sides are ASCII
+	// that is exactly an ASCII case fold, so one lookup replaces a full scan.
+	valueLowerSet map[string]struct{}
 
 	Plugin     *plugin.Plugin
 	PluginArgs []*PluginArg
@@ -333,6 +344,12 @@ type PluginArg struct {
 
 	Value     interface{}
 	RealValue interface{}
+
+	// KeyList is Value split into path segments for a field reference (Type 1).
+	// The rule's arguments are fixed after parsing, so the split is computed
+	// once. It stays nil for arguments built at runtime; callers then fall back
+	// to splitting Value on use.
+	KeyList []string
 }
 
 // Threshold defines aggregation and counting logic for a rule.
@@ -419,7 +436,7 @@ type Modify struct {
 // Mask replaces an existing field or the text matched by a compiled pattern.
 type Mask struct {
 	FieldPath   []string
-	Pattern     *regexpgo.Regexp
+	Pattern     *regexp.Regex
 	Replacement string
 }
 
@@ -2332,6 +2349,7 @@ func parseValue(s string) (*PluginArg, error) {
 	// Also supports escaped characters with backslash (e.g., conn.id\.resp_h)
 	if matched, _ := regexpgo.MatchString(`^[a-zA-Z_][a-zA-Z0-9_.\\]*$`, s); matched {
 		res.Value = s
+		res.KeyList = common.StringToList(s)
 		res.Type = 1
 		return &res, nil
 	}
@@ -2437,6 +2455,8 @@ func RulesetBuild(ruleset *Ruleset) error {
 
 			// Sort check nodes for optimization
 			checklist.CheckNodes = sortCheckNodes(checklist.CheckNodes)
+			// Node order is final here, so the condition can be indexed.
+			checklist.compileIndexedCondition()
 			// Update the checklist in the map
 			rule.ChecklistMap[id] = checklist
 		}
@@ -2992,6 +3012,7 @@ func RulesetBuild(ruleset *Ruleset) error {
 	}
 
 	markRepeatedChecklistRegexes(ruleset.Rules)
+	markRepeatedEqualityLists(ruleset.Rules)
 
 	// Initialize regex result cache
 	if ruleset.RegexResultCache == nil {
@@ -3001,27 +3022,173 @@ func RulesetBuild(ruleset *Ruleset) error {
 	return nil
 }
 
-// Mark only static regex checks that can benefit from reuse within one event.
-func markRepeatedChecklistRegexes(rules []Rule) {
-	first := make(map[string]*CheckNodes)
+// walkChecks visits every check node of a ruleset. Checks held by value in
+// rule.CheckMap are written back, so callers may mutate the node they receive.
+func walkChecks(rules []Rule, fn func(*CheckNodes)) {
 	for _, rule := range rules {
 		for _, checklist := range rule.ChecklistMap {
 			for i := range checklist.CheckNodes {
-				node := &checklist.CheckNodes[i]
-				if node.Regex == nil || node.Logic != "" {
-					continue
-				}
-				// XML field paths and pattern literals cannot contain a NUL.
-				key := "\x00regex\x00" + strings.TrimSpace(node.Field) + "\x00" + node.Value
-				if previous := first[key]; previous != nil {
-					previous.regexMemoKey = key
-					node.regexMemoKey = key
-				} else {
-					first[key] = node
-				}
+				fn(&checklist.CheckNodes[i])
 			}
 		}
+		// Standalone checks run through the same node executor and share the
+		// per-event cache, so they join the same grouping.
+		for id, checkNode := range rule.CheckMap {
+			fn(&checkNode)
+			rule.CheckMap[id] = checkNode
+		}
 	}
+}
+
+// markRepeatedChecks stamps a shared memo slot on every group of checks that ask
+// the same compile-time question. group reports the grouping key; a group of one
+// is never stamped, because it would pay for a lookup and save nothing.
+//
+// Two passes: the first only counts groups (nothing is mutated while the map
+// values are still being read), the second stamps slots. Nothing holds a pointer
+// across a map write-back, because rule.CheckMap stores checks by value.
+func markRepeatedChecks(rules []Rule, kind string, group func(*CheckNodes) (string, bool)) func(*CheckNodes) string {
+	counts := make(map[string]int)
+	order := make([]string, 0, 8)
+	walkChecks(rules, func(node *CheckNodes) {
+		key, ok := group(node)
+		if !ok {
+			return
+		}
+		if counts[key] == 0 {
+			order = append(order, key)
+		}
+		counts[key]++
+	})
+
+	// Slots are assigned in first-encounter order so a rebuild is deterministic.
+	slot := make(map[string]string, len(order))
+	for _, key := range order {
+		if counts[key] > 1 {
+			slot[key] = memoSlotKey(kind, len(slot)+1)
+		}
+	}
+
+	return func(node *CheckNodes) string {
+		if key, ok := group(node); ok {
+			return slot[key]
+		}
+		return ""
+	}
+}
+
+// Mark only static regex checks that can benefit from reuse within one event.
+//
+// Checks that apply the same static pattern to the same field share one memo
+// slot. The slot is rendered as a compact key, so a memo lookup hashes a few
+// bytes instead of the whole field path plus pattern.
+func markRepeatedChecklistRegexes(rules []Rule) {
+	slots := markRepeatedChecks(rules, "regex", func(node *CheckNodes) (string, bool) {
+		if node.Regex == nil || node.Logic != "" {
+			return "", false
+		}
+		return "regex\x00" + strings.TrimSpace(node.Field) + "\x00" + node.Value, true
+	})
+	walkChecks(rules, func(node *CheckNodes) { node.regexMemoKey = slots(node) })
+}
+
+// Mark equality OR-checks whose candidate list is a compile-time constant and
+// shared with a sibling. Such a check re-scans the whole list for every rule
+// that restates it; one slot per distinct question answers them all.
+//
+// Type, field, delimiter and candidate list all take part in the key: any of
+// them changing the answer means the checks are not interchangeable.
+func markRepeatedEqualityLists(rules []Rule) {
+	eligible := func(node *CheckNodes) (string, bool) {
+		if node.Type != "EQU" && node.Type != "NCS_EQU" {
+			return "", false
+		}
+		if node.Logic != "OR" || len(node.DelimiterFieldList) == 0 {
+			return "", false
+		}
+		for _, candidate := range node.DelimiterFieldList {
+			if hasFromRawPrefix(candidate) {
+				return "", false
+			}
+		}
+		return "value\x00" + node.Type + "\x00" + strings.TrimSpace(node.Field) +
+			"\x00" + strings.Join(node.DelimiterFieldList, "\x00"), true
+	}
+	slots := markRepeatedChecks(rules, "value", eligible)
+	walkChecks(rules, func(node *CheckNodes) {
+		node.valueMemoKey = slots(node)
+		node.valueLowerSet = staticLowerSet(node)
+	})
+}
+
+// staticLowerSet precomputes an ASCII case-folded lookup for a large static
+// equality list, or nil when the list is small, dynamic, or contains non-ASCII.
+//
+// EQU and NCS_EQU both compare with strings.EqualFold. When the field and the
+// candidates are all ASCII, fold equality is exactly ASCII case folding, so the
+// lookup and the scan agree on every input.
+func staticLowerSet(node *CheckNodes) map[string]struct{} {
+	if node.Type != "EQU" && node.Type != "NCS_EQU" {
+		return nil
+	}
+	if node.Logic != "OR" || len(node.DelimiterFieldList) < 8 {
+		return nil
+	}
+	set := make(map[string]struct{}, len(node.DelimiterFieldList))
+	for _, candidate := range node.DelimiterFieldList {
+		if hasFromRawPrefix(candidate) || !isASCIIString(candidate) {
+			return nil
+		}
+		set[asciiLowerString(candidate)] = struct{}{}
+	}
+	return set
+}
+
+// memoSlotKey renders the event-cache key for one slot. Keys live in the same
+// map as the "_$" value entries, so they keep a NUL prefix that no field path
+// can produce.
+func memoSlotKey(kind string, slot int) string {
+	return "\x00" + kind + "\x00" + strconv.Itoa(slot)
+}
+
+// compileIndexedCondition pre-resolves every reference in the condition to a
+// slice position, so evaluation indexes a bool slice instead of hashing node
+// IDs. Results must be collected in the order used here: check nodes first,
+// then thresholds. Duplicate IDs make that mapping ambiguous, so they keep the
+// map path. Must run after node order is final.
+func (cl *Checklist) compileIndexedCondition() {
+	ast := cl.ConditionAST
+	if ast == nil || ast.ExprAST == nil {
+		return
+	}
+	ast.IndexedIDs = nil
+	ast.IndexedExpr = nil
+
+	ids := make([]string, 0, len(cl.CheckNodes)+len(cl.ThresholdNodes))
+	index := make(map[string]int, cap(ids))
+	for i := range cl.CheckNodes {
+		id := cl.CheckNodes[i].ID
+		if _, duplicate := index[id]; duplicate {
+			return
+		}
+		index[id] = len(ids)
+		ids = append(ids, id)
+	}
+	for i := range cl.ThresholdNodes {
+		id := cl.ThresholdNodes[i].ID
+		if id == "" {
+			id = fmt.Sprintf("threshold_%d", i)
+		}
+		if _, duplicate := index[id]; duplicate {
+			return
+		}
+		index[id] = len(ids)
+		ids = append(ids, id)
+	}
+
+	indexed, _ := indexAST(ast.ExprAST, index)
+	ast.IndexedIDs = ids
+	ast.IndexedExpr = indexed
 }
 
 func (cl *Checklist) compileCondition() error {

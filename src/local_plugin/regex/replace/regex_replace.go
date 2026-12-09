@@ -2,8 +2,16 @@ package replace
 
 import (
 	"fmt"
-	"regexp"
+	"sync/atomic"
+
+	rure "github.com/BurntSushi/rure-go"
+
+	"AgentSmith-HUB/common"
 )
+
+// Most calls use the same rule literal. Retain one compiled pattern so
+// event-supplied patterns cannot grow the cache.
+var lastPattern atomic.Pointer[rure.Regex]
 
 // Eval replaces text matching a regular expression pattern with a replacement string.
 // Supports capture group references in replacement (e.g., $1, $2).
@@ -21,13 +29,15 @@ func Eval(args ...interface{}) (interface{}, bool, error) {
 		return nil, false, fmt.Errorf("all arguments must be strings")
 	}
 
-	// Compile the regex pattern
-	regex, err := regexp.Compile(pattern)
-	if err != nil {
-		return nil, false, fmt.Errorf("invalid regex pattern: %v", err)
+	regex := lastPattern.Load()
+	if regex == nil || regex.String() != pattern {
+		compiled, err := rure.Compile(pattern)
+		if err != nil {
+			return nil, false, fmt.Errorf("invalid regex pattern: %v", err)
+		}
+		regex = compiled
+		lastPattern.Store(regex)
 	}
 
-	// Replace all matches
-	result := regex.ReplaceAllString(input, replacement)
-	return result, true, nil
+	return common.ReplaceAll(regex, input, replacement), true, nil
 }

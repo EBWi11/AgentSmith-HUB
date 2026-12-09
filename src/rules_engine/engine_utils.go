@@ -139,13 +139,16 @@ func GetPluginRealArgs(args []*PluginArg, data map[string]interface{}, cache map
 			res[i] = v.Value
 		case 1:
 			key := v.Value.(string)
-			keyList := common.StringToList(strings.TrimSpace(key))
+			keyList := v.KeyList
+			if keyList == nil {
+				keyList = common.StringToList(strings.TrimSpace(key))
+			}
 			// Get typed data for field reference
 			if value, ok := GetCheckDataWithTypeFromCache(cache, key, data, keyList); !ok {
 				// If field not found, return empty string
 				res[i] = ""
 			} else {
-				res[i] = convertPluginArgument(value)
+				res[i] = clonePluginContainerArg(convertPluginArgument(value))
 			}
 		case 2:
 			if copiedRawData == nil {
@@ -155,6 +158,28 @@ func GetPluginRealArgs(args []*PluginArg, data map[string]interface{}, cache map
 		}
 	}
 	return res
+}
+
+// clonePluginContainerArg gives a plugin its own copy of a container argument.
+//
+// The engine shares subtrees between the caller's event and every rule's
+// working copy, so a plugin that writes into an argument would otherwise
+// corrupt the event or a sibling rule's result. Scalars are immutable and
+// pass through unchanged.
+func clonePluginContainerArg(value interface{}) interface{} {
+	switch v := value.(type) {
+	case map[string]interface{}, []interface{}:
+		return common.MapDeepCopyAction(v)
+	case []string:
+		return append([]string(nil), v...)
+	case map[string]string:
+		cloned := make(map[string]string, len(v))
+		for key, item := range v {
+			cloned[key] = item
+		}
+		return cloned
+	}
+	return value
 }
 
 func getRuleValueFromRaw(cache map[string]common.CheckCoreCache, checkKey string, data map[string]interface{}) (string, bool) {
@@ -489,6 +514,33 @@ func NOTNULL(data string, _ string) (res bool, hitData string) {
 	} else {
 		return true, data
 	}
+}
+
+// isASCIIString reports whether every byte is ASCII. Fold-equality between two
+// ASCII strings is exactly ASCII case folding.
+func isASCIIString(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
+}
+
+// asciiLowerString folds A-Z to a-z. The caller must have checked isASCIIString.
+func asciiLowerString(s string) string {
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; c >= 'A' && c <= 'Z' {
+			b := []byte(s)
+			for j := i; j < len(b); j++ {
+				if b[j] >= 'A' && b[j] <= 'Z' {
+					b[j] += 'a' - 'A'
+				}
+			}
+			return string(b)
+		}
+	}
+	return s
 }
 
 func EQU(data string, ruleData string) (res bool, hitData string) {

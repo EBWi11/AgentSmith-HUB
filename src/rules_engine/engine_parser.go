@@ -6,10 +6,11 @@ import (
 	"encoding/xml"
 	"fmt"
 	"io"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+
+	rure "github.com/BurntSushi/rure-go"
 )
 
 // XMLDecoder is a wrapper around xml.Decoder that tracks line numbers
@@ -340,6 +341,7 @@ func ParseRuleset(rawRuleset []byte) (*Ruleset, error) {
 			case "rule":
 				if currentRule != nil {
 					currentRule.HitFields = collectHitFields(currentRule)
+					currentRule.writeExtraCap = ruleWriteExtraCapacity(currentRule)
 					ruleset.Rules = append(ruleset.Rules, *currentRule)
 					currentRule = nil
 				}
@@ -1049,7 +1051,7 @@ func parseMask(element xml.StartElement, decoder *XMLDecoder, elementLine int) (
 			if strings.TrimSpace(attr.Value) == "" {
 				return mask, fmt.Errorf("mask pattern cannot be empty at line %d", elementLine)
 			}
-			pattern, err := regexp.Compile(attr.Value)
+			pattern, err := rure.Compile(attr.Value)
 			if err != nil {
 				return mask, fmt.Errorf("invalid mask pattern at line %d: %w", elementLine, err)
 			}

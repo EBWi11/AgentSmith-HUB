@@ -482,8 +482,18 @@ func (out *Output) reconcileBeforeStart() error {
 
 // enhanceMessageWithProjectNodeSequence adds ProjectNodeSequence and output metadata to the message
 func (out *Output) enhanceMessageWithProjectNodeSequence(msg map[string]interface{}) map[string]interface{} {
-	// Create a deep copy of the original message to avoid concurrent map access issues
-	enhancedMsg := common.MapDeepCopy(msg)
+	// Copy the original message to avoid concurrent map access issues. Build the
+	// copy at its final size: the two extra keys are inserted below, and cloning
+	// to len(msg) first would force the map to grow on almost every event.
+	enhancedMsg := make(map[string]interface{}, len(msg)+2)
+	for key, value := range msg {
+		switch value.(type) {
+		case map[string]interface{}, []interface{}:
+			enhancedMsg[key] = common.MapDeepCopyAction(value)
+		default:
+			enhancedMsg[key] = value
+		}
+	}
 
 	// Add ProjectNodeSequence information
 	enhancedMsg["_hub_project_node_sequence"] = out.ProjectNodeSequence

@@ -146,7 +146,7 @@ func MapDeepCopyAction(m interface{}) interface{} {
 }
 
 func XXHash64(s string) string {
-	hash := xxhash.Sum64([]byte(s))
+	hash := xxhash.Sum64String(s)
 	return strconv.FormatUint(hash, 10)
 }
 

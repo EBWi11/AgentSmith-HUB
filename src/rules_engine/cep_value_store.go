@@ -152,12 +152,15 @@ func (s *PebbleCEPValueStore) GetSnapshot(ref string) (map[string]interface{}, e
 	if raw, ok := s.inflight.Load(ref); ok {
 		val = raw.([]byte)
 	} else {
-		v, closer, err := s.db.Get(dataKey(ref))
+		v, c, err := s.db.Get(dataKey(ref))
 		if err != nil {
 			return nil, err
 		}
-		val = append([]byte(nil), v...)
-		closer.Close()
+		// pebble keeps the value readable until the closer is released, so decode
+		// it in place instead of copying the bytes out first. The closer is
+		// deferred so a panic inside the decoder cannot leak it.
+		defer c.Close()
+		val = v
 	}
 
 	var record pebbleCEPValueRecord

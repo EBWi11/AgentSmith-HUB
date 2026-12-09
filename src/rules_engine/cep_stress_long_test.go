@@ -15,9 +15,16 @@ import (
 // TestCEP_Stress_10Minutes runs a mixed workload for 10 minutes to validate
 // CEP stability/performance under pressure and edge cases.
 //
-// Run with: go test -run TestCEP_Stress_10Minutes -timeout 15m
-// Override duration: CEP_STRESS_DURATION_SECONDS=30 go test -run TestCEP_Stress_10Minutes -timeout 60s
+// It is opt-in: a plain `go test ./rules_engine/` skips it, because a ten
+// minute soak inside the default package run makes the feedback loop useless.
+//
+// Run with: CEP_STRESS_DURATION_SECONDS=600 go test -run TestCEP_Stress_10Minutes -timeout 15m
+// Short run: CEP_STRESS_DURATION_SECONDS=30 go test -run TestCEP_Stress_10Minutes -timeout 60s
 func TestCEP_Stress_10Minutes(t *testing.T) {
+	if os.Getenv("CEP_STRESS_DURATION_SECONDS") == "" {
+		t.Skip("CEP stress soak is opt-in: set CEP_STRESS_DURATION_SECONDS=<seconds>")
+	}
+
 	xml := `<root name="stress" type="DETECTION">
 		<rule id="r_seq" name="login then exfil">
 			<sequence within="6s" group_by="user_id" local_cache="true">
