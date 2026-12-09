@@ -1,0 +1,7 @@
+redis: redis:6379
+redis_password: "hub-demo-redis"
+
+pprof_enable: false
+pprof_port: "0.0.0.0:6060"
+
+simd_enabled: false

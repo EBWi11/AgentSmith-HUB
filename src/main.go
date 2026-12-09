@@ -319,7 +319,8 @@ func main() {
 func traverseComponents(dir, suffix string) []string {
 	var files []string
 	filepath.Walk(dir, func(p string, info os.FileInfo, err error) error {
-		if err == nil && !info.IsDir() && strings.HasSuffix(p, suffix) {
+		if err == nil && !info.IsDir() && strings.HasSuffix(p, suffix) &&
+			!strings.HasPrefix(info.Name(), "._") {
 			files = append(files, p)
 		}
 		return nil

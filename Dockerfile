@@ -1,88 +1,112 @@
-# AgentSmith-HUB Dockerfile
-# Unified image for both leader and follower modes
+# AgentSmith-HUB image: builds the backend and frontend from source.
+#
+# Use compose.dev.yaml to build locally with the same Dockerfile CI publishes.
+#
+#   docker buildx build --platform linux/amd64,linux/arm64 .
+#
+# librure is checked in for both architectures under lib/linux/, so the backend
+# stage needs a C compiler but no Rust toolchain.
 
-FROM alpine:3.24.1
+# syntax=docker/dockerfile:1
 
-# Install runtime dependencies
-RUN apk add --no-cache \
-    ca-certificates \
-    tzdata \
-    libc6-compat \
-    nginx \
-    bash \
-    curl \
-    wget
+# ---------------------------------------------------------------- frontend ---
+FROM --platform=$BUILDPLATFORM node:20-bookworm-slim AS frontend
+WORKDIR /src/web
+COPY web/package.json web/package-lock.json ./
+RUN npm ci
+COPY web/ ./
+# vite's prebuild step copies the user guides into web/public.
+COPY docs/agentsmith-hub-guide.md docs/agentsmith-hub-guide-zh.md /src/docs/
+RUN npm run build
 
-# Create non-root user
-RUN addgroup -g 1000 agentsmith && \
-    adduser -D -s /bin/bash -u 1000 -G agentsmith agentsmith
-
-# Set working directory
-WORKDIR /opt
-
-# Copy and extract the deployment archive
+# ----------------------------------------------------------------- backend ---
+FROM --platform=$BUILDPLATFORM golang:1.27.1-bookworm AS backend
+ARG BUILDARCH
 ARG TARGETARCH
-RUN rm -f agentsmith-hub* 2>/dev/null || true
-COPY agentsmith-hub-*.tar.gz ./
-RUN echo "=== STEP 1: Extract tar.gz ===" && \
-    tar -xzf agentsmith-hub-${TARGETARCH}.tar.gz && \
-    echo "=== STEP 2: Check extracted structure ===" && \
-    ls -la && \
-    echo "=== STEP 3: Check agentsmith-hub directory ===" && \
-    ls -la agentsmith-hub/ && \
-    echo "=== STEP 4: Remove tar.gz ===" && \
-    rm agentsmith-hub-*.tar.gz && \
-    echo "=== STEP 5: Final structure ===" && \
-    ls -la && \
-    chmod +x ./agentsmith-hub/agentsmith-hub
+ARG GIT_COMMIT=unknown
 
-# Ensure startup scripts are executable
-RUN chmod +x ./agentsmith-hub/start.sh ./agentsmith-hub/stop.sh
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends gcc libc6-dev \
+    && if [ "$BUILDARCH/$TARGETARCH" = "amd64/arm64" ]; then \
+        apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross; \
+    elif [ "$BUILDARCH/$TARGETARCH" = "arm64/amd64" ]; then \
+        apt-get install -y --no-install-recommends gcc-x86-64-linux-gnu libc6-dev-amd64-cross; \
+    fi \
+    && rm -rf /var/lib/apt/lists/*
 
-# Create docker-entrypoint.sh with frontend and backend
-RUN echo '#!/bin/bash' > ./docker-entrypoint.sh && \
-    echo 'set -e' >> ./docker-entrypoint.sh && \
-    echo '' >> ./docker-entrypoint.sh && \
-    echo '# Start nginx for frontend' >> ./docker-entrypoint.sh && \
-    echo 'nginx -g "daemon off;" &' >> ./docker-entrypoint.sh && \
-    echo '' >> ./docker-entrypoint.sh && \
-    echo '# Start backend' >> ./docker-entrypoint.sh && \
-    echo 'if [ "$MODE" = "follower" ]; then' >> ./docker-entrypoint.sh && \
-    echo '  exec ./agentsmith-hub/start.sh --follower' >> ./docker-entrypoint.sh && \
-    echo 'else' >> ./docker-entrypoint.sh && \
-    echo '  exec ./agentsmith-hub/start.sh' >> ./docker-entrypoint.sh && \
-    echo 'fi' >> ./docker-entrypoint.sh && \
-    chmod +x ./docker-entrypoint.sh
+WORKDIR /src/src
+COPY src/go.mod src/go.sum ./
+RUN go mod download
+COPY src/ ./
+COPY lib/linux/ /src/lib/linux/
+COPY VERSION /src/VERSION
 
-# Create necessary directories
-RUN mkdir -p /tmp/hub_logs /var/lib/nginx/html /var/log/nginx
+RUN set -eux; \
+    version=$(tr -d '\n\r ' < /src/VERSION); \
+    build_time=$(date -u '+%Y-%m-%d %H:%M:%S UTC'); \
+    case "$BUILDARCH/$TARGETARCH" in \
+        amd64/arm64) export CC=aarch64-linux-gnu-gcc ;; \
+        arm64/amd64) export CC=x86_64-linux-gnu-gcc GOAMD64=v1 ;; \
+        amd64/amd64) export CC=gcc GOAMD64=v1 ;; \
+        arm64/arm64) export CC=gcc ;; \
+        *) echo "Unsupported build/target architecture: $BUILDARCH/$TARGETARCH" >&2; exit 1 ;; \
+    esac; \
+    CGO_ENABLED=1 GOOS=linux GOARCH="$TARGETARCH" \
+    CGO_LDFLAGS="-L/src/lib/linux/$TARGETARCH -lrure -Wl,-rpath,\$ORIGIN/lib" \
+    go build -trimpath \
+        -ldflags "-s -w -X 'main.Version=$version' -X 'main.BuildTime=$build_time' -X 'main.GitCommit=$GIT_COMMIT'" \
+        -o /out/agentsmith-hub
 
-# Configure nginx (nginx.conf is now available from the extracted archive)
-RUN cp agentsmith-hub/nginx/nginx.conf /etc/nginx/nginx.conf
+# ----------------------------------------------------------------- runtime ---
+# Debian rather than Alpine: the backend links against glibc and librure needs
+# libgcc_s, which the musl image cannot satisfy through libc6-compat.
+FROM debian:bookworm-slim
+ARG TARGETARCH
 
-# Set proper ownership
-RUN chown -R agentsmith:agentsmith /opt/agentsmith-hub /tmp/hub_logs /var/lib/nginx /var/log/nginx /etc/nginx/nginx.conf
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        ca-certificates \
+        tzdata \
+        nginx \
+        curl \
+        wget \
+        libgcc-s1 \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd -g 1000 agentsmith \
+    && useradd -u 1000 -g agentsmith -m -s /bin/bash agentsmith
 
-# Set environment variables
-ENV CONFIG_ROOT=/opt/agentsmith-hub/config
-ENV LOG_LEVEL=info
-ENV NODE_ID=default
-ENV MODE=leader
-ENV SIMD_ENABLED=false
-ENV GOEXPERIMENT=greenteagc
-
-# Expose ports
-EXPOSE 8080 80
-
-# Health check
-HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
-    CMD wget --no-verbose --tries=1 --spider http://localhost:8080/ping || exit 1
-
-# Switch to non-root user
-USER agentsmith
-
-# Copy LICENSE file into the image
+WORKDIR /opt/agentsmith-hub
+COPY --from=backend /out/agentsmith-hub ./agentsmith-hub
+COPY --from=backend /src/lib/linux/${TARGETARCH}/ ./lib/
+COPY --from=frontend /src/web/dist ./web/
+COPY config ./config/
+COPY demo/config/ ./demo-config/
+COPY docker/nginx.conf /etc/nginx/nginx.conf
+COPY docker/entrypoint.sh /usr/local/bin/entrypoint.sh
 COPY LICENSE /opt/LICENSE
 
-# Default command
-ENTRYPOINT ["./docker-entrypoint.sh"]
+RUN chmod +x ./agentsmith-hub /usr/local/bin/entrypoint.sh \
+    && mkdir -p /tmp/hub_logs /var/log/hub_logs \
+        /var/lib/nginx/tmp/client_body \
+        /var/lib/nginx/tmp/proxy \
+        /var/lib/nginx/tmp/fastcgi \
+        /var/lib/nginx/tmp/uwsgi \
+        /var/lib/nginx/tmp/scgi \
+        /var/log/nginx \
+    && chown -R agentsmith:agentsmith /opt/agentsmith-hub /tmp/hub_logs /var/log/hub_logs /var/lib/nginx /var/log/nginx /etc/nginx
+
+ENV CONFIG_ROOT=/opt/agentsmith-hub/config \
+    MODE=leader \
+    SIMD_ENABLED=false \
+    GOEXPERIMENT=greenteagc \
+    LD_LIBRARY_PATH=/opt/agentsmith-hub/lib
+
+EXPOSE 8080 80
+
+HEALTHCHECK --interval=5s --timeout=3s --start-period=20s --retries=8 \
+    CMD curl -fsS --max-time 2 http://127.0.0.1/ping | grep -qx pong && \
+        curl -fsS --max-time 2 -o /dev/null http://127.0.0.1/
+
+USER agentsmith
+
+ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]

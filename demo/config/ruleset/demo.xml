@@ -1,0 +1,30 @@
+<root type="DETECTION" name="demo">
+  <rule id="auth_failure" name="Failed SSH authentication">
+    <checklist condition="auth_error">
+      <check id="auth_error" type="REGEX" field="message">Failed password|authentication failure|FAILED LOGIN|Illegal user</check>
+    </checklist>
+    <append field="signal">auth_failure</append>
+    <append field="severity">high</append>
+    <mask field="message" pattern="\b(?:[0-9]{1,3}\.){3}[0-9]{1,3}\b">[IP]</mask>
+  </rule>
+
+  <rule id="auth_success" name="Successful SSH authentication">
+    <checklist condition="not auth_error and auth_success">
+      <check id="auth_error" type="REGEX" field="message">Failed password|authentication failure|FAILED LOGIN|Illegal user</check>
+      <check id="auth_success" type="REGEX" field="message">Accepted (?:password|publickey)</check>
+    </checklist>
+    <append field="signal">auth_success</append>
+    <append field="severity">info</append>
+    <mask field="message" pattern="\b(?:[0-9]{1,3}\.){3}[0-9]{1,3}\b">[IP]</mask>
+  </rule>
+
+  <rule id="other" name="Everything else">
+    <checklist condition="not auth_error and not auth_success">
+      <check id="auth_error" type="REGEX" field="message">Failed password|authentication failure|FAILED LOGIN|Illegal user</check>
+      <check id="auth_success" type="REGEX" field="message">Accepted (?:password|publickey)</check>
+    </checklist>
+    <append field="signal">other</append>
+    <append field="severity">info</append>
+    <mask field="message" pattern="\b(?:[0-9]{1,3}\.){3}[0-9]{1,3}\b">[IP]</mask>
+  </rule>
+</root>

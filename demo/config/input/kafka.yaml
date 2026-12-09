@@ -1,0 +1,7 @@
+type: kafka
+kafka:
+  brokers:
+    - "kafka:9092"
+  topic: "hub-demo-logs"
+  group: "hub-demo"
+  offset_reset: "earliest"

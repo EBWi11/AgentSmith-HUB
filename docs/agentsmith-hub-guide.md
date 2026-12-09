@@ -628,6 +628,26 @@ In this setup, the agent has access to both knowledge (rules engine reference do
 
 ## 🔧 Part 2: Basic Operating Instructions
 
+### 2.0 Quick Start (Docker Compose)
+
+Run this from a repository checkout with Docker Compose v2. Compose pulls the prebuilt HUB image, Redis and a single-node Kafka broker.
+
+```bash
+docker compose up -d
+docker compose wait demo-start
+```
+
+Open <http://127.0.0.1> and sign in with `demo-token`, or set `HUB_TOKEN` to use a different token. The first startup creates `hub-demo-logs` and `hub-demo-out`, seeds six events and starts the `demo` project. The project classifies SSH login messages and masks IPv4 addresses in the `message` field.
+
+```bash
+docker compose logs hub
+./demo/produce.sh 50
+```
+
+The UI, API and Kafka ports bind to loopback. Remap them with `HUB_HTTP_PORT`, `HUB_API_PORT` and `HUB_KAFKA_PORT`. Configuration, Redis state and Kafka data persist across `docker compose down` and `docker compose up -d`. Use `docker compose down -v` to delete them and reset the demo.
+
+The default HUB image is `ghcr.io/ebwi11/agentsmith-hub:latest`. Set `HUB_IMAGE` to a published version for a repeatable deployment. Developers can build the image from source with `docker compose -f compose.yaml -f compose.dev.yaml up -d --build`.
+
 ### 2.1 Temporary and Official Files
 
 When you click + (New Component) or double-click a component (Edit Existing Component), it will enter the editing mode of the component, you need to pay attention to the fact that when you save in the editing mode (click Save or use Cmd+S shortcut), it will not be directly saved as an official component, it will be saved as a temporary file, and if you need to make it a component that can be used, you need to do Apply after configuration review in Setting -> Push Changes. If you want to become a real component that can be used, you need to review the configuration in Setting -> Push Changes and then Apply.

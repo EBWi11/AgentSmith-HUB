@@ -243,7 +243,33 @@ Measured on the public [Loghub Linux corpus](https://zenodo.org/records/8196385/
 
 CPU used is cgroup CPU-seconds divided by wall time against the 2 allocated CPUs. Absolute rates depend on the host; the [performance report](docs/performance-testing-report.md) records the hardware, the full rule text, the fixture statistics, the digests of every input, and the harness used to reproduce the numbers.
 
+## Quick start with Docker Compose
+
+From a repository checkout with Docker Compose v2, start Redis, Kafka and the prebuilt HUB image from GHCR.
+
+```bash
+docker compose up -d
+docker compose wait demo-start
+```
+
+Open <http://127.0.0.1> and sign in with `demo-token`, or the value you set in `HUB_TOKEN`. The first start creates both Kafka topics, seeds six events and starts the `demo` project. The project classifies events, masks IPv4 addresses in `message`, and prints the result.
+
+```bash
+docker compose logs hub
+./demo/produce.sh 50
+```
+
+The UI, API and Kafka ports bind to loopback. Change their host ports with `HUB_HTTP_PORT`, `HUB_API_PORT` and `HUB_KAFKA_PORT`. Compose keeps the HUB configuration, Redis state and Kafka data in named volumes. `docker compose down` preserves the volumes. Use `docker compose down -v` only to reset all three.
+
+The default HUB image uses `latest`. For repeatable deployments, set `HUB_IMAGE=ghcr.io/ebwi11/agentsmith-hub:<release-tag>` to a published version. If the package is private, sign in to `ghcr.io` with an account that can pull it. To build from your checkout, use the development override.
+
+```bash
+docker compose -f compose.yaml -f compose.dev.yaml up -d --build
+```
+
 ## Deployment
+
+A prebuilt image is published to `ghcr.io/ebwi11/agentsmith-hub` (`latest` on the default branch, version tags for releases) for `linux/amd64` and `linux/arm64`. Use the Compose development override above to build from source.
 
 1. Download and extract the release archive to `/opt/agentsmith-hub`
 2. Copy the config folder: `cp -r /opt/agentsmith-hub/config /opt/hub_config`
@@ -271,6 +297,7 @@ CPU used is cgroup CPU-seconds divided by wall time against the 2 allocated CPUs
 
 - [Complete Guide](docs/agentsmith-hub-guide.md) | [Guide (Chinese)](docs/agentsmith-hub-guide-zh.md)
 - [Performance Testing Report](docs/performance-testing-report.md)
+- [Docker Compose demo](compose.yaml) — the stack definition and its [demo configuration](demo/config)
 
 ## License
 

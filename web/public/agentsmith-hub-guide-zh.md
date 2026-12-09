@@ -623,6 +623,26 @@ timeout: 60s
 
 ## 🔧 第二部分：基本操作指南
 
+### 2.0 快速体验（Docker Compose）
+
+安装 Docker Compose v2 后，在仓库目录中运行。Compose 会拉取预构建的 HUB、Redis 和单节点 Kafka 镜像。
+
+```bash
+docker compose up -d
+docker compose wait demo-start
+```
+
+打开 <http://127.0.0.1>，用 `demo-token` 登录，也可以通过 `HUB_TOKEN` 自定义 Token。首次启动会创建 `hub-demo-logs` 和 `hub-demo-out`，写入 6 条样例并启动 `demo` 项目。演示规则会分类 SSH 登录事件，并把 `message` 中的 IPv4 地址遮盖成 `[IP]`。
+
+```bash
+docker compose logs hub
+./demo/produce.sh 50
+```
+
+UI、API 和 Kafka 默认只监听本机。通过 `HUB_HTTP_PORT`、`HUB_API_PORT`、`HUB_KAFKA_PORT` 修改宿主机端口。运行 `docker compose down` 后，配置、Redis 状态和 Kafka 数据仍会保留。需要清空并重置演示时使用 `docker compose down -v`。
+
+默认 HUB 镜像为 `ghcr.io/ebwi11/agentsmith-hub:latest`。常驻使用可将 `HUB_IMAGE` 设为已发布的固定版本。开发者可以用 `docker compose -f compose.yaml -f compose.dev.yaml up -d --build` 从源码构建。
+
 ### 2.1 临时文件和正式文件
 
 当点击+（新建组件）或者双击组件后（编辑已有组件）会进入针对组件的编辑模式，需要注意在编辑模式下保存（点击 Save 或者使用 Cmd+S 快捷键），都不会直接保存为正式组件，而是会通过临时文件的方式进行保存，如果需要成为真正可以被使用的组件，需要在 Setting -> Push Changes 进行配置 Review 后进行 Apply。

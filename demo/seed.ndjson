@@ -1,0 +1,6 @@
+{"message":"Jun  9 06:06:20 web01 sshd[1234]: Failed password for root from 203.0.113.9 port 4242 ssh2","src_ip":"203.0.113.9","host":"web01"}
+{"message":"Jun  9 06:06:21 web01 sshd[1235]: Failed password for invalid user admin from 198.51.100.23 port 51515 ssh2","src_ip":"198.51.100.23","host":"web01"}
+{"message":"Jun  9 06:06:22 web01 sshd[1236]: Accepted publickey for deploy from 10.0.0.14 port 40022 ssh2","src_ip":"10.0.0.14","host":"web01"}
+{"message":"Jun  9 06:06:23 web01 kernel: eth0 link up, 1000 Mbps","host":"web01"}
+{"message":"Jun  9 06:06:24 db01 sshd[8841]: authentication failure; logname= uid=0 euid=0 ruser= rhost=192.0.2.77","src_ip":"192.0.2.77","host":"db01"}
+{"message":"Jun  9 06:06:25 web01 cron[9001]: (root) CMD (run-parts /etc/cron.hourly)","host":"web01"}
