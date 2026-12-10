@@ -162,7 +162,12 @@
         </div>
       </div>
 
-      <ProjectTopologyPanel :projects="orderedProjects" :loading="loading.projects" :loaded="projectsLoaded" />
+      <ProjectTopologyPanel
+        :projects="orderedProjects"
+        :project-traffic="projectTraffic"
+        :loading="loading.projects"
+        :loaded="projectsLoaded"
+      />
 
       <div class="dashboard-grid workloads-grid" :class="{ 'workloads-grid-single': !llmAvailable }">
         <section class="workspace-panel" aria-labelledby="plugins-heading" :aria-busy="loading.stats">
@@ -396,6 +401,8 @@ const orderedProjects = computed(() =>
     projectPriority(a) - projectPriority(b) || a.id.localeCompare(b.id)
   )
 )
+
+const projectTraffic = computed(() => messageData.value.data?.project_breakdown ?? messageData.value.project_breakdown ?? {})
 
 const projectRows = computed(() => {
   const visibleProjects = showAllProjects.value ? orderedProjects.value : orderedProjects.value.slice(0, overviewRowLimit)

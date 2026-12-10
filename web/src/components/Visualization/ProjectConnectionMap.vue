@@ -9,25 +9,39 @@
       :style="{ height: `${height}px` }"
     >
       <defs>
-        <marker :id="arrowId" markerWidth="7" markerHeight="7" refX="5" refY="3.5" orient="auto">
-          <path class="constellation-arrow" d="M1 1 L5 3.5 L1 6" />
+        <marker
+          v-for="state in ['running', 'idle']"
+          :key="state"
+          :id="`${arrowId}-${state}`"
+          markerWidth="7" markerHeight="7" refX="5" refY="3.5" orient="auto"
+        >
+          <path class="constellation-arrow" :class="{ 'is-idle': state === 'idle' }" d="M1 1 L5 3.5 L1 6" />
         </marker>
       </defs>
-      <g class="constellation-orbit" :class="{ 'orbit-paused': paused }">
+      <g>
         <path
           v-for="edge in layout.edges"
           :key="edge.id"
           :d="edge.path"
           class="constellation-edge"
-          :class="{ 'is-related': related.edges.has(edge.id), 'is-muted': activeNode && !related.edges.has(edge.id) }"
-          :marker-end="related.edges.has(edge.id) ? `url(#${arrowId})` : undefined"
+          :class="{
+            'is-idle': !edge.running,
+            'is-related': related.edges.has(edge.id),
+            'is-muted': activeNode && !related.edges.has(edge.id)
+          }"
+          :style="{ '--edge-width': `${edge.strokeWidth}px` }"
+          :marker-end="related.edges.has(edge.id) ? `url(#${arrowId}-${edge.running ? 'running' : 'idle'})` : undefined"
         />
         <RouterLink v-for="node in layout.nodes" :key="node.id" :to="node.route" custom v-slot="{ href, navigate }">
           <a
             :href="href"
             class="constellation-node"
             :data-kind="node.type"
-            :class="{ 'is-related': related.nodes.has(node.id), 'is-muted': activeNode && !related.nodes.has(node.id) }"
+            :class="{
+              'is-running': node.running,
+              'is-related': related.nodes.has(node.id),
+              'is-muted': activeNode && !related.nodes.has(node.id)
+            }"
             :aria-label="node.name"
             :transform="`translate(${node.x} ${node.y})`"
             @click="navigate"
@@ -57,9 +71,6 @@
           <span aria-hidden="true"></span>{{ kind.label }}
         </li>
       </ul>
-      <button class="constellation-motion" type="button" @click="paused = !paused">
-        {{ paused ? 'Resume motion' : 'Pause motion' }}
-      </button>
     </figcaption>
   </figure>
 </template>
@@ -76,11 +87,10 @@ const kinds = {
   OUTPUT: { label: 'Output', route: 'OutputDetail' }
 }
 
-const arrowId = `${useId()}-orbit-arrow`
+const arrowId = `${useId()}-connection-arrow`
 const canvas = ref(null)
 const width = ref(800)
-const height = computed(() => width.value < 480 ? 166 : 190)
-const paused = ref(false)
+const height = computed(() => width.value < 480 ? 183 : 209)
 const hoveredNode = ref(null)
 const focusedNode = ref(null)
 
@@ -98,8 +108,18 @@ const network = computed(() => {
   const edges = new Map()
 
   for (const graph of props.graphs) {
-    for (const node of graph.nodes) nodes.set(node.id, node)
-    for (const edge of graph.edges) edges.set(edge.id, edge)
+    const inputCount = graph.running ? Math.max(0, Number(graph.inputCount) || 0) : 0
+    for (const node of graph.nodes) {
+      nodes.set(node.id, { ...node, running: graph.running || nodes.get(node.id)?.running })
+    }
+    for (const edge of graph.edges) {
+      const previous = edges.get(edge.id)
+      edges.set(edge.id, {
+        ...edge,
+        running: graph.running || previous?.running,
+        inputCount: (previous?.inputCount ?? 0) + inputCount
+      })
+    }
   }
 
   return { nodes: [...nodes.values()], edges: [...edges.values()] }
@@ -176,7 +196,10 @@ const layout = computed(() => {
       end.x -= 5 * (end.x - beforeEnd.x) / distance
       end.y -= 5 * (end.y - beforeEnd.y) / distance
     }
-    return { ...edge, path: `M ${positions.map(({ x, y }) => `${x.toFixed(1)} ${y.toFixed(1)}`).join(' L ')}` }
+    // Daily input counts span several orders of magnitude. Cap the visual difference at half a pixel.
+    const magnitude = Math.max(0, Math.log10(Math.max(1, edge.inputCount)) - 3)
+    const strokeWidth = 1 + Math.min(.5, magnitude * .125)
+    return { ...edge, strokeWidth, path: `M ${positions.map(({ x, y }) => `${x.toFixed(1)} ${y.toFixed(1)}`).join(' L ')}` }
   })
 
   return { nodes, edges }
@@ -213,22 +236,6 @@ const related = computed(() => {
   overflow: hidden;
 }
 
-.constellation-orbit {
-  transform-origin: 50% 50%;
-  animation: constellation-orbit 52s ease-in-out infinite;
-}
-
-@keyframes constellation-orbit {
-  0%, 100% { transform: rotate(-2.7deg) scaleX(.96); }
-  50% { transform: rotate(2.7deg) scaleX(1.02); }
-}
-
-.constellation-canvas:hover .constellation-orbit,
-.constellation-canvas:focus-within .constellation-orbit,
-.constellation-orbit.orbit-paused {
-  animation-play-state: paused;
-}
-
 .constellation-edge, .constellation-arrow {
   fill: none;
   stroke: #869ebd;
@@ -238,7 +245,11 @@ const related = computed(() => {
   vector-effect: non-scaling-stroke;
 }
 
-.constellation-edge.is-related, .constellation-arrow { stroke: #356bb4; stroke-width: 1.7; }
+.constellation-edge { stroke-width: var(--edge-width); }
+.constellation-edge.is-idle { stroke: #a0a9b6; }
+.constellation-edge.is-related { stroke-width: calc(var(--edge-width) + .35px); }
+.constellation-edge.is-related, .constellation-arrow { stroke: #356bb4; }
+.constellation-edge.is-idle.is-related, .constellation-arrow.is-idle { stroke: #697586; }
 .constellation-edge.is-muted { opacity: .25; }
 
 .constellation { --node-color: #536f94; }
@@ -263,12 +274,22 @@ const related = computed(() => {
 .constellation-node.is-muted { opacity: .38; }
 .constellation-node:focus-visible .node-halo { opacity: 1; fill: none; stroke: #356bb4; }
 
+@media (prefers-reduced-motion: no-preference) {
+  .constellation-node.is-running:not(.is-related, .is-muted) .node-halo {
+    animation: node-breathe 5.6s ease-in-out infinite;
+    animation-delay: var(--breath-delay, 0s);
+  }
+
+  .constellation-node:nth-of-type(3n + 1) { --breath-delay: -1.8s; }
+  .constellation-node:nth-of-type(3n + 2) { --breath-delay: -3.7s; }
+
+  @keyframes node-breathe {
+    0%, 100% { opacity: .08; }
+    50% { opacity: .28; }
+  }
+}
+
 .constellation-caption {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px 14px;
   padding: 0 16px 9px;
   color: var(--workspace-muted);
   font-size: .72rem;
@@ -285,21 +306,4 @@ const related = computed(() => {
 
 .constellation-caption li { display: flex; align-items: center; gap: 5px; }
 .constellation-caption li span { width: 6px; height: 6px; border-radius: 50%; background: var(--node-color); }
-
-.constellation-motion {
-  min-height: 24px;
-  padding: 0 6px;
-  border-radius: 4px;
-}
-
-.constellation-motion:hover { color: var(--workspace-link); background: #eaf1fb; }
-
-@media (prefers-reduced-motion: reduce) {
-  .constellation-orbit { animation: none; }
-  .constellation-motion { display: none; }
-}
-
-@media (pointer: coarse) {
-  .constellation-motion { min-height: 44px; }
-}
 </style>

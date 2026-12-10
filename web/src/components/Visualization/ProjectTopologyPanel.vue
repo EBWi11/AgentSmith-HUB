@@ -26,6 +26,7 @@ import ProjectConnectionMap from './ProjectConnectionMap.vue'
 
 const props = defineProps({
   projects: { type: Array, required: true },
+  projectTraffic: { type: Object, required: true },
   loading: Boolean,
   loaded: Boolean
 })
@@ -38,13 +39,16 @@ watch(() => props.projects, projects => {
 const projectGraphs = computed(() => new Map(props.projects.map(project => [
   project.id, {
     ...parseProjectGraph(project.applied_raw ?? project.raw),
+    id: project.id,
+    running: project.status === 'running',
     draft: project.hasTemp && project.applied_raw == null
   }
 ])))
-const visibleGraphs = computed(() => selectedProjectId.value && projectGraphs.value.has(selectedProjectId.value)
-  ? [projectGraphs.value.get(selectedProjectId.value)]
-  : [...projectGraphs.value.values()]
-)
+const visibleGraphs = computed(() => {
+  const selected = projectGraphs.value.get(selectedProjectId.value)
+  const graphs = selected ? [selected] : [...projectGraphs.value.values()]
+  return graphs.map(graph => ({ ...graph, inputCount: props.projectTraffic[graph.id]?.input ?? 0 }))
+})
 const connectionCount = computed(() => new Set(
   visibleGraphs.value.flatMap(graph => graph.edges.map(edge => edge.id))
 ).size)
