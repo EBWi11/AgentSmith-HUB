@@ -1,12 +1,13 @@
 <template>
-  <div class="h-full flex flex-col bg-white">
-    <div class="flex items-center justify-between p-4 border-b border-gray-200">
-      <h1 class="text-xl font-semibold text-gray-900">Error Logs</h1>
+  <div class="workspace-page">
+    <div class="workspace-page-content log-page">
+    <header class="workspace-page-heading">
+      <h1 class="workspace-title">Error Logs</h1>
       <div class="flex items-center space-x-2">
         <button
           @click="refreshLogs"
           :disabled="loading"
-          class="btn btn-secondary btn-sm"
+          class="workspace-button"
         >
           <svg v-if="loading" class="w-4 h-4 animate-spin mr-2" fill="none" viewBox="0 0 24 24">
             <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
@@ -18,25 +19,25 @@
           Refresh
         </button>
         <button
-          @click="exportLogs"
-          :disabled="logs.length === 0"
-          class="btn btn-secondary btn-sm"
+          @click="exportLogs" title="Export the current page as CSV"
+          :disabled="loading || logs.length === 0"
+          class="workspace-button"
         >
           <svg class="w-4 h-4 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"></path>
           </svg>
-          Export
+          Export CSV
         </button>
       </div>
-    </div>
+    </header>
 
     <!-- Filters -->
-    <div class="p-4 border-b border-gray-200 bg-gray-50">
-      <div class="grid grid-cols-1 md:grid-cols-3 lg:grid-cols-5 gap-4">
+    <div class="workspace-panel workspace-filters log-filters">
+      <div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-4">
         <!-- Source Filter -->
         <div>
-          <label class="block text-sm font-medium text-gray-700 mb-1">Source</label>
-          <select v-model="filters.source" @change="applyFilters" class="filter-select">
+          <label for="errors-source" class="block text-sm font-medium text-gray-700 mb-1">Source</label>
+          <select id="errors-source" v-model="filters.source" @change="applyFilters" class="filter-select">
             <option value="all">All Sources</option>
             <option value="hub">Hub</option>
             <option value="plugin">Plugin</option>
@@ -46,8 +47,8 @@
 
         <!-- Node Filter -->
         <div>
-          <label class="block text-sm font-medium text-gray-700 mb-1">Node</label>
-          <select v-model="filters.nodeId" @change="applyFilters" class="filter-select">
+          <label for="errors-nodeId" class="block text-sm font-medium text-gray-700 mb-1">Node</label>
+          <select id="errors-nodeId" v-model="filters.nodeId" @change="applyFilters" class="filter-select">
             <option value="all">All Nodes</option>
             <option v-for="node in availableNodes" :key="node.id" :value="node.id">
               {{ node.name || node.id }}
@@ -59,8 +60,8 @@
 
         <!-- Time Range Filter -->
         <div>
-          <label class="block text-sm font-medium text-gray-700 mb-1">Time Range</label>
-          <select v-model="filters.timeRange" @change="handleTimeRangeChange" class="filter-select">
+          <label for="errors-timeRange" class="block text-sm font-medium text-gray-700 mb-1">Time Range</label>
+          <select id="errors-timeRange" v-model="filters.timeRange" @change="handleTimeRangeChange" class="filter-select">
             <option value="1h">Last Hour</option>
             <option value="6h">Last 6 Hours</option>
             <option value="12h">Last 12 Hours</option>
@@ -73,9 +74,9 @@
 
         <!-- Search (fill remaining columns) -->
         <div class="lg:col-span-2">
-          <label class="block text-sm font-medium text-gray-700 mb-1">Search</label>
+          <label for="errors-keyword" class="block text-sm font-medium text-gray-700 mb-1">Search</label>
           <input 
-            v-model="filters.keyword" 
+            id="errors-keyword" v-model="filters.keyword"
             @input="debouncedSearch"
             type="text" 
             placeholder="Search messages..."
@@ -87,18 +88,18 @@
       <!-- Custom Date Range (shown when custom is selected) -->
       <div v-if="filters.timeRange === 'custom'" class="mt-4 grid grid-cols-1 md:grid-cols-2 gap-4">
         <div>
-          <label class="block text-sm font-medium text-gray-700 mb-1">Start Date</label>
+          <label for="errors-startDate" class="block text-sm font-medium text-gray-700 mb-1">Start Date</label>
           <input 
-            v-model="filters.startDate" 
+            id="errors-startDate" v-model="filters.startDate"
             @change="applyFilters"
             type="datetime-local" 
             class="filter-input"
           >
         </div>
         <div>
-          <label class="block text-sm font-medium text-gray-700 mb-1">End Date</label>
+          <label for="errors-endDate" class="block text-sm font-medium text-gray-700 mb-1">End Date</label>
           <input 
-            v-model="filters.endDate" 
+            id="errors-endDate" v-model="filters.endDate"
             @change="applyFilters"
             type="datetime-local" 
             class="filter-input"
@@ -110,7 +111,11 @@
     </div>
 
     <!-- Content -->
-    <div class="flex-1 overflow-y-auto">
+    <div class="workspace-panel log-results" :aria-busy="loading">
+      <div class="log-results-heading">
+        <h2>Errors</h2>
+        <span class="workspace-caption" role="status">{{ totalCount.toLocaleString() }} matching</span>
+      </div>
       <div v-if="loading && !logs.length" class="flex items-center justify-center h-64">
         <div class="text-gray-500">Loading error logs...</div>
       </div>
@@ -119,57 +124,37 @@
         {{ error }}
       </div>
       
-      <div v-else-if="!logs.length" class="flex-1 flex items-center justify-center text-gray-500">
+      <div v-else-if="!logs.length" class="workspace-empty">
         No error logs found
       </div>
       
-      <div v-else class="space-y-2 p-4">
+      <div v-else class="log-list">
+        <div class="log-column-headings" aria-hidden="true">
+          <span>Message</span><span>Source / node</span><span>Time</span><span>Severity</span><span></span>
+        </div>
         <div
           v-for="(log, index) in logs"
           :key="`${log.node_id}-${log.source}-${log.timestamp}-${index}`"
-          class="border border-gray-200 rounded-lg overflow-hidden hover:border-gray-300 transition-colors"
+          class="log-record"
         >
-          <div class="flex items-center justify-between p-3 bg-gray-50 border-b border-gray-200 cursor-pointer"
-               @click="toggleLogDetail(index)">
-            <div class="flex items-center space-x-3">
-              <div class="flex items-center space-x-2">
-                <!-- Source Icon -->
-                <div class="flex items-center justify-center w-8 h-8 rounded-full" :class="getSourceClass(log.source)">
-                  <span class="text-white text-xs font-medium">
-                    {{ log.source === 'hub' ? 'H' : (log.source === 'plugin' ? 'P' : 'A') }}
-                  </span>
-                </div>
-                
-                <!-- Log Info -->
-                <div>
-                  <h3 class="font-medium text-gray-900">{{ log.message }}</h3>
-                  <div class="flex items-center space-x-2 text-sm text-gray-500">
-                    <span>{{ log._formattedTimestamp }}</span>
-                    <span v-if="log.node_id" class="text-xs text-blue-600 bg-blue-100 px-2 py-1 rounded font-medium">
-                      {{ log.node_id }}
-                    </span>
-                  </div>
-                </div>
-              </div>
-            </div>
-            
-            <div class="flex items-center space-x-2">
-              <!-- Level Badge -->
-              <span class="px-2 py-1 text-xs font-medium rounded-full" :class="getLevelClass(log.level)">
-                {{ log.level }}
+          <LogRecordButton :title="log.message || 'Untitled error'" :timestamp="log.timestamp" :time="log._formattedTimestamp"
+                           :full-time="log._formattedFullTimestamp" :expanded="expandedLogs.has(index)" @toggle="toggleLogDetail(index)">
+            <template #description>
+              <span v-if="log.error && log.error !== log.message" class="log-row-note" :title="log.error">{{ log.error }}</span>
+            </template>
+            <template #context>
+              <span class="log-status">{{ log.source || 'Unknown source' }}</span>
+              <small v-if="log.node_id">{{ log.node_id }}</small>
+            </template>
+            <template #result>
+              <span class="workspace-badge" :data-tone="['ERROR', 'FATAL'].includes(String(log.level).toUpperCase()) ? 'error' : undefined">
+                {{ log.level ? String(log.level).toUpperCase() : '—' }}
               </span>
-              
-              <!-- Expand/Collapse Icon -->
-              <svg class="w-4 h-4 text-gray-400 transform transition-transform" 
-                   :class="{ 'rotate-90': expandedLogs.has(index) }"
-                   fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"></path>
-              </svg>
-            </div>
-          </div>
-          
+            </template>
+          </LogRecordButton>
+
           <!-- Log Details (expanded) -->
-          <div v-if="expandedLogs.has(index)" class="p-4 bg-white">
+          <div v-if="expandedLogs.has(index)" class="log-row-detail">
             <!-- Error Details (if any) -->
             <div v-if="log.error" class="mb-4">
               <h4 class="text-sm font-medium text-red-900 mb-2">Error Details</h4>
@@ -217,10 +202,9 @@
           </div>
         </div>
       </div>
-    </div>
 
     <!-- Pagination -->
-    <div v-if="totalCount > 0" class="flex items-center justify-between p-4 border-t border-gray-200 bg-gray-50">
+    <div v-if="totalCount > 0" class="log-pagination">
       <div class="text-sm text-gray-700">
         Showing {{ ((currentPage - 1) * pageSize) + 1 }} to {{ Math.min(currentPage * pageSize, totalCount) }} of {{ totalCount }} logs
       </div>
@@ -228,7 +212,7 @@
         <button 
           @click="previousPage" 
           :disabled="currentPage <= 1 || loading"
-          class="btn btn-secondary btn-sm"
+          class="workspace-button"
         >
           Previous
         </button>
@@ -238,16 +222,19 @@
         <button 
           @click="nextPage" 
           :disabled="currentPage >= totalPages || loading"
-          class="btn btn-secondary btn-sm"
+          class="workspace-button"
         >
           Next
         </button>
       </div>
     </div>
   </div>
+  </div>
+  </div>
 </template>
 
 <script setup>
+import LogRecordButton from '../components/LogRecordButton.vue'
 import { ref, shallowRef, reactive, onMounted, inject, computed } from 'vue'
 import { hubApi } from '@/api'
 import { debounce } from '../utils/performance'
@@ -550,21 +537,12 @@ function nextPage() {
   }
 }
 
-function getSourceClass(source) {
-  const classes = {
-    'hub': 'bg-blue-500',
-    'plugin': 'bg-purple-500',
-    'agent': 'bg-green-500'
-  }
-  return classes[source] || 'bg-gray-500'
-}
-
 function getLevelClass(level) {
   const classes = {
     'ERROR': 'bg-red-100 text-red-800',
     'FATAL': 'bg-red-100 text-red-800'
   }
-  return classes[level] || 'bg-gray-100 text-gray-800'
+  return classes[String(level).toUpperCase()] || 'bg-gray-100 text-gray-800'
 }
 
 const exportLogs = () => {
@@ -608,11 +586,13 @@ onMounted(async () => {
 
 <style scoped>
 .filter-select {
-  @apply block w-full px-3 py-2 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500;
+  background: var(--workspace-surface);
+  @apply block w-full px-3 py-2 border border-slate-300 rounded-lg text-sm;
 }
 
 .filter-input {
-  @apply block w-full px-3 py-2 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500;
+  background: var(--workspace-surface);
+  @apply block w-full px-3 py-2 border border-slate-300 rounded-lg text-sm;
 }
 
 .btn {

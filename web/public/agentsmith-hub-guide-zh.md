@@ -384,6 +384,7 @@ tools: []                          # 插件工具："all" 或名称列表；用 
 
 max_rounds: 1                      # 每条消息最大 ReAct 工具调用轮数（默认: 5）
 timeout: 30s                       # 单条消息处理超时（如 30s、1m）
+concurrency: 1                     # 每个 Agent 节点同时处理的事件数上限
 
 # 可选：支持“思考/推理”参数的模型可启用
 reasoning_mode: auto               # disabled | enabled | auto（默认: disabled）
@@ -407,10 +408,13 @@ memory_notes:
 | `skills` | 否 | Skill ID 列表，为 Agent 提供工具和知识。 |
 | `tools` | 否 | `"all"` 暴露所有插件为工具；`[]` 或名称列表可限制。不需要工具时用 `[]` 可降低延迟。 |
 | `max_rounds` | 否 | 每条消息最大 ReAct 轮数（工具调用循环）。默认 `5`。 |
+| `concurrency` | 否 | 每个 HUB 实例上，单个 Agent 节点同时处理的事件数上限。须为正整数，默认 `1`。设为更高值时，事件可能不按输入顺序到达下游。 |
 | `timeout` | 否 | 时间字符串。若处理超过此时长会中止 LLM 调用。默认 `30s`。 |
 | `reasoning_mode` | 否 | 推理开关：`disabled`（默认）、`enabled`、`auto`（是否发送 provider/model 特定推理参数）。 |
 | `reasoning_budget_tokens` | 否 | 推理预算 token（仅对兼容的 provider/model 生效）。 |
 | `memory_notes` | 否 | 长期指导信息，会并入有效 system prompt。也可以通过 Memory 工作流（自动 Memory Agent）自动追加/更新。推荐 YAML 字符串数组；兼容旧版多行字符串。 |
+
+发布并发数变更时，HUB 等待旧节点处理完成再切换。如果热更新在 30 秒内未完成，运行中的节点继续使用原配置。已保存的并发数会在 Project 下次启动时加载。
 
 #### 工作原理
 
@@ -1069,9 +1073,8 @@ HUB 通过 Chat Completions 调用 GPT-6 Luna 时会发送 `reasoning_effort: no
 - **条件处理**：某些操作可能依赖前面操作的结果
 
 **执行流程：**
-- 规则引擎按照 XML 中标签的出现顺序执行操作
-- 检查类操作（check、threshold）如果失败，规则立即结束
-- 处理类操作（append、modify、del、plugin）只在所有检查通过后执行
+- 规则引擎按照 XML 中标签的出现顺序执行检查和数据处理。
+- `DETECTION` 规则遇到失败的检查时结束该规则。`EXCLUDE` 规则继续执行数据处理，检查全部通过时丢弃事件。
 
 #### 🔍 语法详解：`<threshold>` 标签
 
@@ -1641,7 +1644,7 @@ HUB 通过 Chat Completions 调用 GPT-6 Luna 时会发送 `reasoning_effort: no
 - `_sequence_condition`：编译后的条件表达式（例如原始 `a -> b` 表达式）
 - 序列完成后的跨事件字段引用：使用 `_$#event_id.field`（引擎在执行期间使用 `#<event_id>` 快照），但内部的 `#<event_id>` 键会在输出前被移除
 
-如果序列是通过缺席完成的（例如 `login -> !mfa`），那么序列后的操作只会执行数据修改类类型（`append`、`modify`、`del`、`plugin`），非修改类检查不会在这里运行。
+如果序列通过缺席完成（例如 `login -> !mfa`），序列后只运行数据处理操作（`append`、`modify`、`mask`、`del`、`plugin`）。
 
 ## 🔧 第五部分：高级特性详解
 
@@ -1771,6 +1774,7 @@ AgentSmith-HUB 提供了丰富的内置插件，无需额外开发即可使用�
 | `isPrivateIP` | 检查IP是否为私有地址 | ip (string) | `isPrivateIP(source_ip)` |
 | `cidrMatch` | 检查IP是否在CIDR范围内 | ip (string), cidr (string) | `cidrMatch(client_ip, "192.168.1.0/24")` |
 | `geoMatch` | 检查IP所属国家 | ip (string), countryISO (string) | `geoMatch(source_ip, "US")` |
+| `base64OffsetContains` | 按三种字节偏移搜索 Base64 片段，区分大小写 | text, needle, 可选 format 和 charset | `base64OffsetContains(message, "marker", "std", "wide")` |
 | `suppressOnce` | 告警抑制 | key (any), windowSec (int), ruleid (string, optional) | `suppressOnce(alert_key, 300, "rule_001")` |
 | `suppress` | 告警抑制(新版) | window (int or string), keyParts(...any) | `suppress(300, "rule_001", source_ip, destination_ip)`  `suppress("5m", "rule_001", source_ip, destination_ip, host_id)` |
 
@@ -1783,15 +1787,25 @@ AgentSmith-HUB 提供了丰富的内置插件，无需额外开发即可使用�
 | `dayOfWeek` | 获取星期几 (0-6, 0=周日) | 可选：timestamp (int64) | `dayOfWeek()` |
 | `hourOfDay` | 获取小时 (0-23) | 可选：timestamp (int64) | `hourOfDay()` |
 | `tsToDate` | 时间戳转RFC3339格式 | timestamp (int64) | `tsToDate(timestamp)` |
+| `parseTimestamp` | 解析日期文本并返回 Unix 秒。格式未指定时区时按 UTC 解析 | text (string), Go 时间格式 (string), 可选秒偏移量 (integer) | `parseTimestamp(event_time, "2006-01-02 15:04:05", 3600)` |
 
 #### 编码和哈希插件
 | 插件 | 功能 | 参数 | 示例 |
 |------|------|------|------|
-| `base64Encode` | Base64编码 | input (string) | `base64Encode(data)` |
-| `base64Decode` | Base64解码 | input (string) | `base64Decode(encoded_data)` |
+| `base64Encode` | Base64 编码，可先转换字符集 | input, 可选 format 和 charset | `base64Encode(data, "rawurl")` |
+| `base64Decode` | 解码完整的 Base64 值，可将结果转换为 UTF-8 文本 | input, 可选 format 和 charset | `base64Decode(encoded_data, "std", "utf16le")` |
 | `hashMD5` | MD5哈希 | input (string) | `hashMD5(data)` |
 | `hashSHA1` | SHA1哈希 | input (string) | `hashSHA1(data)` |
 | `hashSHA256` | SHA256哈希 | input (string) | `hashSHA256(data)` |
+
+`format` 默认为 `std`，使用标准字母表和填充。`rawstd` 使用标准字母表且无填充，`url` 使用 URL-safe 字母表和填充，`rawurl` 使用 URL-safe 字母表且无填充。
+
+`charset` 默认为 `utf8`，Base64 操作直接处理字符串的字节。`utf16le` 和 `wide` 表示 UTF-16LE，`utf16be` 表示 UTF-16BE。`utf16` 编码时添加 UTF-16LE BOM，解码时根据 BOM 识别字节序。`base64OffsetContains` 在整段日志文本中搜索匹配片段，`needle` 转成目标字符集后至少需要两个字节。
+
+```xml
+<check type="PLUGIN">base64OffsetContains(message, "marker", "std", "wide")</check>
+<append type="PLUGIN" field="decoded_payload">base64Decode(payload, "rawurl", "utf16le")</append>
+```
 
 #### URL解析插件
 | 插件 | 功能 | 参数 | 示例 |
@@ -2051,10 +2065,8 @@ llm_base_url: "https://api.openai.com/v1"   # 可选，默认为 OpenAI
     <append type="PLUGIN" field="readable_time">tsToDate(timestamp)</append>
     <append type="PLUGIN" field="hour">hourOfDay(timestamp)</append>
     
-    <!-- 数据脱敏 -->
-    <append type="PLUGIN" field="sanitized_message">
-        regexReplace(message, "password\":\"[^\"]+", "password\":\"***")
-    </append>
+    <!-- 覆盖消息中的密码片段 -->
+    <mask field="message" pattern='("password"\s*:\s*")[^"]*'>$1[REDACTED]</mask>
     
     <!-- 告警抑制：同类错误5分钟只报一次 -->
     <check type="PLUGIN">suppressOnce(error_type, 300, "error_log_analysis")</check>
@@ -2111,24 +2123,17 @@ llm_base_url: "https://api.openai.com/v1"   # 可选，默认为 OpenAI
 ##### 数据脱敏和安全处理
 
 ```xml
-<rule id="data_masking" name="数据脱敏处理">
-    <check type="EQU" field="contains_sensitive_data">true</check>
-    
-    <!-- 数据哈希化 -->
-    <append type="PLUGIN" field="user_id_hash">hashSHA256(user_id)</append>
-    <append type="PLUGIN" field="session_hash">hashMD5(session_id)</append>
-    
-    <!-- 敏感信息编码 -->
-    <append type="PLUGIN" field="encoded_payload">base64Encode(sensitive_payload)</append>
-    
-    <!-- 清理和替换 -->
-    <append type="PLUGIN" field="cleaned_log">replace(raw_log, user_password, "***")</append>
-    <append type="PLUGIN" field="masked_phone">regexReplace(phone_number, "(\\d{3})\\d{4}(\\d{4})", "$1****$2")</append>
-    
-    <!-- 删除原始敏感数据 -->
-    <del>user_password,raw_sensitive_data,unencrypted_payload</del>
-</rule>
+<root type="EXCLUDE" name="外发脱敏">
+  <rule id="data_masking">
+    <mask field="request.headers.authorization"/>
+    <mask field="url" pattern="(?i)([?&amp;]token=)[^&amp;#\s]+">$1[REDACTED]</mask>
+    <mask field="phone_number" pattern="^(\d{3})\d{4}(\d{4})$">$1****$2</mask>
+    <del>raw_sensitive_data</del>
+  </rule>
+</root>
 ```
+
+将该 Ruleset 放在发往外部系统的分支上。原始归档分支可以使用另一条路由。若原文还保存在 `raw_log`、其他字段或 CEP 的 `_sequence_events` 中，需要对这些路径单独脱敏或删除。
 
 #### ⚠️ 告警抑制最佳实践
 
@@ -2684,6 +2689,14 @@ llm_base_url: "https://api.openai.com/v1"   # 可选，默认为 OpenAI
 <!-- 用插件返回的整对象替换当前记录 -->
 <modify type="PLUGIN">transformRecord(_$ORIDATA)</modify>
 ```
+
+#### 字段掩码 `<mask>`
+
+`<mask>` 直接写在 `<rule>` 下，按 XML 顺序覆盖当前输出事件中的已有字段。`field` 为必填对象路径，嵌套字段用点分隔，字段名里的字面点写作 `\.`。标签正文是替换文本，省略或留空时使用 `[REDACTED]`。
+
+- 省略 `pattern` 时覆盖整个值。提供 `pattern` 时使用 Go 的 RE2 正则替换字符串里的所有匹配，支持 `$1` 和 `${name}` 捕获组。正则在发布前校验。
+- 缺失字段和 `null` 保持原样。使用 `pattern` 时，未匹配的字符串保持原样，非字符串值整体替换为 `[REDACTED]`。若嵌套路径中途遇到字符串、数组等非对象值，则整体覆盖该值。
+- `EXCLUDE` 中包含 `<mask>` 且没有检查条件的规则会处理并放行事件。掩码结果会供同一 Ruleset 的后续规则使用。带条件的 `EXCLUDE` 规则仍然在条件全部通过时丢弃事件。
 
 ### 8.6 字段访问语法
 

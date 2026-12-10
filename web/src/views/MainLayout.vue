@@ -1,10 +1,12 @@
 <template>
   <div class="flex flex-col h-full min-h-0 overflow-hidden bg-gray-50">
     <Header />
-    <div class="flex flex-1 min-h-0 overflow-hidden">
+    <div class="relative flex flex-1 min-h-0 overflow-hidden">
       <Sidebar 
         :selected="selected" 
         :collapsed="sidebarCollapsed"
+        class="workspace-sidebar shrink-0"
+        :class="{ 'workspace-sidebar-open': !sidebarCollapsed }"
         @select-item="onSelectItem" 
         @open-editor="onOpenEditor" 
         @item-deleted="handleItemDeleted"
@@ -15,7 +17,7 @@
         @toggle-collapse="toggleSidebarCollapse"
         ref="sidebarRef"
       />
-      <main class="main-scroll-region flex-1 min-h-0 bg-gray-50 transition-all duration-300 overflow-hidden overscroll-contain">
+      <main class="workspace-main main-scroll-region flex-1 min-w-0 min-h-0 overflow-hidden overscroll-contain">
         <router-view v-if="!selected || selected.type === 'home'" />
         <ComponentDetail 
           v-else-if="selected && selected.type !== 'cluster' && selected.type !== 'pending-changes' && selected.type !== 'load-local-components' && selected.type !== 'operations-history' && selected.type !== 'error-logs' && selected.type !== 'agent-logs' && selected.type !== 'settings' && selected.type !== 'tutorial'" 
@@ -70,7 +72,7 @@
 </template>
 
 <script setup>
-import { ref, onBeforeUnmount, onMounted, watch, defineAsyncComponent } from 'vue'
+import { ref, onMounted, watch, defineAsyncComponent } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import Header from '../components/Header.vue'
 import Sidebar from '../components/Sidebar/Sidebar.vue'
@@ -91,7 +93,8 @@ import { useDataCacheStore } from '../stores/dataCache'
 const selected = ref(null)
 const sidebarRef = ref(null)
 const componentDetailRef = ref(null)
-const sidebarCollapsed = ref(false)
+const narrowWorkspace = window.matchMedia('(max-width: 640px)')
+const sidebarCollapsed = ref(narrowWorkspace.matches)
 const showTestRulesetModal = ref(false)
 const testRulesetId = ref('')
 const testRulesetContent = ref('')
@@ -210,6 +213,10 @@ watch(
   },
   { deep: true }
 )
+
+watch(() => route.fullPath, () => {
+  if (narrowWorkspace.matches) sidebarCollapsed.value = true
+})
 
 // Watch for sidebar collapsed state
 watch(sidebarCollapsed, () => {
@@ -351,27 +358,6 @@ function onOpenPendingChanges() {
   router.push('/app/pending-changes')
 }
 
-// 处理ESC键按下
-function handleEscKey(event) {
-  if (event.key === 'Escape') {
-    if (showTestRulesetModal.value) {
-      closeTestRulesetModal();
-    }
-    if (showTestOutputModal.value) {
-      closeTestOutputModal();
-    }
-    if (showTestProjectModal.value) {
-      closeTestProjectModal();
-    }
-  }
-}
-
-onBeforeUnmount(() => {
-  document.removeEventListener('keydown', handleEscKey);
-  
-  // Test caches have TTL and will expire automatically
-});
-
 // Open the ruleset test modal
 function onTestRuleset(payload) {
   testRulesetId.value = payload.id;
@@ -391,15 +377,12 @@ function onTestRuleset(payload) {
   }
   
   showTestRulesetModal.value = true;
-  document.addEventListener('keydown', handleEscKey);
 }
 
 // Close the ruleset test modal
 function closeTestRulesetModal() {
   showTestRulesetModal.value = false;
   
-  // 移除ESC键监听
-  document.removeEventListener('keydown', handleEscKey);
 }
 
 // Open the output test modal
@@ -417,16 +400,12 @@ function onTestOutput(payload) {
   }
   showTestOutputModal.value = true;
 
-  // 添加ESC键监听
-  document.addEventListener('keydown', handleEscKey);
 }
 
 // Close the output test modal
 function closeTestOutputModal() {
   showTestOutputModal.value = false;
   
-  // 移除ESC键监听
-  document.removeEventListener('keydown', handleEscKey);
 }
 
 // Open the project test modal
@@ -434,16 +413,12 @@ function onTestProject(payload) {
   testProjectId.value = payload.id;
   showTestProjectModal.value = true;
 
-  // 添加ESC键监听
-  document.addEventListener('keydown', handleEscKey);
 }
 
 // Close the project test modal
 function closeTestProjectModal() {
   showTestProjectModal.value = false;
   
-  // 移除ESC键监听
-  document.removeEventListener('keydown', handleEscKey);
 }
 
 function handleRefreshList(type) {
@@ -463,5 +438,14 @@ function toggleSidebarCollapse() {
   scrollbar-gutter: stable;
   /* Smoother momentum scrolling on WebKit touch devices */
   -webkit-overflow-scrolling: touch;
+}
+@media (max-width: 640px) {
+  .workspace-sidebar-open {
+    position: absolute;
+    z-index: 25;
+    inset-block: 0;
+    inset-inline-start: 0;
+    box-shadow: 10px 0 24px rgb(24 42 67 / 16%);
+  }
 }
 </style>

@@ -1,151 +1,141 @@
 <template>
-  <div v-if="showModal" class="fixed inset-0 bg-black bg-opacity-30 flex items-center justify-center z-50">
-    <div class="bg-white rounded shadow-lg p-6 w-[1200px] max-h-[90vh] overflow-hidden flex flex-col">
-      <div class="flex justify-between items-center mb-4">
-        <h3 class="font-bold text-lg">Test Project: {{ projectId }}</h3>
-        <button @click="closeModal" class="text-gray-400 hover:text-gray-600">
-          <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path>
-          </svg>
-        </button>
-      </div>
-      
-      <div class="flex flex-1 overflow-hidden" style="min-height: 600px;">
-        <!-- Left panel: Input data -->
-        <div class="w-1/2 pr-3 flex flex-col overflow-hidden">
-          <div class="mb-3">
-            <h4 class="text-sm font-medium text-gray-700 mb-2">Select Input Node:</h4>
-            <div class="relative">
-              <select 
-                v-model="selectedInputNode" 
-                class="w-full border border-gray-300 rounded-md shadow-sm py-2 pl-3 pr-10 text-sm focus:outline-none focus:ring-1 focus:ring-primary focus:border-primary"
-              >
-                <option v-for="node in inputNodes" :key="node.id" :value="node.id">
-                  {{ node.name }}
-                </option>
-              </select>
-              <div v-if="inputNodesLoading" class="text-sm text-gray-500 mt-2 flex items-center">
-                <div class="w-4 h-4 border-2 border-gray-300 border-t-transparent rounded-full animate-spin mr-2"></div>
-                Loading input nodes...
-              </div>
-              <div v-else-if="inputNodesError" role="alert" class="text-sm text-red-700 mt-2">
-                {{ inputNodesError }}
-              </div>
-              <div v-else-if="inputNodes.length === 0" class="text-sm text-gray-500 mt-2">
-                No input nodes available
-              </div>
+  <WorkspaceDialog v-if="showModal" size="xl" @close="closeModal">
+    <template #title>Test Project: {{ projectId }}</template>
+    <div class="dialog-split">
+      <!-- Left panel: Input data -->
+      <div class="dialog-pane">
+        <div class="mb-3">
+          <h4 class="text-sm font-medium text-gray-700 mb-2">Select Input Node:</h4>
+          <div class="relative">
+            <select
+              v-model="selectedInputNode"
+              class="w-full border border-gray-300 rounded-md shadow-sm py-2 pl-3 pr-10 text-sm focus:outline-none focus:ring-1 focus:ring-primary focus:border-primary"
+            >
+              <option v-for="node in inputNodes" :key="node.id" :value="node.id">
+                {{ node.name }}
+              </option>
+            </select>
+            <div v-if="inputNodesLoading" class="text-sm text-gray-500 mt-2 flex items-center">
+              <div class="w-4 h-4 border-2 border-gray-300 border-t-transparent rounded-full animate-spin mr-2"></div>
+              Loading input nodes...
             </div>
-          </div>
-          
-          <h4 class="text-sm font-medium text-gray-700 mb-2">Input Data:</h4>
-          <div class="flex-1 overflow-hidden border border-gray-200 rounded-md" style="height: 520px;">
-            <MonacoEditor 
-              v-model:value="inputData" 
-              :language="'json'" 
-              :read-only="false" 
-              class="h-full" 
-              :error-lines="jsonError ? [{ line: jsonErrorLine }] : []"
-              style="height: 100%; min-height: 500px;"
-              @update:value="onInputDataChange"
-            />
+            <div v-else-if="inputNodesError" role="alert" class="text-sm text-red-700 mt-2">
+              {{ inputNodesError }}
+            </div>
+            <div v-else-if="inputNodes.length === 0" class="text-sm text-gray-500 mt-2">
+              No input nodes available
+            </div>
           </div>
         </div>
-        
-        <!-- Right panel: Output Results -->
-        <div class="w-1/2 pl-3 flex flex-col overflow-hidden">
-          <h4 class="text-sm font-medium text-gray-700 mb-2">Output Results:</h4>
-          <div class="flex-1 overflow-auto border border-gray-200 rounded-md bg-gray-50 p-3">
-            <div v-if="testLoading" class="flex justify-center items-center h-full">
-              <div class="animate-spin rounded-full h-8 w-8 border-b-2 border-primary"></div>
+
+        <h4 class="text-sm font-medium text-gray-700 mb-2">Input Data:</h4>
+        <div class="dialog-editor">
+          <MonacoEditor
+            v-model:value="inputData"
+            :language="'json'"
+            :read-only="false"
+            class="h-full"
+            :error-lines="jsonError ? [{ line: jsonErrorLine }] : []"
+            style="height: 100%;"
+            @update:value="onInputDataChange"
+          />
+        </div>
+      </div>
+
+      <!-- Right panel: Output Results -->
+      <div class="dialog-pane">
+        <h4 class="text-sm font-medium text-gray-700 mb-2">Output Results:</h4>
+        <div class="dialog-results p-3">
+          <div v-if="testLoading" class="flex justify-center items-center h-full">
+            <div class="animate-spin rounded-full h-8 w-8 border-b-2 border-primary"></div>
+          </div>
+
+          <div v-else-if="testError" class="bg-red-50 border-l-4 border-red-500 p-4 mb-4">
+            <div class="flex">
+              <div class="flex-shrink-0">
+                <svg class="h-5 w-5 text-red-500" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
+                </svg>
+              </div>
+              <div class="ml-3">
+                <p class="text-sm text-red-700">{{ testError }}</p>
+              </div>
             </div>
-            
-            <div v-else-if="testError" class="bg-red-50 border-l-4 border-red-500 p-4 mb-4">
+          </div>
+
+          <div v-else-if="!testExecuted" class="text-center py-8 text-gray-500">
+            <p>No results yet. Click "Run Test" to send data to the project.</p>
+          </div>
+
+          <div v-else class="space-y-6">
+            <div v-if="testResults.warning || testResults.timeout" role="status" class="bg-yellow-50 border-l-4 border-yellow-400 p-3 text-sm text-yellow-800">
+              {{ testResults.warning || 'The test timed out. Results may be incomplete.' }}
+            </div>
+            <ul v-if="testResults.runtime_errors?.length" role="alert" class="bg-red-50 border-l-4 border-red-500 p-3 text-sm text-red-700 space-y-1">
+              <li v-for="message in testResults.runtime_errors" :key="message">{{ message }}</li>
+            </ul>
+            <p v-if="Object.keys(outputResults).length === 0" class="text-sm text-gray-500">
+              No output nodes are configured for this project.
+            </p>
+            <div v-for="(results, outputName) in outputResults" :key="outputName">
+              <div class="flex justify-between items-center mb-3">
+                <h5 class="font-medium text-gray-700 text-base">Output: {{ outputName }}</h5>
+                <span class="px-2 py-1 bg-green-100 text-green-800 text-sm rounded">
+                  {{ results.length }} message(s)
+                </span>
+              </div>
+
+              <div v-if="results.length === 0" class="text-sm text-gray-500 italic bg-gray-50 p-3 rounded">
+                No messages reached this output.
+              </div>
+
+              <div v-else class="space-y-4">
+                <div v-for="(result, index) in results" :key="index" class="bg-gray-50 rounded-lg p-4">
+                  <div class="flex items-center space-x-2 mb-3">
+                    <div class="w-2 h-2 bg-blue-500 rounded-full"></div>
+                    <span class="text-sm font-medium text-gray-900">
+                      {{ results.length > 1 ? `Message ${index + 1}` : 'Result' }}
+                    </span>
+                  </div>
+                  <JsonViewer :value="cleanResult(result)" height="auto" />
+                </div>
+              </div>
+            </div>
+
+            <div v-if="testResults.isTemp" class="bg-yellow-50 border-l-4 border-yellow-400 p-4 mt-4">
               <div class="flex">
                 <div class="flex-shrink-0">
-                  <svg class="h-5 w-5 text-red-500" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <svg class="h-5 w-5 text-yellow-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
                   </svg>
                 </div>
                 <div class="ml-3">
-                  <p class="text-sm text-red-700">{{ testError }}</p>
-                </div>
-              </div>
-            </div>
-            
-            <div v-else-if="!testExecuted" class="text-center py-8 text-gray-500">
-              <p>No results yet. Click "Run Test" to send data to the project.</p>
-            </div>
-            
-            <div v-else class="space-y-6">
-              <div v-if="testResults.warning || testResults.timeout" role="status" class="bg-yellow-50 border-l-4 border-yellow-400 p-3 text-sm text-yellow-800">
-                {{ testResults.warning || 'The test timed out. Results may be incomplete.' }}
-              </div>
-              <ul v-if="testResults.runtime_errors?.length" role="alert" class="bg-red-50 border-l-4 border-red-500 p-3 text-sm text-red-700 space-y-1">
-                <li v-for="message in testResults.runtime_errors" :key="message">{{ message }}</li>
-              </ul>
-              <p v-if="Object.keys(outputResults).length === 0" class="text-sm text-gray-500">
-                No output nodes are configured for this project.
-              </p>
-              <div v-for="(results, outputName) in outputResults" :key="outputName">
-                <div class="flex justify-between items-center mb-3">
-                  <h5 class="font-medium text-gray-700 text-base">Output: {{ outputName }}</h5>
-                  <span class="px-2 py-1 bg-green-100 text-green-800 text-sm rounded">
-                    {{ results.length }} message(s)
-                  </span>
-                </div>
-                
-                <div v-if="results.length === 0" class="text-sm text-gray-500 italic bg-gray-50 p-3 rounded">
-                  No messages reached this output.
-                </div>
-                
-                <div v-else class="space-y-4">
-                  <div v-for="(result, index) in results" :key="index" class="bg-gray-50 rounded-lg p-4">
-                    <div class="flex items-center space-x-2 mb-3">
-                      <div class="w-2 h-2 bg-blue-500 rounded-full"></div>
-                      <span class="text-sm font-medium text-gray-900">
-                        {{ results.length > 1 ? `Message ${index + 1}` : 'Result' }}
-                      </span>
-                    </div>
-                    <JsonViewer :value="cleanResult(result)" height="auto" />
-                  </div>
-                </div>
-              </div>
-              
-              <div v-if="testResults.isTemp" class="bg-yellow-50 border-l-4 border-yellow-400 p-4 mt-4">
-                <div class="flex">
-                  <div class="flex-shrink-0">
-                    <svg class="h-5 w-5 text-yellow-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                      <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
-                    </svg>
-                  </div>
-                  <div class="ml-3">
-                    <p class="text-sm text-yellow-700">This test used draft configuration.</p>
-                  </div>
+                  <p class="text-sm text-yellow-700">This test used draft configuration.</p>
                 </div>
               </div>
             </div>
           </div>
         </div>
       </div>
-      
-      <div class="flex justify-end mt-6 space-x-3">
-        <button 
-          @click="runTest" 
-          class="btn btn-test-project btn-md"
-          :disabled="testLoading || inputNodesLoading || !selectedInputNode"
-        >
-          <span v-if="testLoading" class="w-4 h-4 border-2 border-current border-t-transparent rounded-full animate-spin mr-2"></span>
-          Run Test
-        </button>
-        <button @click="closeModal" class="btn btn-secondary btn-md">
-          Close
-        </button>
-      </div>
     </div>
-  </div>
+    <template #actions>
+      <button @click="closeModal" class="btn btn-secondary btn-md">
+        Close
+      </button>
+      <button
+        @click="runTest"
+        class="btn btn-test-project btn-md"
+        :disabled="testLoading || inputNodesLoading || !selectedInputNode"
+      >
+        <span v-if="testLoading" class="w-4 h-4 border-2 border-current border-t-transparent rounded-full animate-spin mr-2"></span>
+        Run Test
+      </button>
+    </template>
+  </WorkspaceDialog>
 </template>
 
 <script setup>
+import WorkspaceDialog from './WorkspaceDialog.vue';
 import { ref, watch, onUnmounted } from 'vue';
 import { hubApi } from '../api';
 import MonacoEditor from './MonacoEditor.vue';
@@ -194,11 +184,9 @@ watch(() => [props.show, props.projectId, props.projectContent], ([show, project
   const version = ++viewVersion;
   showModal.value = show;
   if (!show) {
-    document.removeEventListener('keydown', handleEscKey);
     return;
   }
 
-  document.addEventListener('keydown', handleEscKey);
   testLoading.value = false;
   testResults.value = {};
   testError.value = null;
@@ -244,12 +232,7 @@ watch(selectedInputNode, async (node) => {
 
 onUnmounted(() => {
   viewVersion++;
-  document.removeEventListener('keydown', handleEscKey);
 });
-
-function handleEscKey(event) {
-  if (event.key === 'Escape') closeModal();
-}
 
 function closeModal() {
   emit('close');

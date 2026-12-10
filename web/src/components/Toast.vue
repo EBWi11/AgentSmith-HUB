@@ -1,14 +1,10 @@
 <template>
-  <div class="fixed top-6 right-6 z-50 flex flex-col space-y-2 items-end">
+  <div class="toast-stack" aria-live="polite">
     <transition-group name="toast-slide" tag="div">
       <div v-for="msg in messages" :key="msg.id"
-        class="px-4 py-2.5 rounded shadow-md min-w-[280px] text-sm flex items-center mb-2"
-        :class="{
-          'bg-white border-l-4 border-green-500 text-gray-700': msg.type === 'success',
-          'bg-white border-l-4 border-red-500 text-gray-700': msg.type === 'error',
-          'bg-white border-l-4 border-yellow-500 text-gray-700': msg.type === 'warning',
-          'bg-white border-l-4 border-blue-500 text-gray-700': msg.type === 'info'
-        }"
+        class="toast-item"
+        :data-tone="msg.type"
+        :role="msg.type === 'error' ? 'alert' : 'status'"
       >
         <span class="mr-2.5 flex-shrink-0" :class="{
           'text-green-500': msg.type === 'success',
@@ -37,7 +33,7 @@
           </svg>
         </span>
         <span class="flex-grow">{{ msg.text }}</span>
-        <button @click="dismiss(msg.id)" class="ml-2 text-gray-400 hover:text-gray-600 transition-colors">
+        <button type="button" aria-label="Dismiss notification" @click="dismiss(msg.id)" class="ml-2 text-gray-400 hover:text-gray-600 transition-colors">
           <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" />
           </svg>
@@ -74,6 +70,37 @@ export default {
 }
 </script>
 
-<style>
+<style scoped>
+.toast-stack {
+  position: fixed;
+  z-index: 60;
+  inset: 50px 12px auto auto;
+  width: min(360px, calc(100vw - 24px));
+  pointer-events: none;
+}
 
+.toast-item {
+  display: flex;
+  align-items: center;
+  margin-bottom: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--workspace-line);
+  border-inline-start: 3px solid var(--workspace-link);
+  border-radius: 10px;
+  background: var(--workspace-surface);
+  color: var(--workspace-ink);
+  font-size: .86rem;
+  overflow-wrap: anywhere;
+  box-shadow: 0 6px 18px rgb(23 38 59 / 12%);
+  pointer-events: auto;
+}
+
+.toast-item[data-tone="success"] { border-inline-start-color: var(--workspace-success); }
+.toast-item[data-tone="warning"] { border-inline-start-color: var(--workspace-warning); }
+.toast-item[data-tone="error"] { border-inline-start-color: var(--workspace-danger); }
+
+@media (prefers-reduced-motion: no-preference) {
+  .toast-slide-enter-active, .toast-slide-leave-active { transition: opacity .16s, transform .16s; }
+  .toast-slide-enter-from, .toast-slide-leave-to { opacity: 0; transform: translateY(-4px); }
+}
 </style> 

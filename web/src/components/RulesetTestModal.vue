@@ -1,125 +1,115 @@
 <template>
-  <div v-if="showModal" class="fixed inset-0 bg-black bg-opacity-30 flex items-center justify-center z-50">
-    <div class="bg-white rounded shadow-lg p-6 w-[1200px] max-h-[90vh] overflow-hidden flex flex-col">
-      <div class="flex justify-between items-center mb-4">
-        <h3 class="font-bold text-lg">Test {{ componentLabel }}: {{ componentId }}</h3>
-        <button @click="closeModal" class="text-gray-400 hover:text-gray-600">
-          <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path>
-          </svg>
-        </button>
-      </div>
-      
-      <div class="flex flex-1 overflow-hidden" style="min-height: 500px;">
-        <!-- Left panel: Input data -->
-        <div class="w-1/2 pr-3 flex flex-col overflow-hidden">
-          <h4 class="text-sm font-medium text-gray-700 mb-2">Input Data:</h4>
-          <div class="flex-1 overflow-hidden border border-gray-200 rounded-md" style="height: 400px;">
-            <MonacoEditor 
-              v-model:value="inputData" 
-              :language="'json'" 
-              :read-only="false" 
-              class="h-full" 
-              :error-lines="jsonError ? [{ line: jsonErrorLine }] : []"
-              style="height: 100%; min-height: 380px;"
-              @update:value="onInputDataChange"
-            />
-          </div>
+  <WorkspaceDialog v-if="showModal" size="xl" @close="closeModal">
+    <template #title>Test {{ componentLabel }}: {{ componentId }}</template>
+    <div class="dialog-split">
+      <!-- Left panel: Input data -->
+      <div class="dialog-pane">
+        <h4 class="text-sm font-medium text-gray-700 mb-2">Input Data:</h4>
+        <div class="dialog-editor">
+          <MonacoEditor
+            v-model:value="inputData"
+            :language="'json'"
+            :read-only="false"
+            class="h-full"
+            :error-lines="jsonError ? [{ line: jsonErrorLine }] : []"
+            style="height: 100%;"
+            @update:value="onInputDataChange"
+          />
         </div>
-        
-        <!-- Right panel: Results -->
-        <div class="w-1/2 pl-3 flex flex-col overflow-hidden">
-          <h4 class="text-sm font-medium text-gray-700 mb-2">Results:</h4>
-          <div class="flex-1 overflow-auto border border-gray-200 rounded-md bg-gray-50" style="max-height: 400px;">
-            <div v-if="testLoading" class="flex justify-center items-center h-full">
-              <div class="animate-spin rounded-full h-8 w-8 border-b-2 border-primary"></div>
+      </div>
+
+      <!-- Right panel: Results -->
+      <div class="dialog-pane">
+        <h4 class="text-sm font-medium text-gray-700 mb-2">Results:</h4>
+        <div class="dialog-results">
+          <div v-if="testLoading" class="flex justify-center items-center h-full">
+            <div class="animate-spin rounded-full h-8 w-8 border-b-2 border-primary"></div>
+          </div>
+
+          <div v-else class="space-y-4">
+            <div v-if="testError" class="bg-red-50 border-l-4 border-red-500 p-4 m-3">
+              <div class="flex">
+                <div class="flex-shrink-0">
+                  <svg class="h-5 w-5 text-red-500" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
+                  </svg>
+                </div>
+                <div class="ml-3 flex-1">
+                  <p class="text-sm text-red-700 whitespace-pre-wrap break-all">{{ testError }}</p>
+                </div>
+              </div>
             </div>
-            
-            <div v-else class="space-y-4">
-              <div v-if="testError" class="bg-red-50 border-l-4 border-red-500 p-4 m-3">
-                <div class="flex">
-                  <div class="flex-shrink-0">
-                    <svg class="h-5 w-5 text-red-500" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                      <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
-                    </svg>
-                  </div>
-                  <div class="ml-3 flex-1">
-                    <p class="text-sm text-red-700 whitespace-pre-wrap break-all">{{ testError }}</p>
-                  </div>
+
+            <div v-if="testWarning" role="status" class="bg-yellow-50 border-l-4 border-yellow-400 p-3 m-3 text-sm text-yellow-800">
+              {{ testWarning }}
+            </div>
+
+            <div v-if="runtimeErrors.length > 0" class="bg-red-50 border-l-4 border-red-500 p-4 m-3">
+              <div class="flex">
+                <div class="flex-shrink-0">
+                  <svg class="h-5 w-5 text-red-500" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
+                  </svg>
+                </div>
+                <div class="ml-3 flex-1">
+                  <p class="text-sm font-medium text-red-700">Runtime Errors</p>
+                  <ul class="mt-2 space-y-1 text-sm text-red-700">
+                    <li v-for="(runtimeError, index) in runtimeErrors" :key="index" class="whitespace-pre-wrap break-all">
+                      {{ runtimeError }}
+                    </li>
+                  </ul>
                 </div>
               </div>
+            </div>
 
-              <div v-if="testWarning" role="status" class="bg-yellow-50 border-l-4 border-yellow-400 p-3 m-3 text-sm text-yellow-800">
-                {{ testWarning }}
+            <div v-if="!testError && testResults.length === 0" class="text-center py-8 px-3 text-gray-500">
+              <p v-if="!testExecuted">No results yet. Click "Run Test" to execute.</p>
+              <p v-else-if="!testWarning">No output was generated.</p>
+            </div>
+
+            <!-- Agent: full tool-call process (only when present) -->
+            <div v-if="testResults.length > 0 && isAgent && toolCallsTrace.length > 0" class="mb-4">
+              <h5 class="text-sm font-medium text-gray-700 mb-2">Agent trace</h5>
+              <div class="border border-gray-200 rounded-lg overflow-hidden bg-white p-2">
+                <AgentTraceViewer :trace="toolCallsTrace" :default-open="false" />
               </div>
-
-              <div v-if="runtimeErrors.length > 0" class="bg-red-50 border-l-4 border-red-500 p-4 m-3">
-                <div class="flex">
-                  <div class="flex-shrink-0">
-                    <svg class="h-5 w-5 text-red-500" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                      <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
-                    </svg>
-                  </div>
-                  <div class="ml-3 flex-1">
-                    <p class="text-sm font-medium text-red-700">Runtime Errors</p>
-                    <ul class="mt-2 space-y-1 text-sm text-red-700">
-                      <li v-for="(runtimeError, index) in runtimeErrors" :key="index" class="whitespace-pre-wrap break-all">
-                        {{ runtimeError }}
-                      </li>
-                    </ul>
-                  </div>
+            </div>
+            <div v-for="(result, index) in testResults" :key="index" class="bg-gray-50 rounded-lg p-4">
+              <div class="flex items-center justify-between mb-3">
+                <div class="flex items-center space-x-2">
+                  <div class="w-2 h-2 bg-blue-500 rounded-full"></div>
+                  <span class="text-sm font-medium text-gray-900">Result {{ index + 1 }}</span>
                 </div>
+                <span v-if="result._HUB_HIT_RULE_ID" class="px-2 py-1 bg-blue-50 text-blue-700 text-xs rounded-md border border-blue-200">
+                  {{ result._HUB_HIT_RULE_ID }}
+                </span>
               </div>
-
-              <div v-if="!testError && testResults.length === 0" class="text-center py-8 px-3 text-gray-500">
-                <p v-if="!testExecuted">No results yet. Click "Run Test" to execute.</p>
-                <p v-else-if="!testWarning">No output was generated.</p>
-              </div>
-
-              <!-- Agent: full tool-call process (only when present) -->
-              <div v-if="testResults.length > 0 && isAgent && toolCallsTrace.length > 0" class="mb-4">
-                <h5 class="text-sm font-medium text-gray-700 mb-2">Agent trace</h5>
-                <div class="border border-gray-200 rounded-lg overflow-hidden bg-white p-2">
-                  <AgentTraceViewer :trace="toolCallsTrace" :default-open="false" />
-                </div>
-              </div>
-              <div v-for="(result, index) in testResults" :key="index" class="bg-gray-50 rounded-lg p-4">
-                <div class="flex items-center justify-between mb-3">
-                  <div class="flex items-center space-x-2">
-                    <div class="w-2 h-2 bg-blue-500 rounded-full"></div>
-                    <span class="text-sm font-medium text-gray-900">Result {{ index + 1 }}</span>
-                  </div>
-                  <span v-if="result._HUB_HIT_RULE_ID" class="px-2 py-1 bg-blue-50 text-blue-700 text-xs rounded-md border border-blue-200">
-                    {{ result._HUB_HIT_RULE_ID }}
-                  </span>
-                </div>
-                <JsonViewer :value="result" height="auto" />
-              </div>
+              <JsonViewer :value="result" height="auto" />
             </div>
           </div>
         </div>
-      </div>
-      
-      <div class="flex justify-end mt-6 space-x-3">
-        <button 
-          @click="runTest" 
-          class="btn btn-test-ruleset btn-lg"
-          :class="{ 'btn-loading': testLoading }"
-          :disabled="testLoading"
-        >
-          <span v-if="testLoading" class="w-5 h-5 border-2 border-white border-t-transparent rounded-full animate-spin"></span>
-          <span>Run Test</span>
-        </button>
-        <button @click="closeModal" class="btn btn-secondary btn-lg">
-          Close
-        </button>
       </div>
     </div>
-  </div>
+    <template #actions>
+      <button @click="closeModal" class="btn btn-secondary btn-lg">
+        Close
+      </button>
+      <button
+        @click="runTest"
+        class="btn btn-test-ruleset btn-lg"
+        :class="{ 'btn-loading': testLoading }"
+        :disabled="testLoading"
+      >
+        <span v-if="testLoading" class="w-5 h-5 border-2 border-white border-t-transparent rounded-full animate-spin"></span>
+        <span>Run Test</span>
+      </button>
+    </template>
+  </WorkspaceDialog>
 </template>
 
 <script setup>
-import { ref, watch, onMounted, onUnmounted, computed } from 'vue';
+import WorkspaceDialog from './WorkspaceDialog.vue';
+import { ref, watch, computed } from 'vue';
 import { hubApi } from '../api';
 import MonacoEditor from './MonacoEditor.vue';
 import JsonViewer from './JsonViewer.vue';
@@ -163,21 +153,12 @@ const jsonErrorLine = ref(null);
 // Default test data
 const defaultTestData = '{\n  "data": "test data",\n  "data_type": "59",\n  "exe": "/bin/bash",\n  "pid": "1234",\n  "dip": "192.168.1.1",\n  "sip": "192.168.1.2",\n  "dport": "80",\n  "sport": "12345"\n}';
 
-// Debug info on mount
-onMounted(() => {
-});
-
 // Watch for prop changes
 watch(() => props.show, async (newVal) => {
   showModal.value = newVal;
   if (newVal) {
     // Load cached test data when opening modal
     await loadTestData();
-    // Add ESC key listener
-    document.addEventListener('keydown', handleEscKey);
-  } else {
-    // Remove ESC key listener
-    document.removeEventListener('keydown', handleEscKey);
   }
 }, { immediate: true });
 
@@ -195,21 +176,9 @@ watch(() => props.rulesetId, async (newVal, oldVal) => {
   }
 });
 
-// Remove event listener on component unmount
-onUnmounted(() => {
-  document.removeEventListener('keydown', handleEscKey);
-});
-
 // Methods
 function closeModal() {
   emit('close');
-}
-
-// Handle ESC key press
-function handleEscKey(event) {
-  if (event.key === 'Escape') {
-    closeModal();
-  }
 }
 
 async function runTest() {

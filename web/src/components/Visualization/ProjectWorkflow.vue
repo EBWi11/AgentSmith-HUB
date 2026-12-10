@@ -1,5 +1,5 @@
 <template>
-  <div class="h-full w-full bg-gray-50">
+  <div class="workflow-canvas h-full w-full">
     <VueFlow
       v-model:nodes="nodes"
       v-model:edges="edges"
@@ -27,76 +27,65 @@
         </div>
       </template>
 
-      <Background :pattern-color="'#e5e7eb'" :gap="10" />
+      <Background :pattern-color="'#dbe4f0'" :gap="10" />
       <Controls :position="'top-right'" />
     </VueFlow>
 
     <!-- Right-click menu -->
-    <div v-if="showContextMenu" class="context-menu" :style="contextMenuStyle">
-      <div class="bg-white rounded-lg shadow-lg border border-gray-200 py-1 min-w-[160px]">
-        <button 
-          class="w-full px-4 py-2 text-left text-sm hover:bg-gray-100 flex items-center"
-          @click="viewSampleData"
-        >
-          <svg class="w-4 h-4 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
-          </svg>
-          View Sample Data
-        </button>
-      </div>
-    </div>
+    <WorkspaceMenu v-if="showContextMenu" class="context-menu py-1 min-w-[160px]" :point="contextMenuPoint" @close="showContextMenu = false">
+      <button
+        class="w-full px-4 py-2 text-left text-sm hover:bg-gray-100 flex items-center"
+        @click="viewSampleData"
+      >
+        <svg class="w-4 h-4 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
+        </svg>
+        View Sample Data
+      </button>
+    </WorkspaceMenu>
 
     <!-- Sample data modal -->
-    <div v-if="showSampleModal" class="fixed inset-0 bg-black bg-opacity-30 flex items-center justify-center z-50">
-      <div class="bg-white rounded-lg shadow-xl w-3/4 max-w-4xl">
-        <div class="px-6 py-4 border-b border-gray-200 flex justify-between items-center">
-          <h3 class="text-lg font-medium">Sample Data - {{ selectedNode?.data.nodeType }} ({{ selectedNode?.data.nodeName }})</h3>
-          <button @click="closeSampleModal" class="text-gray-400 hover:text-gray-500">
-            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" />
-            </svg>
-          </button>
+    <WorkspaceDialog v-if="showSampleModal" size="lg" @close="closeSampleModal">
+      <template #title>Sample Data - {{ selectedNode?.data.nodeType }} ({{ selectedNode?.data.nodeName }})</template>
+      <div class="space-y-3">
+        <div v-if="loadingSamples" class="flex justify-center items-center py-8">
+          <div class="animate-spin rounded-full h-8 w-8 border-b-2 border-primary"></div>
         </div>
-        <div class="p-6 max-h-[70vh] overflow-auto">
-          <div v-if="loadingSamples" class="flex justify-center items-center py-8">
-            <div class="animate-spin rounded-full h-8 w-8 border-b-2 border-primary"></div>
-          </div>
-          <div v-else-if="!sampleDataGrouped || Object.keys(sampleDataGrouped).length === 0" class="text-center text-gray-500 py-8">
-            No sample data available
-          </div>
-          <div v-else>
-            <!-- Simplified structure with less nesting -->
-            <div v-for="(samples, projectNodeSequence) in sampleDataGrouped" :key="projectNodeSequence" class="mb-6">
-              <div class="mb-2 flex items-center justify-between">
-                <h4 class="text-sm font-medium text-gray-700">Project Node Sequence: {{ projectNodeSequence }}</h4>
-                <span class="text-xs bg-blue-100 text-blue-800 px-2 py-1 rounded-full">{{ samples.length }} samples</span>
+        <div v-else-if="!sampleDataGrouped || Object.keys(sampleDataGrouped).length === 0" class="text-center text-gray-500 py-8">
+          No sample data available
+        </div>
+        <div v-else>
+          <!-- Simplified structure with less nesting -->
+          <div v-for="(samples, projectNodeSequence) in sampleDataGrouped" :key="projectNodeSequence" class="mb-6">
+            <div class="mb-2 flex items-center justify-between">
+              <h4 class="text-sm font-medium text-gray-700">Project Node Sequence: {{ projectNodeSequence }}</h4>
+              <span class="text-xs bg-blue-100 text-blue-800 px-2 py-1 rounded-full">{{ samples.length }} samples</span>
+            </div>
+
+            <div v-for="(sample, index) in samples.slice(0, 5)" :key="index" class="mb-3">
+              <div class="text-xs text-gray-500 mb-1 flex justify-between">
+                <span>Sample {{ index + 1 }}</span>
+                <span v-if="sample.timestamp">{{ new Date(sample.timestamp).toLocaleString('en-US', {
+                  year: 'numeric',
+                  month: '2-digit',
+                  day: '2-digit',
+                  hour: '2-digit',
+                  minute: '2-digit',
+                  second: '2-digit',
+                  hour12: false
+                }) }}</span>
               </div>
-              
-              <div v-for="(sample, index) in samples.slice(0, 5)" :key="index" class="mb-3">
-                <div class="text-xs text-gray-500 mb-1 flex justify-between">
-                  <span>Sample {{ index + 1 }}</span>
-                  <span v-if="sample.timestamp">{{ new Date(sample.timestamp).toLocaleString('en-US', {
-                    year: 'numeric',
-                    month: '2-digit',
-                    day: '2-digit',
-                    hour: '2-digit',
-                    minute: '2-digit',
-                    second: '2-digit',
-                    hour12: false
-                  }) }}</span>
-                </div>
-                <JsonViewer :value="sample.data || sample" height="auto" />
-              </div>
-              
-              <div v-if="samples.length > 5" class="text-center text-xs text-gray-500 mb-4">
-                ... and {{ samples.length - 5 }} more samples
-              </div>
+              <JsonViewer :value="sample.data || sample" height="auto" />
+            </div>
+
+            <div v-if="samples.length > 5" class="text-center text-xs text-gray-500 mb-4">
+              ... and {{ samples.length - 5 }} more samples
             </div>
           </div>
         </div>
       </div>
-    </div>
+    </WorkspaceDialog>
 
     <!-- Agent system_prompt tooltip -->
     <div v-if="agentTooltip.visible" class="agent-tooltip" :style="{ top: agentTooltip.y + 'px', left: agentTooltip.x + 'px' }">
@@ -107,6 +96,8 @@
 </template>
 
 <script setup>
+import WorkspaceDialog from '../WorkspaceDialog.vue'
+import WorkspaceMenu from '../WorkspaceMenu.vue'
 import { ref, watch, onMounted, onUnmounted, computed } from 'vue';
 import { VueFlow } from '@vue-flow/core';
 import { Background } from '@vue-flow/background';
@@ -158,11 +149,7 @@ const agentTooltip = ref({ visible: false, content: '', x: 0, y: 0 });
 
 // Right-click menu related
 const showContextMenu = ref(false);
-const contextMenuStyle = ref({
-  position: 'fixed',
-  top: '0px',
-  left: '0px',
-});
+const contextMenuPoint = ref(null);
 const selectedNode = ref(null);
 
 // Sample data related
@@ -236,11 +223,7 @@ function handleNodeContextMenu(event, nodeProps) {
   event.preventDefault();
   event.stopPropagation();
   showContextMenu.value = true;
-  contextMenuStyle.value = {
-    position: 'fixed',
-    top: `${event.clientY}px`,
-    left: `${event.clientX}px`,
-  };
+  contextMenuPoint.value = { x: event.clientX, y: event.clientY };
   selectedNode.value = nodeProps;
 }
 
@@ -252,13 +235,7 @@ function onGlobalClick(event) {
 
 // Handle ESC key press
 function handleEscKey(event) {
-  if (event.key === 'Escape') {
-    if (showSampleModal.value) {
-      closeSampleModal();
-    } else if (showContextMenu.value) {
-      showContextMenu.value = false;
-    }
-  }
+  if (event.key === 'Escape') showContextMenu.value = false;
 }
 
 // Add global click event listener on component mount
@@ -770,6 +747,8 @@ function stopMessageRefresh() {
 @import '@vue-flow/core/dist/style.css';
 @import '@vue-flow/controls/dist/style.css';
 
+.workflow-canvas { background: var(--workspace-subtle); }
+
 .vue-flow__attribution {
     display: none;
 }
@@ -783,10 +762,6 @@ function stopMessageRefresh() {
 
 .vue-flow__node:hover {
   transform: scale(1.02);
-}
-
-.context-menu {
-  z-index: 1000;
 }
 
 /* 限制控制按钮在预览区域内 */

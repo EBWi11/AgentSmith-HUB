@@ -5,11 +5,11 @@
   <!-- Create Mode -->
   <div v-else-if="props.item && props.item.isNew" class="h-full flex flex-col">
     <!-- Special layout for projects: Split view with live preview -->
-    <div v-if="isProject" class="flex h-full">
-      <div class="w-1/2 h-full">
+    <div v-if="isProject" class="project-split">
+      <div class="project-pane">
         <MonacoEditor v-model:value="editorValue" :language="props.item.type === 'rulesets' ? 'xml' : (props.item.type === 'plugins' ? 'go' : 'yaml')" :read-only="false" :error-lines="errorLines" class="h-full" @save="saveNew" @line-change="handleLineChange" @test="handleTestShortcut" :component-id="props.item?.id" :component-type="props.item?.type" />
       </div>
-      <div class="w-1/2 h-full border-l border-gray-200">
+      <div class="project-pane project-preview">
         <div class="p-3 bg-gray-50 border-b border-gray-200">
           <h3 class="text-sm font-medium text-gray-700 flex items-center">
             <svg class="w-4 h-4 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -240,10 +240,10 @@
          <!-- Special layout for projects: Split view with live preview -->
      <div v-if="isProject" class="h-full flex flex-col">
        <!-- Unified header for project edit mode -->
-       <div class="flex justify-between px-4 py-1.5 bg-gray-50 border-b">
+       <div class="workspace-toolbar component-toolbar">
          <div class="flex items-center">
            <!-- Component type and filename -->
-           <span class="text-xs font-medium text-gray-700 mr-3">
+           <span class="component-title mr-3">
              {{ getComponentTypeLabel(props.item?.type) }}: {{ props.item?.id }}
            </span>
            
@@ -259,11 +259,11 @@
          </div>
        </div>
        
-       <div class="flex h-full">
-         <div class="w-1/2 h-full">
+       <div class="project-split">
+         <div class="project-pane">
            <MonacoEditor v-model:value="editorValue" :language="props.item.type === 'rulesets' ? 'xml' : (props.item.type === 'plugins' ? 'go' : 'yaml')" :read-only="false" :error-lines="errorLines" class="h-full" @save="saveEdit" @line-change="handleLineChange" @test="handleTestShortcut" :component-id="props.item?.id" :component-type="props.item?.type" />
          </div>
-         <div class="w-1/2 h-full border-l border-gray-200">
+         <div class="project-pane project-preview">
           <div class="p-3 bg-gray-50 border-b border-gray-200">
             <h3 class="text-sm font-medium text-gray-700 flex items-center">
               <svg class="w-4 h-4 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -280,10 +280,10 @@
     <!-- Default full-screen editor for other component types -->
     <div v-else class="h-full flex flex-col">
       <!-- Unified header for edit mode -->
-      <div class="flex justify-between px-4 py-1.5 bg-gray-50 border-b">
+      <div class="workspace-toolbar component-toolbar">
         <div class="flex items-center">
           <!-- Component type and filename -->
-          <span class="text-xs font-medium text-gray-700 mr-3">
+          <span class="component-title mr-3">
             {{ getComponentTypeLabel(props.item?.type) }}: {{ props.item?.id }}
           </span>
           
@@ -493,12 +493,12 @@
   </div>
 
   <!-- Special layout for projects -->
-  <div v-else-if="props.item && props.item.type === 'projects' && detail && detail.raw" class="h-full flex flex-col">
+  <div v-else-if="props.item && props.item.type === 'projects' && detail && typeof detail.raw === 'string'" class="h-full flex flex-col">
     <!-- Unified header for project view mode -->
-    <div class="flex justify-between px-4 py-1.5 bg-gray-50 border-b">
+    <div class="workspace-toolbar component-toolbar">
       <div class="flex items-center">
         <!-- Component type and filename -->
-        <span class="text-xs font-medium text-gray-700 mr-3">
+        <span class="component-title mr-3">
           {{ getComponentTypeLabel(props.item?.type) }}: {{ props.item?.id }}
         </span>
         
@@ -514,22 +514,22 @@
       </div>
     </div>
     
-    <div class="flex h-full">
-      <div class="w-1/2 h-full">
+    <div class="project-split">
+      <div class="project-pane">
          <MonacoEditor :value="detail.raw" :language="props.item.type === 'rulesets' ? 'xml' : (props.item.type === 'plugins' ? 'go' : 'yaml')" :read-only="true" class="h-full" :component-id="props.item?.id" :component-type="props.item?.type" />
       </div>
-      <div class="w-1/2 h-full border-l border-gray-200">
+      <div class="project-pane project-preview">
         <ProjectWorkflow :projectContent="detail.raw" :projectId="props.item?.id || detail.id" :enableMessages="detail.status === 'running'" />
       </div>
     </div>
   </div>
 
   <!-- Default layout for other components -->
-  <div v-else-if="detail && detail.raw" class="h-full flex flex-col">
-    <div class="flex justify-between px-4 py-1.5 bg-gray-50 border-b">
+  <div v-else-if="detail && typeof detail.raw === 'string'" class="h-full flex flex-col">
+    <div class="workspace-toolbar component-toolbar">
       <div class="flex items-center">
         <!-- Component type and filename -->
-        <span class="text-xs font-medium text-gray-700 mr-3">
+        <span class="component-title mr-3">
           {{ getComponentTypeLabel(props.item?.type) }}: {{ props.item?.id }}
         </span>
         
@@ -695,31 +695,26 @@
   />
 
   <!-- Project Operation Warning Modal -->
-  <div v-if="projectWarningModal" class="fixed inset-0 bg-black bg-opacity-30 flex items-center justify-center z-50">
-    <div class="bg-white rounded-lg shadow-xl w-96 p-6">
-      <div class="flex items-center mb-4 text-yellow-600">
-        <svg class="w-6 h-6 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
-        </svg>
-        <h3 class="text-lg font-medium">Warning</h3>
-      </div>
-      
-      <p class="mb-4 text-sm text-gray-600">{{ projectWarningMessage }}</p>
-      
-      <div class="flex justify-end space-x-3">
-        <button @click="closeProjectWarningModal" class="btn btn-secondary btn-sm">
-          Cancel
-        </button>
-        <button @click="continueProjectOperation" class="btn btn-warning btn-sm" :disabled="projectOperationLoading">
-          <span v-if="projectOperationLoading" class="w-3 h-3 border-1.5 border-current border-t-transparent rounded-full animate-spin mr-1"></span>
-          Continue Anyway
-        </button>
-      </div>
-    </div>
-  </div>
+  <WorkspaceDialog v-if="projectWarningModal" size="sm" tone="warning" @close="closeProjectWarningModal">
+    <template #title>Warning</template>
+    <p class="mb-4 text-sm text-gray-600">{{ projectWarningMessage }}</p>
+    <template #actions>
+      <button @click="closeProjectWarningModal" class="btn btn-secondary btn-sm">
+        Cancel
+      </button>
+      <button @click="continueProjectOperation" class="btn btn-warning btn-sm" :disabled="projectOperationLoading">
+        <span v-if="projectOperationLoading" class="w-3 h-3 border-1.5 border-current border-t-transparent rounded-full animate-spin mr-1"></span>
+        Continue Anyway
+      </button>
+    </template>
+  </WorkspaceDialog>
+  <ConfirmationDialog v-if="confirmation" :request="confirmation" @decision="finishConfirmation" />
 </template>
 
 <script setup>
+import ConfirmationDialog from './ConfirmationDialog.vue'
+import { useConfirmation } from '../composables/useConfirmation'
+import WorkspaceDialog from './WorkspaceDialog.vue'
 import { ref, watch, inject, computed, onMounted, onBeforeUnmount, onUnmounted, watchEffect, nextTick } from 'vue'
 import { hubApi } from '../api'
 import { useDataCacheStore } from '../stores/dataCache'
@@ -737,6 +732,8 @@ import { extractLineNumber, getComponentTypeLabel } from '../utils/common'
 // Test caches are now integrated into DataCache store
 
 import { getDefaultTemplate } from '../utils/templateGenerator'
+
+const { confirmation, confirmAction, finishConfirmation } = useConfirmation()
 
 // Props
 const props = defineProps({
@@ -759,7 +756,7 @@ const {
   verifyComponent,
   validateBeforeSave,
   verifyAfterSave
-} = useComponentValidation()
+} = useComponentValidation(confirmAction)
 
 const {
   saving,
@@ -884,10 +881,8 @@ const lastProjectOperation = ref(0)
 watch(
   () => props.item,
   (newVal, oldVal) => {
-    // Skip if we're preventing refetch (during save operations)
-    if (preventRefetch.value) {
-      return
-    }
+    if (preventRefetch.value && newVal?.type === oldVal?.type && newVal?.id === oldVal?.id &&
+        newVal?.isEdit === oldVal?.isEdit && newVal?.isNew === oldVal?.isNew) return
     
     if (!newVal) {
       detail.value = null;
@@ -920,7 +915,7 @@ watch(
 // Functions now imported from utils/common.js and composables
 
 // Methods
-async function fetchDetail(item, forEdit = false) {
+async function fetchDetail(item, forEdit = false, forceReload = false) {
   detail.value = null
   error.value = null
   if (!item || !item.id) {
@@ -940,7 +935,7 @@ async function fetchDetail(item, forEdit = false) {
     }
     
     // Get details using unified dataCache
-    data = await dataCache.fetchComponentDetail(item.type, item.id, forEdit)
+    data = await dataCache.fetchComponentDetail(item.type, item.id, forEdit || forceReload)
     
     // Check if this is a temporary file
     if (data && data.path) {
@@ -1046,7 +1041,7 @@ function handleLineChange(newLineNumber) {
 async function verifyCurrentComponent() {
   if (!props.item?.type || !props.item?.id) return;
   
-  const contentToVerify = props.item?.isEdit ? editorValue.value : detail.value?.raw;
+  const contentToVerify = (props.item?.isEdit || props.item?.isNew) ? editorValue.value : detail.value?.raw;
   await verifyComponent(props.item.type, props.item.id, contentToVerify);
 }
 
@@ -1178,6 +1173,7 @@ onMounted(async () => {
 
   // Add keyboard shortcuts
   const handleKeyDown = (event) => {
+    if (document.querySelector('dialog[open]')) return;
     const isMac = navigator.platform.toUpperCase().indexOf('MAC') >= 0;
     const cmdKey = isMac ? event.metaKey : event.ctrlKey;
     
@@ -1249,7 +1245,9 @@ async function saveEdit(content) {
   const success = await saveEditComponent(currentItem.type, currentItem.id, contentToSave, {
     validateBeforeSave,
     verifyAfterSave,
-    fetchDetail,
+    fetchDetail: (item) => {
+      if (props.item?.id === item.id && props.item?.type === item.type) return fetchDetail(item, false, true)
+    },
     onSuccess: (item) => {
       // Test cache is now cleared automatically when component cache is updated
       
@@ -1614,6 +1612,60 @@ defineExpose({
 </script> 
 
 <style scoped>
+.component-toolbar {
+  flex-shrink: 0;
+  padding-block: 9px;
+}
+
+.component-toolbar > div {
+  flex-wrap: wrap;
+  row-gap: 5px;
+  min-width: 0;
+}
+
+.project-split {
+  display: grid;
+  flex: 1;
+  min-height: 0;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.project-pane {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.project-preview {
+  border-inline-start: 1px solid var(--workspace-line);
+}
+
+.project-preview > .workflow-canvas {
+  flex: 1;
+  min-height: 0;
+}
+
+@media (max-width: 760px) {
+  .project-split {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: repeat(2, minmax(0, 1fr));
+  }
+
+  .project-preview {
+    border-inline-start: 0;
+    border-top: 1px solid var(--workspace-line);
+  }
+}
+
+.component-title {
+  color: var(--workspace-ink);
+  font-size: 0.9rem;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+
 
 .animate-pulse {
   animation: pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
@@ -1626,283 +1678,6 @@ defineExpose({
   50% {
     opacity: .5;
   }
-}
-
-/* Test Ruleset Button - Minimal Style */
-.btn.btn-test-ruleset {
-  background: transparent !important;
-  border: 1px solid #d1d5db !important;
-  color: #6b7280 !important;
-  transition: all 0.15s ease !important;
-  box-shadow: none !important;
-  transform: none !important;
-}
-
-.btn.btn-test-ruleset:hover:not(:disabled) {
-  border-color: #9ca3af !important;
-  color: #374151 !important;
-  background: rgba(249, 250, 251, 0.5) !important;
-  box-shadow: none !important;
-  transform: none !important;
-}
-
-
-/* Test Project Button - Minimal Style */
-.btn.btn-test-project {
-  background: transparent !important;
-  border: 1px solid #d1d5db !important;
-  color: #6b7280 !important;
-  transition: all 0.15s ease !important;
-  box-shadow: none !important;
-  transform: none !important;
-}
-
-.btn.btn-test-project:hover:not(:disabled) {
-  border-color: #0891b2 !important;
-  color: #0891b2 !important;
-  background: rgba(236, 254, 255, 0.3) !important;
-  box-shadow: none !important;
-  transform: none !important;
-}
-
-/* Test Plugin Button - Minimal Style */
-.btn.btn-test-plugin {
-  background: transparent !important;
-  border: 1px solid #d1d5db !important;
-  color: #6b7280 !important;
-  transition: all 0.15s ease !important;
-  box-shadow: none !important;
-  transform: none !important;
-}
-
-.btn.btn-test-plugin:hover:not(:disabled) {
-  border-color: #6366f1 !important;
-  color: #6366f1 !important;
-  background: rgba(238, 242, 255, 0.3) !important;
-  box-shadow: none !important;
-  transform: none !important;
-}
-
-/* Test Output Button - Minimal Style (same as ruleset) */
-.btn.btn-test-output {
-  background: transparent !important;
-  border: 1px solid #d1d5db !important;
-  color: #6b7280 !important;
-  transition: all 0.15s ease !important;
-  box-shadow: none !important;
-  transform: none !important;
-}
-
-.btn.btn-test-output:hover:not(:disabled) {
-  border-color: #9ca3af !important;
-  color: #374151 !important;
-  background: rgba(249, 250, 251, 0.5) !important;
-  box-shadow: none !important;
-  transform: none !important;
-}
-
-/* Verify Buttons - Minimal Style */
-.btn.btn-verify {
-  background: transparent !important;
-  border: 1px solid #d1d5db !important;
-  color: #6b7280 !important;
-  transition: all 0.15s ease !important;
-  box-shadow: none !important;
-  transform: none !important;
-}
-
-.btn.btn-verify:hover:not(:disabled) {
-  border-color: #059669 !important;
-  color: #059669 !important;
-  background: rgba(236, 253, 245, 0.3) !important;
-  box-shadow: none !important;
-  transform: none !important;
-}
-
-/* Connect Check Button - Minimal Style */
-.btn.btn-connect {
-  background: transparent !important;
-  border: 1px solid #d1d5db !important;
-  color: #6b7280 !important;
-  transition: all 0.15s ease !important;
-  box-shadow: none !important;
-  transform: none !important;
-}
-
-.btn.btn-connect:hover:not(:disabled) {
-  border-color: #8b5cf6 !important;
-  color: #8b5cf6 !important;
-  background: rgba(250, 245, 255, 0.3) !important;
-  box-shadow: none !important;
-  transform: none !important;
-}
-
-/* Primary Buttons (Save/Create/Update) - Minimal Style */
-.btn.btn-primary {
-  background: transparent !important;
-  border: 1px solid #3b82f6 !important;
-  color: #3b82f6 !important;
-  transition: all 0.15s ease !important;
-  box-shadow: none !important;
-  transform: none !important;
-}
-
-.btn.btn-primary:hover:not(:disabled) {
-  border-color: #2563eb !important;
-  color: #2563eb !important;
-  background: rgba(59, 130, 246, 0.05) !important;
-  box-shadow: none !important;
-  transform: none !important;
-}
-
-.btn.btn-primary:disabled {
-  border-color: #d1d5db !important;
-  color: #9ca3af !important;
-  background: transparent !important;
-  box-shadow: none !important;
-  transform: none !important;
-}
-
-/* Secondary Buttons (Cancel) - Minimal Style */
-.btn.btn-secondary {
-  background: transparent !important;
-  border: 1px solid #d1d5db !important;
-  color: #6b7280 !important;
-  transition: all 0.15s ease !important;
-  box-shadow: none !important;
-  transform: none !important;
-}
-
-.btn.btn-secondary:hover:not(:disabled) {
-  border-color: #9ca3af !important;
-  color: #374151 !important;
-  background: rgba(249, 250, 251, 0.5) !important;
-  box-shadow: none !important;
-  transform: none !important;
-}
-
-/* Project Control Buttons - Minimal Style */
-.btn.btn-start {
-  background: transparent !important;
-  border: 1px solid #d1d5db !important;
-  color: #6b7280 !important;
-  transition: all 0.15s ease !important;
-  box-shadow: none !important;
-  transform: none !important;
-}
-
-.btn.btn-start:hover:not(:disabled) {
-  border-color: #059669 !important;
-  color: #059669 !important;
-  background: rgba(236, 253, 245, 0.3) !important;
-  box-shadow: none !important;
-  transform: none !important;
-}
-
-.btn.btn-stop {
-  background: transparent !important;
-  border: 1px solid #d1d5db !important;
-  color: #6b7280 !important;
-  transition: all 0.15s ease !important;
-  box-shadow: none !important;
-  transform: none !important;
-}
-
-.btn.btn-stop:hover:not(:disabled) {
-  border-color: #dc2626 !important;
-  color: #dc2626 !important;
-  background: rgba(254, 242, 242, 0.3) !important;
-  box-shadow: none !important;
-  transform: none !important;
-}
-
-.btn.btn-restart {
-  background: transparent !important;
-  border: 1px solid #d1d5db !important;
-  color: #6b7280 !important;
-  transition: all 0.15s ease !important;
-  box-shadow: none !important;
-  transform: none !important;
-}
-
-.btn.btn-restart:hover:not(:disabled) {
-  border-color: #f59e0b !important;
-  color: #f59e0b !important;
-  background: rgba(255, 251, 235, 0.3) !important;
-  box-shadow: none !important;
-  transform: none !important;
-}
-
-/* Warning Buttons - Minimal Style */
-.btn.btn-warning {
-  background: transparent !important;
-  border: 1px solid #f59e0b !important;
-  color: #f59e0b !important;
-  transition: all 0.15s ease !important;
-  box-shadow: none !important;
-  transform: none !important;
-}
-
-.btn.btn-warning:hover:not(:disabled) {
-  border-color: #d97706 !important;
-  color: #d97706 !important;
-  background: rgba(255, 251, 235, 0.3) !important;
-  box-shadow: none !important;
-  transform: none !important;
-}
-
-/* Icon Buttons - Minimal Style */
-.btn.btn-icon {
-  background: transparent !important;
-  border: 1px solid transparent !important;
-  color: #6b7280 !important;
-  transition: all 0.15s ease !important;
-  padding: 0.5rem !important;
-  box-shadow: none !important;
-  transform: none !important;
-}
-
-.btn.btn-icon:hover:not(:disabled) {
-  border-color: #d1d5db !important;
-  color: #374151 !important;
-  background: rgba(249, 250, 251, 0.5) !important;
-  box-shadow: none !important;
-  transform: none !important;
-}
-
-/* Ghost Button Variants */
-.btn.btn-secondary-ghost {
-  background: transparent !important;
-  border: 1px solid transparent !important;
-  color: #6b7280 !important;
-  transition: all 0.15s ease !important;
-  box-shadow: none !important;
-  transform: none !important;
-}
-
-.btn.btn-secondary-ghost:hover:not(:disabled) {
-  border-color: #d1d5db !important;
-  color: #374151 !important;
-  background: rgba(249, 250, 251, 0.5) !important;
-  box-shadow: none !important;
-  transform: none !important;
-}
-
-/* General Button Styles - Minimal Tech Theme */
-button {
-  transition: all 0.15s ease !important;
-}
-
-/* Disabled button states */
-button:disabled {
-  opacity: 0.5 !important;
-  cursor: not-allowed !important;
-}
-
-/* Enhanced focus states for accessibility */
-button:focus {
-  outline: 2px solid #3b82f6 !important;
-  outline-offset: 2px !important;
 }
 
 /* Validation Styles - Minimal Tech Theme */
@@ -1934,6 +1709,8 @@ button:focus {
   margin-right: 0;
   padding-right: 1rem;
   z-index: 10;
+  flex-wrap: wrap;
+  row-gap: 6px;
 }
 
 </style>

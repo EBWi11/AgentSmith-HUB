@@ -1,9 +1,14 @@
 <template>
-  <div class="flex items-center justify-center min-h-screen">
-    <div class="text-center">
-      <p class="text-gray-600">Completing sign-in...</p>
-    </div>
-  </div>
+  <main class="auth-shell">
+    <section class="auth-card workspace-panel">
+      <div class="auth-brand">
+        <img src="/agentsmith-hub-logo.png" alt="AgentSmith HUB" width="2172" height="724">
+      </div>
+      <div class="auth-form" role="status">
+        <h1 class="workspace-title">Completing sign-in…</h1>
+      </div>
+    </section>
+  </main>
 </template>
 
 <script>

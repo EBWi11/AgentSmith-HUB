@@ -1,13 +1,14 @@
 <template>
-  <div class="h-full flex flex-col bg-white">
+  <div class="workspace-page">
     <!-- Header -->
-    <div class="flex items-center justify-between p-4 border-b border-gray-200">
-      <h1 class="text-xl font-semibold text-gray-900">Operations History</h1>
+    <div class="workspace-page-content log-page">
+    <header class="workspace-page-heading">
+      <h1 class="workspace-title">Operations History</h1>
       <div class="flex items-center space-x-2">
         <button 
           @click="refreshHistory" 
           :disabled="loading"
-          class="btn btn-secondary btn-sm"
+          class="workspace-button"
         >
           <svg v-if="loading" class="w-4 h-4 animate-spin mr-2" fill="none" viewBox="0 0 24 24">
             <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
@@ -19,27 +20,27 @@
           Refresh
         </button>
         <button
-          @click="exportOperations"
-          :disabled="operations.length === 0"
-          class="btn btn-secondary btn-sm"
+          @click="exportOperations" title="Export the current page as CSV"
+          :disabled="loading || operations.length === 0"
+          class="workspace-button"
         >
           <svg class="w-4 h-4 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"></path>
           </svg>
-          Export
+          Export CSV
         </button>
       </div>
-    </div>
+    </header>
 
     <!-- Filters -->
-    <div class="p-4 border-b border-gray-200 bg-gray-50">
+    <div class="workspace-panel workspace-filters log-filters">
       <!-- (View mode toggle removed) -->
 
-      <div class="grid grid-cols-1 md:grid-cols-3 lg:grid-cols-6 gap-4">
+      <div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4">
         <!-- Operation Type Filter -->
         <div>
-          <label class="block text-sm font-medium text-gray-700 mb-1">Operation Type</label>
-          <select v-model="filters.operationType" @change="applyFilters" class="filter-select">
+          <label for="ops-operationType" class="block text-sm font-medium text-gray-700 mb-1">Operation Type</label>
+          <select id="ops-operationType" v-model="filters.operationType" @change="applyFilters" class="filter-select">
             <option value="">All Types</option>
             <option value="component_add">Component Add</option>
             <option value="component_update">Component Update</option>
@@ -57,8 +58,8 @@
 
         <!-- Component Type Filter -->
         <div>
-          <label class="block text-sm font-medium text-gray-700 mb-1">Component Type</label>
-          <select v-model="filters.componentType" @change="applyFilters" class="filter-select">
+          <label for="ops-componentType" class="block text-sm font-medium text-gray-700 mb-1">Component Type</label>
+          <select id="ops-componentType" v-model="filters.componentType" @change="applyFilters" class="filter-select">
             <option value="">All Components</option>
             <option value="input">Input</option>
             <option value="output">Output</option>
@@ -72,9 +73,9 @@
 
         <!-- Status Filter -->
         <div>
-          <label class="block text-sm font-medium text-gray-700 mb-1">Status</label>
-          <select v-model="filters.status" @change="applyFilters" class="filter-select">
-            <option value="">All Status</option>
+          <label for="ops-status" class="block text-sm font-medium text-gray-700 mb-1">Status</label>
+          <select id="ops-status" v-model="filters.status" @change="applyFilters" class="filter-select">
+            <option value="">All statuses</option>
             <option value="success">Success</option>
             <option value="failed">Failed</option>
           </select>
@@ -82,8 +83,8 @@
 
         <!-- Node Filter -->
         <div>
-          <label class="block text-sm font-medium text-gray-700 mb-1">Node</label>
-          <select v-model="filters.nodeId" @change="applyFilters" class="filter-select">
+          <label for="ops-nodeId" class="block text-sm font-medium text-gray-700 mb-1">Node</label>
+          <select id="ops-nodeId" v-model="filters.nodeId" @change="applyFilters" class="filter-select">
             <option value="all">All Nodes</option>
             <option v-for="nodeId in availableNodes" :key="nodeId" :value="nodeId">
               {{ nodeId }}
@@ -93,8 +94,8 @@
 
         <!-- Time Range Filter -->
         <div>
-          <label class="block text-sm font-medium text-gray-700 mb-1">Time Range</label>
-          <select v-model="filters.timeRange" @change="handleTimeRangeChange" class="filter-select">
+          <label for="ops-timeRange" class="block text-sm font-medium text-gray-700 mb-1">Time Range</label>
+          <select id="ops-timeRange" v-model="filters.timeRange" @change="handleTimeRangeChange" class="filter-select">
             <option value="1h">Last Hour</option>
             <option value="12h">Last 12 Hours</option>
             <option value="24h">Last 24 Hours</option>
@@ -106,12 +107,12 @@
 
         <!-- Search -->
         <div>
-          <label class="block text-sm font-medium text-gray-700 mb-1">Search</label>
+          <label for="ops-keyword" class="block text-sm font-medium text-gray-700 mb-1">Search</label>
           <input 
-            v-model="filters.keyword" 
+            id="ops-keyword" v-model="filters.keyword"
             @input="debouncedSearch"
             type="text" 
-            placeholder="Search operations, components, errors, or node IDs..."
+            placeholder="Search operations…"
             class="filter-input"
           >
         </div>
@@ -120,18 +121,18 @@
       <!-- Custom Date Range (shown when custom is selected) -->
       <div v-if="filters.timeRange === 'custom'" class="mt-4 grid grid-cols-1 md:grid-cols-2 gap-4">
         <div>
-          <label class="block text-sm font-medium text-gray-700 mb-1">Start Date</label>
+          <label for="ops-startDate" class="block text-sm font-medium text-gray-700 mb-1">Start Date</label>
           <input 
-            v-model="filters.startDate" 
+            id="ops-startDate" v-model="filters.startDate"
             @change="applyFilters"
             type="datetime-local" 
             class="filter-input"
           >
         </div>
         <div>
-          <label class="block text-sm font-medium text-gray-700 mb-1">End Date</label>
+          <label for="ops-endDate" class="block text-sm font-medium text-gray-700 mb-1">End Date</label>
           <input 
-            v-model="filters.endDate" 
+            id="ops-endDate" v-model="filters.endDate"
             @change="applyFilters"
             type="datetime-local" 
             class="filter-input"
@@ -143,7 +144,11 @@
     </div>
 
     <!-- Content -->
-    <div class="flex-1 overflow-y-auto">
+    <div class="workspace-panel log-results" :aria-busy="loading">
+      <div class="log-results-heading">
+        <h2>Operations</h2>
+        <span class="workspace-caption" role="status">{{ totalCount.toLocaleString() }} matching</span>
+      </div>
       <div v-if="loading && !operations.length" class="flex items-center justify-center h-64">
         <div class="text-gray-500">Loading operations history...</div>
       </div>
@@ -152,63 +157,38 @@
         {{ error }}
       </div>
       
-      <div v-else-if="!operations.length" class="flex-1 flex items-center justify-center text-gray-500">
+      <div v-else-if="!operations.length" class="workspace-empty">
         No operations found
       </div>
       
-      <div v-else class="space-y-2 p-4">
+      <div v-else class="log-list">
+        <div class="log-column-headings" aria-hidden="true">
+          <span>Operation</span><span>Target</span><span>Time</span><span>Status</span><span></span>
+        </div>
         <div 
           v-for="operation in operations" 
           :key="getOperationKey(operation)" 
-          class="border border-gray-200 rounded-lg overflow-hidden hover:border-gray-300 transition-colors"
+          class="log-record"
         >
-          <div class="flex items-center justify-between p-3 bg-gray-50 border-b border-gray-200 cursor-pointer"
-               @click="toggleOperationDetail(operation)">
-            <div class="flex items-center space-x-3">
-              <div class="flex items-center space-x-2">
-                <!-- Operation Type Icon -->
-                <div class="flex items-center justify-center w-8 h-8 rounded-full" :class="getOperationTypeClass(operation.type)">
-                  <svg class="w-4 h-4 text-white" fill="currentColor" viewBox="0 0 20 20" v-html="getOperationTypeIcon(operation.type)"></svg>
-                </div>
-                
-                <!-- Operation Info -->
-                <div>
-                  <h3 class="font-medium text-gray-900">
-                    {{ getOperationTypeLabel(operation.type) }}
-                    <span v-if="operation.component_type && operation.component_id" class="ml-2 text-sm font-normal text-gray-600">
-                      {{ operation.component_type }}: {{ operation.component_id }}
-                    </span>
-                    <span v-else-if="operation.project_id" class="ml-2 text-sm font-normal text-gray-600">
-                      Project: {{ operation.project_id }}
-                    </span>
-                  </h3>
-                  <div class="flex items-center space-x-2 text-sm text-gray-500">
-                    <span>{{ formatTimestamp(operation.timestamp) }}</span>
-                    <span v-if="operation.details?.node_id || operation.node_id" class="text-xs text-blue-600 bg-blue-100 px-2 py-1 rounded font-medium">
-                      {{ operation.details?.node_id || operation.node_id }}
-                    </span>
-                  </div>
-                </div>
-              </div>
-            </div>
-            
-            <div class="flex items-center space-x-2">
-              <!-- Status Badge -->
-              <span class="px-2 py-1 text-xs font-medium rounded-full" :class="getStatusClass(operation.status)">
-                {{ operation.status }}
+          <LogRecordButton :title="getOperationTypeLabel(operation.type) || 'Unknown operation'"
+                           :timestamp="operation.timestamp" :time="formatTimestamp(operation.timestamp)"
+                           :full-time="formatFullTimestamp(operation.timestamp)"
+                           :expanded="expandedOperations.has(getOperationKey(operation))"
+                           @toggle="toggleOperationDetail(operation)">
+            <template #context>
+              <span v-if="operation.component_id">{{ operation.component_id }}</span>
+              <span v-else>{{ operation.project_id || '—' }}</span>
+              <small>{{ [operation.component_type, operation.details?.node_id || operation.node_id].filter(Boolean).join(' · ') }}</small>
+            </template>
+            <template #result>
+              <span class="workspace-badge log-status" :data-tone="operation.status === 'success' ? 'success' : operation.status === 'failed' ? 'error' : undefined">
+                {{ operation.status || 'Unknown' }}
               </span>
-              
-              <!-- Expand/Collapse Icon -->
-              <svg class="w-4 h-4 text-gray-400 transform transition-transform" 
-                   :class="{ 'rotate-90': expandedOperations.has(getOperationKey(operation)) }"
-                   fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"></path>
-              </svg>
-            </div>
-          </div>
-          
+            </template>
+          </LogRecordButton>
+
           <!-- Operation Details (expanded) -->
-          <div v-if="expandedOperations.has(getOperationKey(operation))" class="p-4 bg-white">
+          <div v-if="expandedOperations.has(getOperationKey(operation))" class="log-row-detail">
             <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
               <!-- Basic Info -->
               <div>
@@ -297,10 +277,9 @@
           </div>
         </div>
       </div>
-    </div>
 
     <!-- Pagination -->
-    <div v-if="totalCount > 0" class="flex items-center justify-between p-4 border-t border-gray-200 bg-gray-50">
+    <div v-if="totalCount > 0" class="log-pagination">
       <div class="text-sm text-gray-700">
         Showing {{ ((currentPage - 1) * pageSize) + 1 }} to {{ Math.min(currentPage * pageSize, totalCount) }} of {{ totalCount }} operations
       </div>
@@ -308,7 +287,7 @@
         <button 
           @click="previousPage" 
           :disabled="currentPage <= 1 || loading"
-          class="btn btn-secondary btn-sm"
+          class="workspace-button"
         >
           Previous
         </button>
@@ -318,16 +297,19 @@
         <button 
           @click="nextPage" 
           :disabled="currentPage >= totalPages || loading"
-          class="btn btn-secondary btn-sm"
+          class="workspace-button"
         >
           Next
         </button>
       </div>
     </div>
   </div>
+  </div>
+  </div>
 </template>
 
 <script setup>
+import LogRecordButton from './LogRecordButton.vue'
 import { ref, computed, onMounted, nextTick, inject } from 'vue'
 import { hubApi } from '../api'
 import { useDataCacheStore } from '../stores/dataCache'
@@ -675,40 +657,6 @@ function getOperationTypeLabel(type) {
     'instruction_publish': 'Instruction Publish'
   }
   return labels[type] || type
-}
-
-function getOperationTypeClass(type) {
-  const classes = {
-    'component_add': 'bg-green-600',
-    'component_update': 'bg-blue-600',
-    'component_delete': 'bg-red-600',
-    'change_push': 'bg-blue-500',
-    'local_push': 'bg-purple-500',
-    'project_start': 'bg-green-500',
-    'project_stop': 'bg-red-500',
-    'project_restart': 'bg-orange-500',
-    'ruleset_hot_reload': 'bg-cyan-500',
-    'agent_hot_reload': 'bg-teal-500',
-    'instruction_publish': 'bg-indigo-500'
-  }
-  return classes[type] || 'bg-gray-500'
-}
-
-function getOperationTypeIcon(type) {
-  const icons = {
-    'component_add': '<path d="M12 9v3m0 0v3m0-3h3m-3 0H9m12 0a9 9 0 11-18 0 9 9 0 0118 0z"/>',
-    'component_update': '<path d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/>',
-    'component_delete': '<path d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/>',
-    'change_push': '<path d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M9 12l2 2 4-4"/>',
-    'local_push': '<path d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M13 13l3-3-3-3m-4 6L6 10l3-3"/>',
-    'project_start': '<path d="M14.828 14.828a4 4 0 01-5.656 0M9 10h1m4 0h1m-6 4h8a2 2 0 002-2V8a2 2 0 00-2-2H8a2 2 0 00-2 2v4a2 2 0 002 2z"/>',
-    'project_stop': '<path d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/><path d="M9 10a1 1 0 011-1h4a1 1 0 011 1v4a1 1 0 01-1 1h-4a1 1 0 01-1-1v-4z"/>',
-    'project_restart': '<path d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/>',
-    'ruleset_hot_reload': '<path d="M13.875 18.825A10.05 10.05 0 0112 19c-4.97 0-9-4.03-9-9s4.03-9 9-9c3.3 0 6.19 1.78 7.75 4.43M12 7v5l3 3M21 12h-6m0 0l2-2m-2 2l2 2"/>',
-    'agent_hot_reload': '<path d="M17 20h5V9H2v11h5m10 0v-2a4 4 0 00-8 0v2m8 0H9m8-11a4 4 0 11-8 0 4 4 0 018 0z"/>',
-    'instruction_publish': '<path d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/>'
-  }
-  return icons[type] || '<path d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/>'
 }
 
 function getStatusClass(status) {

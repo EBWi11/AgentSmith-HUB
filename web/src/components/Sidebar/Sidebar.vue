@@ -91,12 +91,12 @@
             <div v-if="!props.collapsed" class="relative mr-3 flex items-center space-x-1">
               <!-- For rulesets: dropdown with Add Ruleset / Create Folder -->
               <template v-if="type === 'rulesets' && !section.children">
-                <button @click.stop="showRulesetAddDropdown = !showRulesetAddDropdown" 
+                <button @click.stop="toggleRulesetAddMenu" aria-label="Add ruleset or folder" :aria-expanded="showRulesetAddDropdown"
                         class="p-1 rounded-full hover:bg-primary/10 text-primary transition flex items-center justify-center w-6 h-6">
                   <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6v6m0 0v6m0-6h6m-6 0H6"></path></svg>
                 </button>
-                <div v-if="showRulesetAddDropdown" 
-                     class="absolute right-0 top-full mt-1 w-44 bg-white rounded-md shadow-lg z-10 dropdown-menu"
+                <WorkspaceMenu v-if="showRulesetAddDropdown"
+                     class="w-44 dropdown-menu" @close="closeAllMenus"
                      @click.stop>
                   <div class="py-1">
                     <a href="#" class="flex items-center px-4 py-2 text-sm text-gray-700 hover:bg-gray-100"
@@ -114,10 +114,10 @@
                       Create Folder
                     </a>
                   </div>
-                </div>
+                </WorkspaceMenu>
               </template>
               <!-- For other types: direct add button -->
-              <button v-else-if="!section.children" @click="openAddModal(type)" class="p-1 rounded-full hover:bg-primary/10 text-primary transition flex items-center justify-center w-6 h-6">
+              <button v-else-if="!section.children" @click="openAddModal(type)" :aria-label="`Add ${type.slice(0, -1)}`" class="p-1 rounded-full hover:bg-primary/10 text-primary transition flex items-center justify-center w-6 h-6">
                 <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6v6m0 0v6m0-6h6m-6 0H6"></path></svg>
               </button>
             </div>
@@ -194,7 +194,8 @@
                             class="relative flex items-center justify-between py-1 hover:bg-gray-100 rounded-md cursor-pointer group"
                             :class="{ 'bg-blue-50': selected && selected.id === item.id && selected.type === type }"
                             @click="handleItemClick(type, item)"
-                            @dblclick="handleItemDoubleClick(type, item)">
+                            @dblclick="handleItemDoubleClick(type, item)"
+                   @contextmenu.prevent.stop="toggleMenu(type, item, true)">
                          <!-- Tree lines for built-in plugins -->
                          <div class="absolute left-8 top-1/2 bottom-0 w-px bg-gray-300 z-10" v-if="index < getOrganizedPlugins().builtinPlugins.length - 1"></div>
                          <div class="absolute left-8 top-1/2 w-2 h-px bg-gray-300 z-10"></div>
@@ -244,14 +245,15 @@
                         <!-- Actions menu for built-in plugins -->
                         <div class="relative mr-3">
                           <button class="p-1 rounded-full text-gray-400 hover:text-gray-600 hover:bg-gray-200 opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity menu-toggle-button w-6 h-6 flex items-center justify-center"
-                                  @click.stop="toggleMenu(item)">
+                                  :aria-label="`Actions for ${item.id || item.name}`" :aria-expanded="isItemMenuOpen(type, item)"
+                                  @click.stop="toggleMenu(type, item)">
                             <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 5v.01M12 12v.01M12 19v.01M12 6a1 1 0 110-2 1 1 0 010 2zm0 7a1 1 0 110-2 1 1 0 010 2zm0 7a1 1 0 110-2 1 1 0 010 2z"></path>
                             </svg>
                           </button>
                           <!-- Dropdown menu for built-in plugins -->
-                          <div v-if="item.menuOpen" 
-                               class="absolute right-0 mt-1 w-48 bg-white rounded-md shadow-lg z-10 dropdown-menu"
+                          <WorkspaceMenu v-if="isItemMenuOpen(type, item)"
+                               class="w-48 dropdown-menu" @close="closeAllMenus"
                                @click.stop>
                             <div class="py-1">
                               <a href="#" class="flex items-center px-4 py-2 text-sm text-gray-700 hover:bg-gray-100" 
@@ -278,7 +280,7 @@
                                 Copy Name
                               </a>
                             </div>
-                          </div>
+                          </WorkspaceMenu>
                         </div>
                       </div>
                     </div>
@@ -290,7 +292,8 @@
                      class="relative flex items-center justify-between py-1 hover:bg-gray-100 rounded-md cursor-pointer group"
                      :class="{ 'bg-blue-50': selected && (selected.id === item.id || selected.id === item.name) && selected.type === type }"
                      @click="handleItemClick(type, item)"
-                     @dblclick="handleItemDoubleClick(type, item)">
+                     @dblclick="handleItemDoubleClick(type, item)"
+                   @contextmenu.prevent.stop="toggleMenu(type, item, true)">
                   <!-- Tree lines for custom plugins -->
                   <div class="absolute left-5 top-1/2 bottom-0 w-px bg-gray-300" v-if="index < getOrganizedPlugins().customPlugins.length - 1"></div>
                   <div class="absolute left-5 top-1/2 w-2 h-px bg-gray-300"></div>
@@ -347,14 +350,15 @@
                   <!-- Actions menu for custom plugins -->
                   <div class="relative mr-3">
                     <button class="p-1 rounded-full text-gray-400 hover:text-gray-600 hover:bg-gray-200 opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity menu-toggle-button w-6 h-6 flex items-center justify-center"
-                            @click.stop="toggleMenu(item)">
+                            :aria-label="`Actions for ${item.id || item.name}`" :aria-expanded="isItemMenuOpen(type, item)"
+                                  @click.stop="toggleMenu(type, item)">
                       <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 5v.01M12 12v.01M12 19v.01M12 6a1 1 0 110-2 1 1 0 010 2zm0 7a1 1 0 110-2 1 1 0 010 2zm0 7a1 1 0 110-2 1 1 0 010 2z"></path>
                       </svg>
                     </button>
                     <!-- Dropdown menu for custom plugins -->
-                    <div v-if="item.menuOpen" 
-                         class="absolute right-0 mt-1 w-48 bg-white rounded-md shadow-lg z-10 dropdown-menu"
+                    <WorkspaceMenu v-if="isItemMenuOpen(type, item)"
+                         class="w-48 dropdown-menu" @close="closeAllMenus"
                          @click.stop>
                       <div class="py-1">
                         <!-- Edit action -->
@@ -408,7 +412,7 @@
                           Delete
                         </a>
                       </div>
-                    </div>
+                    </WorkspaceMenu>
                   </div>
                 </div>
               </template>
@@ -446,8 +450,8 @@
                           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 5v.01M12 12v.01M12 19v.01M12 6a1 1 0 110-2 1 1 0 010 2zm0 7a1 1 0 110-2 1 1 0 010 2zm0 7a1 1 0 110-2 1 1 0 010 2z"></path>
                         </svg>
                       </button>
-                      <div v-if="folderMenuOpen === folderName" 
-                           class="absolute right-0 mt-1 w-48 bg-white rounded-md shadow-lg z-10 dropdown-menu"
+                      <WorkspaceMenu v-if="folderMenuOpen === folderName"
+                           class="w-48 dropdown-menu" @close="closeAllMenus"
                            @click.stop>
                         <div class="py-1">
                           <a href="#" class="flex items-center px-4 py-2 text-sm text-gray-700 hover:bg-gray-100"
@@ -473,7 +477,7 @@
                             Delete Folder
                           </a>
                         </div>
-                      </div>
+                      </WorkspaceMenu>
                     </div>
                   </div>
                   
@@ -483,7 +487,8 @@
                          class="relative flex items-center justify-between py-1 hover:bg-gray-100 rounded-md cursor-pointer group"
                          :class="{ 'bg-blue-50': selected && selected.id === item.id && selected.type === 'rulesets' }"
                          @click="handleItemClick('rulesets', item)"
-                         @dblclick="handleItemDoubleClick('rulesets', item)">
+                         @dblclick="handleItemDoubleClick('rulesets', item)"
+                   @contextmenu.prevent.stop="toggleMenu(type, item, true)">
                       <div class="absolute left-8 top-1/2 bottom-0 w-px bg-gray-300" v-if="index < folderItems.length - 1"></div>
                       <div class="absolute left-8 top-1/2 w-2 h-px bg-gray-300"></div>
                       <div class="absolute left-8 top-0 h-1/2 w-px bg-gray-300"></div>
@@ -511,13 +516,14 @@
                       <!-- Actions menu for folder rulesets -->
                       <div class="relative mr-3">
                         <button class="p-1 rounded-full text-gray-400 hover:text-gray-600 hover:bg-gray-200 opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity menu-toggle-button w-6 h-6 flex items-center justify-center"
-                                @click.stop="toggleMenu(item)">
+                                :aria-label="`Actions for ${item.id || item.name}`" :aria-expanded="isItemMenuOpen(type, item)"
+                                  @click.stop="toggleMenu(type, item)">
                           <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 5v.01M12 12v.01M12 19v.01M12 6a1 1 0 110-2 1 1 0 010 2zm0 7a1 1 0 110-2 1 1 0 010 2zm0 7a1 1 0 110-2 1 1 0 010 2z"></path>
                           </svg>
                         </button>
-                        <div v-if="item.menuOpen" 
-                             class="absolute right-0 mt-1 w-52 bg-white rounded-md shadow-lg z-10 dropdown-menu"
+                        <WorkspaceMenu v-if="isItemMenuOpen(type, item)"
+                             class="w-52 dropdown-menu" @close="closeAllMenus"
                              @click.stop>
                           <div class="py-1">
                             <a href="#" class="flex items-center px-4 py-2 text-sm text-gray-700 hover:bg-gray-100" 
@@ -528,7 +534,7 @@
                               Edit
                             </a>
                             <a href="#" class="flex items-center px-4 py-2 text-sm text-gray-700 hover:bg-gray-100" 
-                               @click.prevent.stop="openSampleDataModal(item)">
+                               @click.prevent.stop="openSampleDataModal(type, item)">
                               <svg class="w-4 h-4 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
                                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
@@ -569,7 +575,7 @@
                               Delete
                             </a>
                           </div>
-                        </div>
+                        </WorkspaceMenu>
                       </div>
                     </div>
                   </div>
@@ -580,7 +586,8 @@
                      class="relative flex items-center justify-between py-1 hover:bg-gray-100 rounded-md cursor-pointer group"
                      :class="{ 'bg-blue-50': selected && selected.id === item.id && selected.type === 'rulesets' }"
                      @click="handleItemClick('rulesets', item)"
-                     @dblclick="handleItemDoubleClick('rulesets', item)">
+                     @dblclick="handleItemDoubleClick('rulesets', item)"
+                   @contextmenu.prevent.stop="toggleMenu(type, item, true)">
                   <div class="absolute left-5 top-1/2 bottom-0 w-px bg-gray-300" v-if="index < getOrganizedRulesets().rootRulesets.length - 1"></div>
                   <div class="absolute left-5 top-1/2 w-2 h-px bg-gray-300"></div>
                   <div class="absolute left-5 top-0 h-1/2 w-px bg-gray-300"></div>
@@ -608,13 +615,14 @@
                   <!-- Actions menu for root rulesets -->
                   <div class="relative mr-3">
                     <button class="p-1 rounded-full text-gray-400 hover:text-gray-600 hover:bg-gray-200 opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity menu-toggle-button w-6 h-6 flex items-center justify-center"
-                            @click.stop="toggleMenu(item)">
+                            :aria-label="`Actions for ${item.id || item.name}`" :aria-expanded="isItemMenuOpen(type, item)"
+                                  @click.stop="toggleMenu(type, item)">
                       <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 5v.01M12 12v.01M12 19v.01M12 6a1 1 0 110-2 1 1 0 010 2zm0 7a1 1 0 110-2 1 1 0 010 2zm0 7a1 1 0 110-2 1 1 0 010 2z"></path>
                       </svg>
                     </button>
-                    <div v-if="item.menuOpen" 
-                         class="absolute right-0 mt-1 w-52 bg-white rounded-md shadow-lg z-10 dropdown-menu"
+                    <WorkspaceMenu v-if="isItemMenuOpen(type, item)"
+                         class="w-52 dropdown-menu" @close="closeAllMenus"
                          @click.stop>
                       <div class="py-1">
                         <a href="#" class="flex items-center px-4 py-2 text-sm text-gray-700 hover:bg-gray-100" 
@@ -625,7 +633,7 @@
                           Edit
                         </a>
                         <a href="#" class="flex items-center px-4 py-2 text-sm text-gray-700 hover:bg-gray-100" 
-                           @click.prevent.stop="openSampleDataModal(item)">
+                           @click.prevent.stop="openSampleDataModal(type, item)">
                           <svg class="w-4 h-4 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
@@ -666,7 +674,7 @@
                           Delete
                         </a>
                       </div>
-                    </div>
+                    </WorkspaceMenu>
                   </div>
                 </div>
               </template>
@@ -676,7 +684,8 @@
                    class="relative flex items-center justify-between py-1 hover:bg-gray-100 rounded-md cursor-pointer group"
                    :class="{ 'bg-blue-50': selected && selected.id === item.id && selected.type === type }"
                    @click="handleItemClick(type, item)"
-                   @dblclick="handleItemDoubleClick(type, item)">
+                   @dblclick="handleItemDoubleClick(type, item)"
+                   @contextmenu.prevent.stop="toggleMenu(type, item, true)">
                 <!-- Tree lines -->
                 <!-- Vertical line connecting to next item (except for last item) -->
                 <div class="absolute left-5 top-1/2 bottom-0 w-px bg-gray-300" v-if="index < filteredItems(type).length - 1"></div>
@@ -763,14 +772,15 @@
                 <!-- Actions menu -->
                 <div class="relative mr-3">
                   <button class="p-1 rounded-full text-gray-400 hover:text-gray-600 hover:bg-gray-200 opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity menu-toggle-button w-6 h-6 flex items-center justify-center"
-                          @click.stop="toggleMenu(item)">
+                          :aria-label="`Actions for ${item.id || item.name}`" :aria-expanded="isItemMenuOpen(type, item)"
+                                  @click.stop="toggleMenu(type, item)">
                     <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                       <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 5v.01M12 12v.01M12 19v.01M12 6a1 1 0 110-2 1 1 0 010 2zm0 7a1 1 0 110-2 1 1 0 010 2zm0 7a1 1 0 110-2 1 1 0 010 2z"></path>
                     </svg>
                   </button>
                   <!-- Dropdown menu -->
-                  <div v-if="item.menuOpen" 
-                       class="absolute right-0 mt-1 w-48 bg-white rounded-md shadow-lg z-10 dropdown-menu"
+                  <WorkspaceMenu v-if="isItemMenuOpen(type, item)"
+                       class="w-48 dropdown-menu" @close="closeAllMenus"
                        @click.stop>
                     <div class="py-1">
                       <!-- Edit action -->
@@ -838,7 +848,7 @@
                       
                       <!-- View Sample Data for inputs (including temporary versions) -->
                       <a v-if="type === 'inputs'" href="#" class="flex items-center px-4 py-2 text-sm text-gray-700 hover:bg-gray-100" 
-                         @click.prevent.stop="openSampleDataModal(item)">
+                         @click.prevent.stop="openSampleDataModal(type, item)">
                         <svg class="w-4 h-4 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
                           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
@@ -848,7 +858,7 @@
                       
                       <!-- View Sample Data for rulesets (including temporary versions) -->
                       <a v-if="type === 'rulesets'" href="#" class="flex items-center px-4 py-2 text-sm text-gray-700 hover:bg-gray-100" 
-                         @click.prevent.stop="openSampleDataModal(item)">
+                         @click.prevent.stop="openSampleDataModal(type, item)">
                         <svg class="w-4 h-4 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
                           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
@@ -858,7 +868,7 @@
                       
                       <!-- View Sample Data for outputs (including temporary versions) -->
                       <a v-if="type === 'outputs'" href="#" class="flex items-center px-4 py-2 text-sm text-gray-700 hover:bg-gray-100" 
-                         @click.prevent.stop="openSampleDataModal(item)">
+                         @click.prevent.stop="openSampleDataModal(type, item)">
                         <svg class="w-4 h-4 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
                           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
@@ -868,7 +878,7 @@
 
                       <!-- View Sample Data for agents (only for saved components) -->
                       <a v-if="type === 'agents' && !item.hasTemp" href="#" class="flex items-center px-4 py-2 text-sm text-gray-700 hover:bg-gray-100" 
-                         @click.prevent.stop="openSampleDataModal(item)">
+                         @click.prevent.stop="openSampleDataModal(type, item)">
                         <svg class="w-4 h-4 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
                           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
@@ -963,7 +973,7 @@
                         Delete
                       </a>
                     </div>
-                  </div>
+                  </WorkspaceMenu>
                 </div>
               </div>
             </div>
@@ -980,405 +990,361 @@
     </div>
 
     <!-- Create New Modal -->
-    <div v-if="showAddModal" class="fixed inset-0 bg-black bg-opacity-30 flex items-center justify-center z-50">
-      <div class="bg-white rounded-lg shadow-xl w-96 p-6">
-        <h3 class="text-lg font-medium text-gray-900 mb-4">Add {{ addType ? addType.slice(0, -1) : 'Component' }}</h3>
-        <div class="mb-4">
-          <label class="block text-sm font-medium text-gray-700 mb-1">Name</label>
-          <input 
-            type="text" 
-            v-model="addName" 
-            @keyup.enter="confirmAddName"
-            class="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-1 focus:ring-blue-500" 
-            placeholder="Enter name" 
-            ref="addNameInput"
-          />
-        </div>
-        <!-- Folder selector for rulesets -->
-        <div v-if="addType === 'rulesets' && rulesetFolders.length > 0" class="mb-4">
-          <label class="block text-sm font-medium text-gray-700 mb-1">Folder</label>
-          <select v-model="addFolder" class="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-1 focus:ring-blue-500 text-sm">
-            <option value="">(Root)</option>
-            <option v-for="f in rulesetFolders" :key="f.name" :value="f.name">{{ f.name }}</option>
-          </select>
-        </div>
-        <div class="flex justify-end space-x-3">
-          <button @click="closeAddModal" class="btn btn-secondary btn-sm">Cancel</button>
-          <button 
-            @click="confirmAddName" 
-            :disabled="!addName || !addName.trim()"
-            class="btn btn-primary btn-sm"
-          >
-            Create
-          </button>
-        </div>
-        <div v-if="addError" class="mt-3 text-sm text-red-500">{{ addError }}</div>
+    <WorkspaceDialog v-if="showAddModal" size="sm" @close="closeAddModal">
+      <template #title>Add {{ addType ? addType.slice(0, -1) : 'Component' }}</template>
+      <div class="mb-4">
+        <label class="block text-sm font-medium text-gray-700 mb-1">Name</label>
+        <input
+          type="text"
+          v-model="addName"
+          autofocus
+          @keyup.enter="confirmAddName"
+          class="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-1 focus:ring-blue-500"
+          placeholder="Enter name"
+          ref="addNameInput"
+        />
       </div>
-    </div>
+      <!-- Folder selector for rulesets -->
+      <div v-if="addType === 'rulesets' && rulesetFolders.length > 0" class="mb-4">
+        <label class="block text-sm font-medium text-gray-700 mb-1">Folder</label>
+        <select v-model="addFolder" class="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-1 focus:ring-blue-500 text-sm">
+          <option value="">(Root)</option>
+          <option v-for="f in rulesetFolders" :key="f.name" :value="f.name">{{ f.name }}</option>
+        </select>
+      </div>
+
+      <div v-if="addError" class="mt-3 text-sm text-red-500">{{ addError }}</div>
+      <template #actions>
+        <button @click="closeAddModal" class="btn btn-secondary btn-sm">Cancel</button>
+        <button
+          @click="confirmAddName"
+          :disabled="!addName || !addName.trim()"
+          class="btn btn-primary btn-sm"
+        >
+          Create
+        </button>
+      </template>
+    </WorkspaceDialog>
 
     <!-- Folder Create/Rename Modal -->
-    <div v-if="showFolderModal" class="fixed inset-0 bg-black bg-opacity-30 flex items-center justify-center z-50">
-      <div class="bg-white rounded-lg shadow-xl w-96 p-6">
-        <h3 class="text-lg font-medium text-gray-900 mb-4">{{ folderModalMode === 'create' ? 'Create Folder' : 'Rename Folder' }}</h3>
-        <div class="mb-4">
-          <label class="block text-sm font-medium text-gray-700 mb-1">Folder Name</label>
-          <input 
-            type="text" 
-            v-model="folderName"
-            @keyup.enter="confirmFolderAction"
-            class="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-1 focus:ring-blue-500 folder-modal-input" 
-            placeholder="Enter folder name"
-          />
-          <p class="text-xs text-gray-400 mt-1">Letters, numbers, underscores, and hyphens only</p>
-        </div>
-        <div class="flex justify-end space-x-3">
-          <button @click="closeFolderModal" class="btn btn-secondary btn-sm">Cancel</button>
-          <button 
-            @click="confirmFolderAction" 
-            :disabled="!folderName || !folderName.trim()"
-            class="btn btn-primary btn-sm"
-          >
-            {{ folderModalMode === 'create' ? 'Create' : 'Rename' }}
-          </button>
-        </div>
-        <div v-if="folderError" class="mt-3 text-sm text-red-500">{{ folderError }}</div>
+    <WorkspaceDialog v-if="showFolderModal" size="sm" @close="closeFolderModal">
+      <template #title>{{ folderModalMode === 'create' ? 'Create Folder' : 'Rename Folder' }}</template>
+      <div class="mb-4">
+        <label class="block text-sm font-medium text-gray-700 mb-1">Folder Name</label>
+        <input
+          type="text"
+          v-model="folderName"
+          autofocus
+          @keyup.enter="confirmFolderAction"
+          class="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-1 focus:ring-blue-500 folder-modal-input"
+          placeholder="Enter folder name"
+        />
+        <p class="text-xs text-gray-400 mt-1">Letters, numbers, underscores, and hyphens only</p>
       </div>
-    </div>
+
+      <div v-if="folderError" class="mt-3 text-sm text-red-500">{{ folderError }}</div>
+      <template #actions>
+        <button @click="closeFolderModal" class="btn btn-secondary btn-sm">Cancel</button>
+        <button
+          @click="confirmFolderAction"
+          :disabled="!folderName || !folderName.trim()"
+          class="btn btn-primary btn-sm"
+        >
+          {{ folderModalMode === 'create' ? 'Create' : 'Rename' }}
+        </button>
+      </template>
+    </WorkspaceDialog>
 
     <!-- Folder Delete Confirmation Modal -->
-    <div v-if="showFolderDeleteConfirm" class="fixed inset-0 bg-black bg-opacity-30 flex items-center justify-center z-50">
-      <div class="bg-white rounded-lg shadow-xl w-96 p-6">
-        <h3 class="text-lg font-medium text-gray-900 mb-2">Delete Folder</h3>
-        <p class="text-sm text-gray-600 mb-4">Are you sure you want to delete the folder <strong>{{ folderToDelete }}</strong>? The folder must be empty.</p>
-        <div class="flex justify-end space-x-3">
-          <button @click="closeFolderDeleteConfirm" class="btn btn-secondary btn-sm">Cancel</button>
-          <button @click="confirmDeleteFolder" class="btn bg-red-500 hover:bg-red-600 text-white btn-sm">Delete</button>
-        </div>
-      </div>
-    </div>
+    <WorkspaceDialog v-if="showFolderDeleteConfirm" size="sm" tone="danger" @close="closeFolderDeleteConfirm">
+      <template #title>Delete Folder</template>
+      <p class="text-sm text-gray-600 mb-4">Are you sure you want to delete the folder <strong>{{ folderToDelete }}</strong>? The folder must be empty.</p>
+      <template #actions>
+        <button @click="closeFolderDeleteConfirm" class="btn btn-secondary btn-sm">Cancel</button>
+        <button @click="confirmDeleteFolder" class="btn btn-danger btn-sm">Delete</button>
+      </template>
+    </WorkspaceDialog>
 
     <!-- Connection Modal -->
-    <div v-if="showConnectionModal" class="fixed inset-0 bg-black bg-opacity-30 flex items-center justify-center z-50">
-      <div class="bg-white rounded shadow-lg p-6 w-[800px] max-w-4xl max-h-[80vh] overflow-y-auto">
-        <div class="flex justify-between items-center mb-4">
-          <h3 class="font-bold">Client Connection Status</h3>
-          <button @click="closeConnectionModal" class="text-gray-400 hover:text-gray-600">
-            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path>
+    <WorkspaceDialog v-if="showConnectionModal" size="lg" @close="closeConnectionModal">
+      <template #title>Client Connection Status</template>
+      <div v-if="connectionLoading" class="flex justify-center items-center py-8">
+        <div class="animate-spin rounded-full h-8 w-8 border-b-2 border-primary"></div>
+      </div>
+
+      <div v-else-if="connectionError" class="bg-red-50 border-l-4 border-red-500 p-4 mb-4">
+        <div class="flex">
+          <div class="flex-shrink-0">
+            <svg class="h-5 w-5 text-red-500" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
             </svg>
-          </button>
-        </div>
-        
-        <div v-if="connectionLoading" class="flex justify-center items-center py-8">
-          <div class="animate-spin rounded-full h-8 w-8 border-b-2 border-primary"></div>
-        </div>
-        
-        <div v-else-if="connectionError" class="bg-red-50 border-l-4 border-red-500 p-4 mb-4">
-          <div class="flex">
-            <div class="flex-shrink-0">
-              <svg class="h-5 w-5 text-red-500" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
-              </svg>
-            </div>
-            <div class="ml-3">
-              <p class="text-sm text-red-700">{{ connectionError }}</p>
-            </div>
           </div>
-        </div>
-        
-        <div v-else-if="connectionResult">
-          <!-- Status Badge -->
-          <div class="mb-4 flex items-center">
-            <div class="px-2.5 py-0.5 rounded-full text-xs font-medium"
-                 :class="{
-                   'bg-green-100 text-green-800': connectionResult.status === 'success',
-                   'bg-yellow-100 text-yellow-800': connectionResult.status === 'warning',
-                   'bg-red-100 text-red-800': connectionResult.status === 'error'
-                 }">
-              {{ connectionResult.status }}
-            </div>
-            <span class="ml-2 text-sm text-gray-600">{{ connectionResult.message }}</span>
+          <div class="ml-3">
+            <p class="text-sm text-red-700">{{ connectionError }}</p>
           </div>
-          
-          <!-- Client Type -->
-          <div v-if="connectionResult.details.client_type" class="mb-4">
-            <h4 class="text-sm font-medium text-gray-700 mb-2">Client Type:</h4>
-            <div class="p-2 bg-gray-50 rounded-md text-sm">
-              {{ connectionResult.details.client_type }}
-            </div>
-          </div>
-          
-          <!-- Connection Status -->
-          <div v-if="connectionResult.details.connection_status" class="mb-4">
-            <h4 class="text-sm font-medium text-gray-700 mb-2">Connection Status:</h4>
-            <div class="flex items-center p-2 border rounded-md"
-                 :class="{
-                   'border-green-200 bg-green-50': ['active', 'connected', 'always_connected'].includes(connectionResult.details.connection_status),
-                   'border-yellow-200 bg-yellow-50': connectionResult.details.connection_status === 'idle',
-                   'border-red-200 bg-red-50': ['not_configured', 'unsupported'].includes(connectionResult.details.connection_status)
-                 }">
-              <span class="w-2 h-2 rounded-full mr-2" 
-                    :class="{
-                      'bg-green-500': ['active', 'connected', 'always_connected'].includes(connectionResult.details.connection_status),
-                      'bg-yellow-500': connectionResult.details.connection_status === 'idle',
-                      'bg-red-500': ['not_configured', 'unsupported'].includes(connectionResult.details.connection_status),
-                      'bg-gray-400': connectionResult.details.connection_status === 'unknown'
-                    }"></span>
-              <span class="text-sm">{{ connectionResult.details.connection_status }}</span>
-            </div>
-          </div>
-          
-          <!-- Connection Info -->
-          <div v-if="connectionResult.details.connection_info && Object.keys(connectionResult.details.connection_info).length > 0" class="mb-4">
-            <h4 class="text-sm font-medium text-gray-700 mb-2">Connection Info:</h4>
-            <div class="p-3 bg-gray-50 rounded-md text-sm overflow-x-auto">
-              <div v-for="(value, key) in connectionResult.details.connection_info" :key="key" class="mb-1 flex">
-                <span class="font-medium text-gray-600 mr-2 min-w-[120px]">{{ key }}:</span>
-                <span v-if="Array.isArray(value)" class="text-gray-800 break-all">{{ value.join(', ') }}</span>
-                <span v-else class="text-gray-800 break-all">{{ value }}</span>
-              </div>
-            </div>
-          </div>
-          
-          <!-- Connection Errors -->
-          <div v-if="connectionResult.details.connection_errors && connectionResult.details.connection_errors.length > 0" class="mb-4">
-            <h4 class="text-sm font-medium text-gray-700 mb-2">Connection Issues:</h4>
-            <ul class="space-y-2">
-              <li v-for="(error, index) in connectionResult.details.connection_errors" :key="index" 
-                  class="p-3 border rounded-md"
-                  :class="{
-                    'border-red-200 bg-red-50': error.severity === 'error',
-                    'border-yellow-200 bg-yellow-50': error.severity === 'warning',
-                    'border-blue-200 bg-blue-50': error.severity === 'info'
-                  }">
-                <div class="flex items-center mb-1">
-                  <span class="w-2 h-2 rounded-full mr-2" 
-                        :class="{
-                          'bg-red-500': error.severity === 'error',
-                          'bg-yellow-500': error.severity === 'warning',
-                          'bg-blue-500': error.severity === 'info'
-                        }"></span>
-                  <span class="text-xs text-gray-500 font-medium">{{ error.severity }}</span>
-                </div>
-                <p class="text-sm break-words">{{ error.message }}</p>
-              </li>
-            </ul>
-          </div>
-          
-          <!-- Connection Warnings -->
-          <div v-if="connectionResult.details.connection_warnings && connectionResult.details.connection_warnings.length > 0" class="mb-4">
-            <h4 class="text-sm font-medium text-gray-700 mb-2">Connection Warnings:</h4>
-            <ul class="space-y-2">
-              <li v-for="(warning, index) in connectionResult.details.connection_warnings" :key="index" 
-                  class="p-3 border border-yellow-200 bg-yellow-50 rounded-md">
-                <div class="flex items-center mb-1">
-                  <span class="w-2 h-2 rounded-full mr-2 bg-yellow-500"></span>
-                  <span class="text-xs text-gray-500 font-medium">{{ warning.severity || 'warning' }}</span>
-                </div>
-                <p class="text-sm break-words">{{ warning.message }}</p>
-              </li>
-            </ul>
-          </div>
-          
-          <!-- No Connection Info -->
-          <div v-if="!connectionResult.details.client_type && 
-                    !connectionResult.details.connection_status && 
-                    (!connectionResult.details.connection_info || Object.keys(connectionResult.details.connection_info).length === 0)"
-               class="text-center py-4 text-gray-500">
-            No connection information available
-          </div>
-        </div>
-        
-        <div class="flex justify-end mt-4">
-          <button @click="closeConnectionModal" class="btn btn-secondary btn-md">Close</button>
         </div>
       </div>
-    </div>
+
+      <div v-else-if="connectionResult">
+        <!-- Status Badge -->
+        <div class="mb-4 flex items-center">
+          <div class="px-2.5 py-0.5 rounded-full text-xs font-medium"
+               :class="{
+                 'bg-green-100 text-green-800': connectionResult.status === 'success',
+                 'bg-yellow-100 text-yellow-800': connectionResult.status === 'warning',
+                 'bg-red-100 text-red-800': connectionResult.status === 'error'
+               }">
+            {{ connectionResult.status }}
+          </div>
+          <span class="ml-2 text-sm text-gray-600">{{ connectionResult.message }}</span>
+        </div>
+
+        <!-- Client Type -->
+        <div v-if="connectionResult.details.client_type" class="mb-4">
+          <h4 class="text-sm font-medium text-gray-700 mb-2">Client Type:</h4>
+          <div class="p-2 bg-gray-50 rounded-md text-sm">
+            {{ connectionResult.details.client_type }}
+          </div>
+        </div>
+
+        <!-- Connection Status -->
+        <div v-if="connectionResult.details.connection_status" class="mb-4">
+          <h4 class="text-sm font-medium text-gray-700 mb-2">Connection Status:</h4>
+          <div class="flex items-center p-2 border rounded-md"
+               :class="{
+                 'border-green-200 bg-green-50': ['active', 'connected', 'always_connected'].includes(connectionResult.details.connection_status),
+                 'border-yellow-200 bg-yellow-50': connectionResult.details.connection_status === 'idle',
+                 'border-red-200 bg-red-50': ['not_configured', 'unsupported'].includes(connectionResult.details.connection_status)
+               }">
+            <span class="w-2 h-2 rounded-full mr-2"
+                  :class="{
+                    'bg-green-500': ['active', 'connected', 'always_connected'].includes(connectionResult.details.connection_status),
+                    'bg-yellow-500': connectionResult.details.connection_status === 'idle',
+                    'bg-red-500': ['not_configured', 'unsupported'].includes(connectionResult.details.connection_status),
+                    'bg-gray-400': connectionResult.details.connection_status === 'unknown'
+                  }"></span>
+            <span class="text-sm">{{ connectionResult.details.connection_status }}</span>
+          </div>
+        </div>
+
+        <!-- Connection Info -->
+        <div v-if="connectionResult.details.connection_info && Object.keys(connectionResult.details.connection_info).length > 0" class="mb-4">
+          <h4 class="text-sm font-medium text-gray-700 mb-2">Connection Info:</h4>
+          <div class="p-3 bg-gray-50 rounded-md text-sm overflow-x-auto">
+            <div v-for="(value, key) in connectionResult.details.connection_info" :key="key" class="mb-1 flex">
+              <span class="font-medium text-gray-600 mr-2 min-w-[120px]">{{ key }}:</span>
+              <span v-if="Array.isArray(value)" class="text-gray-800 break-all">{{ value.join(', ') }}</span>
+              <span v-else class="text-gray-800 break-all">{{ value }}</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Connection Errors -->
+        <div v-if="connectionResult.details.connection_errors && connectionResult.details.connection_errors.length > 0" class="mb-4">
+          <h4 class="text-sm font-medium text-gray-700 mb-2">Connection Issues:</h4>
+          <ul class="space-y-2">
+            <li v-for="(error, index) in connectionResult.details.connection_errors" :key="index"
+                class="p-3 border rounded-md"
+                :class="{
+                  'border-red-200 bg-red-50': error.severity === 'error',
+                  'border-yellow-200 bg-yellow-50': error.severity === 'warning',
+                  'border-blue-200 bg-blue-50': error.severity === 'info'
+                }">
+              <div class="flex items-center mb-1">
+                <span class="w-2 h-2 rounded-full mr-2"
+                      :class="{
+                        'bg-red-500': error.severity === 'error',
+                        'bg-yellow-500': error.severity === 'warning',
+                        'bg-blue-500': error.severity === 'info'
+                      }"></span>
+                <span class="text-xs text-gray-500 font-medium">{{ error.severity }}</span>
+              </div>
+              <p class="text-sm break-words">{{ error.message }}</p>
+            </li>
+          </ul>
+        </div>
+
+        <!-- Connection Warnings -->
+        <div v-if="connectionResult.details.connection_warnings && connectionResult.details.connection_warnings.length > 0" class="mb-4">
+          <h4 class="text-sm font-medium text-gray-700 mb-2">Connection Warnings:</h4>
+          <ul class="space-y-2">
+            <li v-for="(warning, index) in connectionResult.details.connection_warnings" :key="index"
+                class="p-3 border border-yellow-200 bg-yellow-50 rounded-md">
+              <div class="flex items-center mb-1">
+                <span class="w-2 h-2 rounded-full mr-2 bg-yellow-500"></span>
+                <span class="text-xs text-gray-500 font-medium">{{ warning.severity || 'warning' }}</span>
+              </div>
+              <p class="text-sm break-words">{{ warning.message }}</p>
+            </li>
+          </ul>
+        </div>
+
+        <!-- No Connection Info -->
+        <div v-if="!connectionResult.details.client_type &&
+                  !connectionResult.details.connection_status &&
+                  (!connectionResult.details.connection_info || Object.keys(connectionResult.details.connection_info).length === 0)"
+             class="text-center py-4 text-gray-500">
+          No connection information available
+        </div>
+      </div>
+      <template #actions>
+        <button @click="closeConnectionModal" class="btn btn-secondary btn-md">Close</button>
+      </template>
+    </WorkspaceDialog>
 
     <!-- Test Plugin Modal -->
-    <div v-if="showTestPluginModal" class="fixed inset-0 bg-black bg-opacity-30 flex items-center justify-center z-50">
-      <div class="bg-white rounded shadow-lg p-6 w-[500px] max-h-[80vh] overflow-y-auto">
-        <div class="flex justify-between items-center mb-4">
-          <h3 class="font-bold">Test Plugin: {{ testPluginName }}</h3>
-          <button @click="closeTestPluginModal" class="text-gray-400 hover:text-gray-600">
-            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path>
-            </svg>
-          </button>
-        </div>
-        
-        <!-- Plugin Arguments -->
-        <div class="mb-6">
-          <h3 class="text-lg font-medium text-gray-800 mb-4">Plugin Arguments</h3>
-          <div class="space-y-3">
-            <div v-for="(arg, index) in testPluginArgs" :key="index" class="flex items-center space-x-3">
-              <div class="flex-1">
-                <label class="block text-sm font-medium text-gray-700 mb-1">
-                  Argument {{ index + 1 }}
-                </label>
-                <input 
-                  v-model="arg.value" 
-                  :placeholder="`Enter argument ${index + 1} value...`"
-                  class="w-full px-3 py-2 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                />
-                <div class="text-xs text-gray-500 mt-1">
-                  String, number, boolean, JSON object, or JSON array
-                </div>
+    <WorkspaceDialog v-if="showTestPluginModal" @close="closeTestPluginModal">
+      <template #title>Test Plugin: {{ testPluginName }}</template>
+      <!-- Plugin Arguments -->
+      <div class="mb-6">
+        <h3 class="text-lg font-medium text-gray-800 mb-4">Plugin Arguments</h3>
+        <div class="space-y-3">
+          <div v-for="(arg, index) in testPluginArgs" :key="index" class="flex items-center space-x-3">
+            <div class="flex-1">
+              <label class="block text-sm font-medium text-gray-700 mb-1">
+                Argument {{ index + 1 }}
+              </label>
+              <input
+                v-model="arg.value"
+                :placeholder="`Enter argument ${index + 1} value...`"
+                class="w-full px-3 py-2 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+              />
+              <div class="text-xs text-gray-500 mt-1">
+                String, number, boolean, JSON object, or JSON array
               </div>
-              <button 
-                @click="removePluginArg(index)" 
-                class="btn btn-icon btn-danger-ghost"
-                :disabled="testPluginArgs.length === 1"
-              >
-                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"></path>
-                </svg>
-              </button>
             </div>
+            <button
+              @click="removePluginArg(index)"
+              class="btn btn-icon btn-danger-ghost"
+              :disabled="testPluginArgs.length === 1"
+            >
+              <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"></path>
+              </svg>
+            </button>
           </div>
-          
-          <button @click="addPluginArg" class="btn btn-secondary-ghost btn-sm mt-3">
-            <svg class="w-4 h-4 mr-1" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6v6m0 0v6m0-6h6m-6 0H6"></path>
-            </svg>
-            Add Argument
-          </button>
         </div>
 
-        <!-- Test Results -->
-        <div v-if="testPluginExecuted" class="mb-6">
-          <h3 class="text-lg font-medium text-gray-800 mb-4">Test Results</h3>
-          
-          <div v-if="testPluginLoading" class="flex items-center justify-center py-8">
-            <div class="animate-spin rounded-full h-8 w-8 border-b-2 border-blue-500"></div>
-            <span class="ml-3 text-gray-600">Running test...</span>
+        <button @click="addPluginArg" class="btn btn-secondary-ghost btn-sm mt-3">
+          <svg class="w-4 h-4 mr-1" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6v6m0 0v6m0-6h6m-6 0H6"></path>
+          </svg>
+          Add Argument
+        </button>
+      </div>
+
+      <!-- Test Results -->
+      <div v-if="testPluginExecuted" class="mb-6">
+        <h3 class="text-lg font-medium text-gray-800 mb-4">Test Results</h3>
+
+        <div v-if="testPluginLoading" class="flex items-center justify-center py-8">
+          <div class="animate-spin rounded-full h-8 w-8 border-b-2 border-blue-500"></div>
+          <span class="ml-3 text-gray-600">Running test...</span>
+        </div>
+
+        <div v-else-if="testPluginError" class="bg-red-50 border-l-4 border-red-500 p-4 rounded-md">
+          <div class="text-red-700 font-medium mb-2">Error</div>
+          <pre class="text-red-600 text-sm whitespace-pre-wrap">{{ testPluginError }}</pre>
+        </div>
+
+        <div v-else class="bg-gray-50 border border-gray-200 rounded-md p-4">
+          <div class="mb-3">
+            <div class="text-sm font-medium text-gray-700 mb-2">Status:</div>
+            <span :class="testPluginResult.success ? 'text-green-600 bg-green-100' : 'text-red-600 bg-red-100'"
+                  class="px-2 py-1 rounded text-sm font-medium">
+              {{ testPluginResult.success ? 'Success' : 'Failed' }}
+            </span>
           </div>
-          
-          <div v-else-if="testPluginError" class="bg-red-50 border-l-4 border-red-500 p-4 rounded-md">
-            <div class="text-red-700 font-medium mb-2">Error</div>
-            <pre class="text-red-600 text-sm whitespace-pre-wrap">{{ testPluginError }}</pre>
-          </div>
-          
-          <div v-else class="bg-gray-50 border border-gray-200 rounded-md p-4">
-            <div class="mb-3">
-              <div class="text-sm font-medium text-gray-700 mb-2">Status:</div>
-              <span :class="testPluginResult.success ? 'text-green-600 bg-green-100' : 'text-red-600 bg-red-100'" 
-                    class="px-2 py-1 rounded text-sm font-medium">
-                {{ testPluginResult.success ? 'Success' : 'Failed' }}
-              </span>
-            </div>
-            
-            <div v-if="testPluginResult.result !== null && testPluginResult.result !== undefined">
-              <div class="bg-gray-50 rounded-lg p-4">
-                <div class="flex items-center space-x-2 mb-3">
-                  <div class="w-2 h-2 bg-blue-500 rounded-full"></div>
-                  <span class="text-sm font-medium text-gray-900">Result</span>
-                </div>
-                <JsonViewer :value="testPluginResult.result" height="auto" />
+
+          <div v-if="testPluginResult.result !== null && testPluginResult.result !== undefined">
+            <div class="bg-gray-50 rounded-lg p-4">
+              <div class="flex items-center space-x-2 mb-3">
+                <div class="w-2 h-2 bg-blue-500 rounded-full"></div>
+                <span class="text-sm font-medium text-gray-900">Result</span>
               </div>
-            </div>
-            
-            <div v-else class="text-gray-500 italic text-sm">
-              No result value returned
+              <JsonViewer :value="testPluginResult.result" height="auto" />
             </div>
           </div>
-        </div>
-        
-        <div v-else class="mb-6">
-          <div class="text-center py-8 text-gray-400">
-            Configure arguments and run test to see results
+
+          <div v-else class="text-gray-500 italic text-sm">
+            No result value returned
           </div>
-        </div>
-        
-        <div class="flex justify-end space-x-3">
-          <button 
-            @click="testPlugin" 
-            class="btn btn-test-plugin btn-md"
-            :disabled="testPluginLoading"
-          >
-            <span v-if="testPluginLoading" class="w-4 h-4 border-2 border-current border-t-transparent rounded-full animate-spin mr-2"></span>
-            {{ testPluginLoading ? 'Running...' : 'Run Test' }}
-          </button>
-          <button @click="closeTestPluginModal" class="btn btn-secondary btn-md">
-            Close
-          </button>
         </div>
       </div>
-    </div>
+
+      <div v-else class="mb-6">
+        <div class="text-center py-8 text-gray-400">
+          Configure arguments and run test to see results
+        </div>
+      </div>
+      <template #actions>
+        <button @click="closeTestPluginModal" class="btn btn-secondary btn-md">
+          Close
+        </button>
+        <button
+          @click="testPlugin"
+          class="btn btn-test-plugin btn-md"
+          :disabled="testPluginLoading"
+        >
+          <span v-if="testPluginLoading" class="w-4 h-4 border-2 border-current border-t-transparent rounded-full animate-spin mr-2"></span>
+          {{ testPluginLoading ? 'Running...' : 'Run Test' }}
+        </button>
+      </template>
+    </WorkspaceDialog>
 
     <!-- Delete Confirmation Modal -->
-    <div v-if="showDeleteModal" class="fixed inset-0 bg-black bg-opacity-30 flex items-center justify-center z-50">
-      <div class="bg-white rounded-lg shadow-xl w-96 p-6">
-        <div class="flex justify-between items-center mb-4">
-          <h3 class="text-lg font-medium text-gray-900">Confirm Delete</h3>
-          <button @click="closeDeleteModal" class="text-gray-400 hover:text-gray-600">
-            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path>
-            </svg>
-          </button>
-        </div>
-        
-        <div class="mb-6">
-          <p class="text-sm text-gray-600 mb-2">
-            You are about to delete <span class="font-semibold">{{ itemToDelete?.item?.id || itemToDelete?.item?.name }}</span>.
-            This action cannot be undone.
-          </p>
-          <p class="text-sm text-gray-600 mb-4">
-            Type <span class="font-bold text-red-600">delete</span> to confirm.
-          </p>
-          
-          <input 
-            type="text" 
-            v-model="deleteConfirmText" 
-            class="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-1 focus:ring-red-500" 
-            placeholder="Type 'delete' to confirm"
-            @keyup.enter="confirmDelete"
-          />
-        </div>
-        
-        <div v-if="deleteError" class="mb-4 text-sm text-red-600">{{ deleteError }}</div>
-        
-        <div class="flex justify-end space-x-3">
-          <button 
-            @click="closeDeleteModal" 
-            class="px-3 py-1.5 border border-gray-300 text-gray-700 text-sm rounded hover:bg-gray-50 transition-colors"
-          >
-            Cancel
-          </button>
-          <button 
-            @click="confirmDelete" 
-            class="px-3 py-1.5 bg-red-600 text-white text-sm rounded hover:bg-red-700 transition-colors"
-            :disabled="deleteConfirmText !== 'delete'"
-          >
-            Delete
-          </button>
-        </div>
+    <WorkspaceDialog v-if="showDeleteModal" size="sm" tone="danger" @close="closeDeleteModal">
+      <template #title>Confirm Delete</template>
+      <div class="mb-6">
+        <p class="text-sm text-gray-600 mb-2">
+          You are about to delete <span class="font-semibold">{{ itemToDelete?.item?.id || itemToDelete?.item?.name }}</span>.
+          This action cannot be undone.
+        </p>
+        <p class="text-sm text-gray-600 mb-4">
+          Type <span class="font-bold text-red-600">delete</span> to confirm.
+        </p>
+
+        <input
+          type="text"
+          v-model="deleteConfirmText"
+          class="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-1 focus:ring-red-500"
+          placeholder="Type 'delete' to confirm"
+          @keyup.enter="confirmDelete"
+        />
       </div>
-    </div>
+
+      <div v-if="deleteError" class="mb-4 text-sm text-red-600">{{ deleteError }}</div>
+      <template #actions>
+        <button
+          @click="closeDeleteModal"
+          class="btn btn-secondary btn-sm"
+        >
+          Cancel
+        </button>
+        <button
+          @click="confirmDelete"
+          class="btn btn-danger btn-sm"
+          :disabled="deleteConfirmText !== 'delete'"
+        >
+          Delete
+        </button>
+      </template>
+    </WorkspaceDialog>
 
     <!-- Project Warning Modal -->
-    <div v-if="showProjectWarningModal" class="fixed inset-0 bg-black bg-opacity-30 flex items-center justify-center z-50">
-      <div class="bg-white rounded-lg shadow-xl w-96 p-6">
-        <div class="flex items-center mb-4 text-yellow-600">
-          <svg class="w-6 h-6 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
-          </svg>
-          <h3 class="text-lg font-medium">Warning</h3>
-        </div>
-        
-        <p class="mb-4 text-sm text-gray-600">{{ projectWarningMessage }}</p>
-        
-        <div class="flex justify-end space-x-3">
-          <button @click="closeProjectWarningModal" class="px-3 py-1.5 border border-gray-300 text-gray-700 text-sm rounded hover:bg-gray-50">
-            Cancel
-          </button>
-          <button @click="continueProjectOperation" class="px-3 py-1.5 bg-yellow-500 text-white text-sm rounded hover:bg-yellow-600" :disabled="projectOperationLoading">
-            <span v-if="projectOperationLoading" class="w-3 h-3 border-1.5 border-white border-t-transparent rounded-full animate-spin mr-1"></span>
-            Continue Anyway
-          </button>
-        </div>
-      </div>
-    </div>
+    <WorkspaceDialog v-if="showProjectWarningModal" size="sm" tone="warning" @close="closeProjectWarningModal">
+      <template #title>Warning</template>
+      <p class="mb-4 text-sm text-gray-600">{{ projectWarningMessage }}</p>
+      <template #actions>
+        <button @click="closeProjectWarningModal" class="btn btn-secondary btn-sm">
+          Cancel
+        </button>
+        <button @click="continueProjectOperation" class="btn btn-warning btn-sm" :disabled="projectOperationLoading">
+          <span v-if="projectOperationLoading" class="w-3 h-3 border-1.5 border-white border-t-transparent rounded-full animate-spin mr-1"></span>
+          Continue Anyway
+        </button>
+      </template>
+    </WorkspaceDialog>
 
     <!-- Tooltip component -->
     <div v-if="tooltip.show" 
@@ -1393,22 +1359,85 @@
     </div>
 
     <!-- 添加组件使用情况模态框 -->
-    <div v-if="showUsageModal" class="fixed inset-0 bg-black bg-opacity-30 flex items-center justify-center z-50">
-      <div class="bg-white rounded shadow-lg p-6 w-96 max-h-[80vh] overflow-y-auto">
-        <div class="flex justify-between items-center mb-4">
-          <h3 class="font-bold">Component Usage</h3>
-          <button @click="closeUsageModal" class="text-gray-400 hover:text-gray-600">
-            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path>
+    <WorkspaceDialog v-if="showUsageModal" @close="closeUsageModal">
+      <template #title>Component Usage</template>
+      <div v-if="usageLoading" class="flex justify-center items-center py-8">
+        <div class="animate-spin rounded-full h-8 w-8 border-b-2 border-primary"></div>
+      </div>
+
+      <div v-else-if="usageError" class="bg-red-50 border-l-4 border-red-500 p-4 mb-4">
+        <div class="flex">
+          <div class="flex-shrink-0">
+            <svg class="h-5 w-5 text-red-500" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
             </svg>
-          </button>
+          </div>
+          <div class="ml-3">
+            <p class="text-sm text-red-700">{{ usageError }}</p>
+          </div>
         </div>
-        
-        <div v-if="usageLoading" class="flex justify-center items-center py-8">
+      </div>
+
+      <div v-else>
+        <div class="mb-3">
+          <div class="text-sm text-gray-600 mb-1">Component Type:</div>
+          <div class="font-medium">{{ usageComponentType }}</div>
+        </div>
+
+        <div class="mb-3">
+          <div class="text-sm text-gray-600 mb-1">Component ID:</div>
+          <div class="font-medium">{{ usageComponentId }}</div>
+        </div>
+
+        <div class="mb-3">
+          <div class="text-sm text-gray-600 mb-1">Projects using this component:</div>
+          <div v-if="usageProjects.length === 0" class="text-gray-500 italic">
+            No projects are using this component
+          </div>
+          <div v-else class="mt-2 space-y-2">
+            <div v-for="project in usageProjects" :key="project.id"
+                 class="p-2 border rounded-md flex items-center justify-between cursor-pointer hover:bg-gray-50 transition-colors"
+                 @click="navigateToProject(project.id)">
+              <div class="flex items-center">
+                <span class="w-2 h-2 rounded-full mr-2"
+                      :class="{
+                        'bg-green-500': project.status === 'running',
+                        'bg-gray-500': project.status === 'stopped',
+                        'bg-blue-500 animate-pulse': project.status === 'starting',
+                        'bg-orange-500 animate-pulse': project.status === 'stopping',
+                        'bg-red-500': project.status === 'error'
+                      }"></span>
+                <span>{{ project.id }}</span>
+              </div>
+              <div>
+                <span class="text-xs px-2 py-0.5 rounded-full"
+                      :class="{
+                        'bg-green-100 text-green-800': project.status === 'running',
+                        'bg-gray-100 text-gray-800': project.status === 'stopped',
+                        'bg-blue-100 text-blue-800 animate-pulse': project.status === 'starting',
+                        'bg-orange-100 text-orange-800 animate-pulse': project.status === 'stopping',
+                        'bg-red-100 text-red-800': project.status === 'error'
+                      }">
+                  {{ project.status }}
+                </span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <template #actions>
+        <button @click="closeUsageModal" class="px-4 py-2 bg-gray-100 hover:bg-gray-200 rounded text-sm transition">Close</button>
+      </template>
+    </WorkspaceDialog>
+
+    <!-- Sample Data Modal -->
+    <WorkspaceDialog v-if="showSampleDataModal" size="xl" @close="closeSampleDataModal">
+      <template #title>Sample Data - {{ sampleDataComponentType.toUpperCase() }} ({{ sampleDataComponentId }})</template>
+      <div class="space-y-3">
+        <div v-if="sampleDataLoading" class="flex justify-center items-center py-8">
           <div class="animate-spin rounded-full h-8 w-8 border-b-2 border-primary"></div>
         </div>
-        
-        <div v-else-if="usageError" class="bg-red-50 border-l-4 border-red-500 p-4 mb-4">
+        <div v-else-if="sampleDataError" class="bg-red-50 border-l-4 border-red-500 p-4 mb-4">
           <div class="flex">
             <div class="flex-shrink-0">
               <svg class="h-5 w-5 text-red-500" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -1416,464 +1445,356 @@
               </svg>
             </div>
             <div class="ml-3">
-              <p class="text-sm text-red-700">{{ usageError }}</p>
+              <p class="text-sm text-red-700">{{ sampleDataError }}</p>
             </div>
           </div>
         </div>
-        
+        <div v-else-if="!sampleData || Object.keys(sampleData).length === 0" class="text-center text-gray-500 py-8">
+          No sample data available
+        </div>
         <div v-else>
-          <div class="mb-3">
-            <div class="text-sm text-gray-600 mb-1">Component Type:</div>
-            <div class="font-medium">{{ usageComponentType }}</div>
-          </div>
-          
-          <div class="mb-3">
-            <div class="text-sm text-gray-600 mb-1">Component ID:</div>
-            <div class="font-medium">{{ usageComponentId }}</div>
-          </div>
-          
-          <div class="mb-3">
-            <div class="text-sm text-gray-600 mb-1">Projects using this component:</div>
-            <div v-if="usageProjects.length === 0" class="text-gray-500 italic">
-              No projects are using this component
+          <!-- Simplified structure with less nesting -->
+          <div v-for="(samples, projectNodeSequence) in sampleData" :key="projectNodeSequence" class="mb-6">
+            <div class="mb-2 flex items-center justify-between">
+              <h4 class="text-sm font-medium text-gray-700">Project Node Sequence: {{ projectNodeSequence }}</h4>
+              <span class="text-xs bg-blue-100 text-blue-800 px-2 py-1 rounded-full">{{ samples.length }} samples</span>
             </div>
-            <div v-else class="mt-2 space-y-2">
-              <div v-for="project in usageProjects" :key="project.id" 
-                   class="p-2 border rounded-md flex items-center justify-between cursor-pointer hover:bg-gray-50 transition-colors"
-                   @click="navigateToProject(project.id)">
-                <div class="flex items-center">
-                  <span class="w-2 h-2 rounded-full mr-2"
-                        :class="{
-                          'bg-green-500': project.status === 'running',
-                          'bg-gray-500': project.status === 'stopped',
-                          'bg-blue-500 animate-pulse': project.status === 'starting',
-                          'bg-orange-500 animate-pulse': project.status === 'stopping',
-                          'bg-red-500': project.status === 'error'
-                        }"></span>
-                  <span>{{ project.id }}</span>
-                </div>
-                <div>
-                  <span class="text-xs px-2 py-0.5 rounded-full"
-                        :class="{
-                          'bg-green-100 text-green-800': project.status === 'running',
-                          'bg-gray-100 text-gray-800': project.status === 'stopped',
-                          'bg-blue-100 text-blue-800 animate-pulse': project.status === 'starting',
-                          'bg-orange-100 text-orange-800 animate-pulse': project.status === 'stopping',
-                          'bg-red-100 text-red-800': project.status === 'error'
-                        }">
-                    {{ project.status }}
-                  </span>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-        
-        <div class="flex justify-end mt-4">
-          <button @click="closeUsageModal" class="px-4 py-2 bg-gray-100 hover:bg-gray-200 rounded text-sm transition">Close</button>
-        </div>
-      </div>
-    </div>
 
-    <!-- Sample Data Modal -->
-    <div v-if="showSampleDataModal" class="fixed inset-0 bg-black bg-opacity-30 flex items-center justify-center z-50">
-      <div class="bg-white rounded-lg shadow-xl w-3/4 max-w-6xl">
-        <div class="px-6 py-4 border-b border-gray-200 flex justify-between items-center">
-          <h3 class="text-lg font-medium">Sample Data - {{ sampleDataComponentType.toUpperCase() }} ({{ sampleDataComponentId }})</h3>
-          <button @click="closeSampleDataModal" class="text-gray-400 hover:text-gray-500">
-            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" />
-            </svg>
-          </button>
-        </div>
-        <div class="p-6 max-h-[70vh] overflow-auto">
-          <div v-if="sampleDataLoading" class="flex justify-center items-center py-8">
-            <div class="animate-spin rounded-full h-8 w-8 border-b-2 border-primary"></div>
-          </div>
-          <div v-else-if="sampleDataError" class="bg-red-50 border-l-4 border-red-500 p-4 mb-4">
-            <div class="flex">
-              <div class="flex-shrink-0">
-                <svg class="h-5 w-5 text-red-500" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
-                </svg>
+            <div v-for="(sample, index) in samples.slice(0, 5)" :key="index" class="mb-3">
+              <div class="text-xs text-gray-500 mb-1 flex justify-between">
+                <span>Sample {{ index + 1 }}</span>
+                <span v-if="sample.timestamp">{{ new Date(sample.timestamp).toLocaleString('en-US', {
+                  year: 'numeric',
+                  month: '2-digit',
+                  day: '2-digit',
+                  hour: '2-digit',
+                  minute: '2-digit',
+                  second: '2-digit',
+                  hour12: false
+                }) }}</span>
               </div>
-              <div class="ml-3">
-                <p class="text-sm text-red-700">{{ sampleDataError }}</p>
-              </div>
+              <JsonViewer :value="sample.data || sample" height="auto" />
             </div>
-          </div>
-          <div v-else-if="!sampleData || Object.keys(sampleData).length === 0" class="text-center text-gray-500 py-8">
-            No sample data available
-          </div>
-          <div v-else>
-            <!-- Simplified structure with less nesting -->
-            <div v-for="(samples, projectNodeSequence) in sampleData" :key="projectNodeSequence" class="mb-6">
-              <div class="mb-2 flex items-center justify-between">
-                <h4 class="text-sm font-medium text-gray-700">Project Node Sequence: {{ projectNodeSequence }}</h4>
-                <span class="text-xs bg-blue-100 text-blue-800 px-2 py-1 rounded-full">{{ samples.length }} samples</span>
-              </div>
-              
-              <div v-for="(sample, index) in samples.slice(0, 5)" :key="index" class="mb-3">
-                <div class="text-xs text-gray-500 mb-1 flex justify-between">
-                  <span>Sample {{ index + 1 }}</span>
-                  <span v-if="sample.timestamp">{{ new Date(sample.timestamp).toLocaleString('en-US', {
-                    year: 'numeric',
-                    month: '2-digit',
-                    day: '2-digit',
-                    hour: '2-digit',
-                    minute: '2-digit',
-                    second: '2-digit',
-                    hour12: false
-                  }) }}</span>
-                </div>
-                <JsonViewer :value="sample.data || sample" height="auto" />
-              </div>
-              
-              <div v-if="samples.length > 5" class="text-center text-xs text-gray-500 mb-4">
-                ... and {{ samples.length - 5 }} more samples
-              </div>
+
+            <div v-if="samples.length > 5" class="text-center text-xs text-gray-500 mb-4">
+              ... and {{ samples.length - 5 }} more samples
             </div>
           </div>
         </div>
       </div>
-    </div>
+    </WorkspaceDialog>
     
     <!-- Cluster Status Modal -->
-    <div v-if="showClusterStatusModal" class="fixed inset-0 bg-black bg-opacity-30 flex items-center justify-center z-50">
-      <div class="bg-white rounded-lg shadow-xl w-2/3 max-w-4xl">
-        <div class="px-6 py-4 border-b border-gray-200 flex justify-between items-center">
-          <h3 class="text-lg font-medium">Cluster Project Status - {{ selectedProjectForCluster?.name || selectedProjectForCluster?.id }}</h3>
-          <button @click="closeClusterStatusModal" class="text-gray-400 hover:text-gray-500">
-            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" />
-            </svg>
-          </button>
+    <WorkspaceDialog v-if="showClusterStatusModal" size="lg" @close="closeClusterStatusModal">
+      <template #title>Cluster Project Status - {{ selectedProjectForCluster?.name || selectedProjectForCluster?.id }}</template>
+      <div class="space-y-3">
+        <div v-if="clusterProjectStatesLoading" class="flex justify-center items-center py-8">
+          <div class="animate-spin rounded-full h-8 w-8 border-b-2 border-primary"></div>
         </div>
-        <div class="p-6 max-h-[70vh] overflow-auto">
-          <div v-if="clusterProjectStatesLoading" class="flex justify-center items-center py-8">
-            <div class="animate-spin rounded-full h-8 w-8 border-b-2 border-primary"></div>
-          </div>
-          <div v-else-if="clusterProjectStatesError" class="bg-red-50 border-l-4 border-red-500 p-4 mb-4">
-            <div class="flex">
-              <div class="flex-shrink-0">
-                <svg class="h-5 w-5 text-red-500" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
-                </svg>
-              </div>
-              <div class="ml-3">
-                <p class="text-sm text-red-700">{{ clusterProjectStatesError }}</p>
-              </div>
+        <div v-else-if="clusterProjectStatesError" class="bg-red-50 border-l-4 border-red-500 p-4 mb-4">
+          <div class="flex">
+            <div class="flex-shrink-0">
+              <svg class="h-5 w-5 text-red-500" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
+              </svg>
+            </div>
+            <div class="ml-3">
+              <p class="text-sm text-red-700">{{ clusterProjectStatesError }}</p>
             </div>
           </div>
-          <div v-else-if="!clusterProjectStates?.project_states || Object.keys(clusterProjectStates.project_states).length === 0" class="text-center text-gray-500 py-8">
-            No cluster data available
-          </div>
-          <div v-else>
-            <!-- Simple table showing project status across nodes -->
-            <div class="overflow-x-auto">
-              <table class="min-w-full divide-y divide-gray-200">
-                <thead class="bg-gray-50">
-                  <tr>
-                    <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Node</th>
-                    <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Role</th>
-                    <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Project Status</th>
-                    <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Last Updated</th>
-                  </tr>
-                </thead>
-                <tbody class="bg-white divide-y divide-gray-200">
-                  <tr v-for="(projects, nodeId) in clusterProjectStates.project_states" :key="nodeId">
-                    <td class="px-6 py-4 whitespace-nowrap text-sm font-medium text-gray-900">
-                      {{ nodeId }}
-                    </td>
-                    <td class="px-6 py-4 whitespace-nowrap">
-                      <span v-if="nodeId === clusterProjectStates.cluster_status?.node_id" 
-                            class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-yellow-100 text-yellow-800">
-                        Leader
+        </div>
+        <div v-else-if="!clusterProjectStates?.project_states || Object.keys(clusterProjectStates.project_states).length === 0" class="text-center text-gray-500 py-8">
+          No cluster data available
+        </div>
+        <div v-else>
+          <!-- Simple table showing project status across nodes -->
+          <div class="overflow-x-auto">
+            <table class="min-w-full divide-y divide-gray-200">
+              <thead class="bg-gray-50">
+                <tr>
+                  <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Node</th>
+                  <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Role</th>
+                  <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Project Status</th>
+                  <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Last Updated</th>
+                </tr>
+              </thead>
+              <tbody class="bg-white divide-y divide-gray-200">
+                <tr v-for="(projects, nodeId) in clusterProjectStates.project_states" :key="nodeId">
+                  <td class="px-6 py-4 whitespace-nowrap text-sm font-medium text-gray-900">
+                    {{ nodeId }}
+                  </td>
+                  <td class="px-6 py-4 whitespace-nowrap">
+                    <span v-if="nodeId === clusterProjectStates.cluster_status?.node_id"
+                          class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-yellow-100 text-yellow-800">
+                      Leader
+                    </span>
+                    <span v-else class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-gray-100 text-gray-800">
+                      Follower
+                    </span>
+                  </td>
+                  <td class="px-6 py-4 whitespace-nowrap">
+                    <template v-if="projects && getProjectStatusForNode(projects, selectedProjectForCluster?.id || selectedProjectForCluster?.name)">
+                      <span :class="'inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ' + getStatusColorClass(getProjectStatusForNode(projects, selectedProjectForCluster?.id || selectedProjectForCluster?.name).status)">
+                        {{ getStatusDisplayText(getProjectStatusForNode(projects, selectedProjectForCluster?.id || selectedProjectForCluster?.name).status) }}
                       </span>
-                      <span v-else class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-gray-100 text-gray-800">
-                        Follower
+                    </template>
+                    <template v-else>
+                      <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-gray-100 text-gray-500">
+                        {{ projects === null ? 'No Data' : 'Not Found' }}
                       </span>
-                    </td>
-                    <td class="px-6 py-4 whitespace-nowrap">
-                      <template v-if="projects && getProjectStatusForNode(projects, selectedProjectForCluster?.id || selectedProjectForCluster?.name)">
-                        <span :class="'inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ' + getStatusColorClass(getProjectStatusForNode(projects, selectedProjectForCluster?.id || selectedProjectForCluster?.name).status)">
-                          {{ getStatusDisplayText(getProjectStatusForNode(projects, selectedProjectForCluster?.id || selectedProjectForCluster?.name).status) }}
-                        </span>
-                      </template>
-                      <template v-else>
-                        <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-gray-100 text-gray-500">
-                          {{ projects === null ? 'No Data' : 'Not Found' }}
-                        </span>
-                      </template>
-                    </td>
-                    <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
-                      <template v-if="projects && getProjectStatusForNode(projects, selectedProjectForCluster?.id || selectedProjectForCluster?.name)">
-                        {{ getProjectStatusForNode(projects, selectedProjectForCluster?.id || selectedProjectForCluster?.name).status_changed_at ? 
-                            new Date(getProjectStatusForNode(projects, selectedProjectForCluster?.id || selectedProjectForCluster?.name).status_changed_at).toLocaleString('en-US', {
-                              year: 'numeric',
-                              month: '2-digit', 
-                              day: '2-digit',
-                              hour: '2-digit',
-                              minute: '2-digit',
-                              second: '2-digit',
-                              hour12: false
-                            }) : 
-                            'Unknown' }}
-                      </template>
-                      <template v-else>
-                        -
-                      </template>
-                    </td>
-                  </tr>
-                  <!-- Show empty row if no nodes have project states -->
-                  <tr v-if="Object.keys(clusterProjectStates.project_states).length === 0">
-                    <td colspan="4" class="px-6 py-4 text-center text-gray-500">
-                      No nodes found
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
+                    </template>
+                  </td>
+                  <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
+                    <template v-if="projects && getProjectStatusForNode(projects, selectedProjectForCluster?.id || selectedProjectForCluster?.name)">
+                      {{ getProjectStatusForNode(projects, selectedProjectForCluster?.id || selectedProjectForCluster?.name).status_changed_at ?
+                          new Date(getProjectStatusForNode(projects, selectedProjectForCluster?.id || selectedProjectForCluster?.name).status_changed_at).toLocaleString('en-US', {
+                            year: 'numeric',
+                            month: '2-digit',
+                            day: '2-digit',
+                            hour: '2-digit',
+                            minute: '2-digit',
+                            second: '2-digit',
+                            hour12: false
+                          }) :
+                          'Unknown' }}
+                    </template>
+                    <template v-else>
+                      -
+                    </template>
+                  </td>
+                </tr>
+                <!-- Show empty row if no nodes have project states -->
+                <tr v-if="Object.keys(clusterProjectStates.project_states).length === 0">
+                  <td colspan="4" class="px-6 py-4 text-center text-gray-500">
+                    No nodes found
+                  </td>
+                </tr>
+              </tbody>
+            </table>
           </div>
         </div>
       </div>
-    </div>
+    </WorkspaceDialog>
 
     <!-- Plugin Stats Modal -->
-    <div v-if="showPluginStatsModal" class="fixed inset-0 bg-black bg-opacity-30 flex items-center justify-center z-50">
-      <div class="bg-white rounded-lg shadow-xl w-2/3 max-w-2xl">
-        <div class="px-6 py-4 border-b border-gray-200 flex justify-between items-center">
-          <h3 class="text-lg font-medium">Plugin Statistics - {{ selectedPluginForStats?.id || selectedPluginForStats?.name }}</h3>
-          <button @click="closePluginStatsModal" class="text-gray-400 hover:text-gray-500">
-            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" />
-            </svg>
-          </button>
+    <WorkspaceDialog v-if="showPluginStatsModal" @close="closePluginStatsModal">
+      <template #title>Plugin Statistics - {{ selectedPluginForStats?.id || selectedPluginForStats?.name }}</template>
+      <div class="space-y-3">
+        <div v-if="pluginStatsLoading" class="flex justify-center items-center py-8">
+          <div class="animate-spin rounded-full h-8 w-8 border-b-2 border-primary"></div>
         </div>
-        <div class="p-6 max-h-[70vh] overflow-auto">
-          <div v-if="pluginStatsLoading" class="flex justify-center items-center py-8">
-            <div class="animate-spin rounded-full h-8 w-8 border-b-2 border-primary"></div>
-          </div>
-          <div v-else-if="pluginStatsError" class="bg-red-50 border-l-4 border-red-500 p-4 mb-4">
-            <div class="flex">
-              <div class="flex-shrink-0">
-                <svg class="h-5 w-5 text-red-500" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
-                </svg>
-              </div>
-              <div class="ml-3">
-                <p class="text-sm text-red-700">{{ pluginStatsError }}</p>
-              </div>
+        <div v-else-if="pluginStatsError" class="bg-red-50 border-l-4 border-red-500 p-4 mb-4">
+          <div class="flex">
+            <div class="flex-shrink-0">
+              <svg class="h-5 w-5 text-red-500" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
+              </svg>
+            </div>
+            <div class="ml-3">
+              <p class="text-sm text-red-700">{{ pluginStatsError }}</p>
             </div>
           </div>
-          <div v-else>
-            <!-- Today's Stats -->
-            <div class="mb-6">
-              <h4 class="text-sm font-medium text-gray-900 mb-3">Today's Statistics</h4>
-              <div class="grid grid-cols-2 gap-4">
-                <div class="bg-green-50 rounded-lg p-4">
-                  <div class="flex items-center">
-                    <div class="flex-shrink-0">
-                      <svg class="w-8 h-8 text-green-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
-                      </svg>
-                    </div>
-                    <div class="ml-4">
-                      <p class="text-sm font-medium text-green-600">Successful Calls</p>
-                      <p class="text-2xl font-bold text-green-900">{{ formatNumber(pluginStatsData.success || 0) }}</p>
-                    </div>
-                  </div>
-                </div>
-                <div class="bg-red-50 rounded-lg p-4">
-                  <div class="flex items-center">
-                    <div class="flex-shrink-0">
-                      <svg class="w-8 h-8 text-red-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-                      </svg>
-                    </div>
-                    <div class="ml-4">
-                      <p class="text-sm font-medium text-red-600">Failed Calls</p>
-                      <p class="text-2xl font-bold text-red-900">{{ formatNumber(pluginStatsData.failure || 0) }}</p>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            <!-- Success Rate -->
-            <div class="mb-6">
-              <h4 class="text-sm font-medium text-gray-900 mb-3">Success Rate</h4>
-              <div class="bg-gray-50 rounded-lg p-4">
-                <div class="flex items-center justify-between">
-                  <span class="text-sm font-medium text-gray-600">Success Rate</span>
-                  <span class="text-lg font-bold text-gray-900">{{ formatPercent(getPluginSuccessRate()) }}%</span>
-                </div>
-                <div class="mt-2 w-full bg-gray-200 rounded-full h-2">
-                  <div class="bg-green-600 h-2 rounded-full transition-all duration-300" :style="{ width: getPluginSuccessRate() + '%' }"></div>
-                </div>
-              </div>
-            </div>
-
-            <!-- Total Calls -->
-            <div>
-              <h4 class="text-sm font-medium text-gray-900 mb-3">Total Calls</h4>
-              <div class="bg-blue-50 rounded-lg p-4">
+        </div>
+        <div v-else>
+          <!-- Today's Stats -->
+          <div class="mb-6">
+            <h4 class="text-sm font-medium text-gray-900 mb-3">Today's Statistics</h4>
+            <div class="grid grid-cols-2 gap-4">
+              <div class="bg-green-50 rounded-lg p-4">
                 <div class="flex items-center">
                   <div class="flex-shrink-0">
-                    <svg class="w-8 h-8 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" />
+                    <svg class="w-8 h-8 text-green-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
                     </svg>
                   </div>
                   <div class="ml-4">
-                    <p class="text-sm font-medium text-blue-600">Total Invocations</p>
-                    <p class="text-2xl font-bold text-blue-900">{{ formatNumber((pluginStatsData.success || 0) + (pluginStatsData.failure || 0)) }}</p>
+                    <p class="text-sm font-medium text-green-600">Successful Calls</p>
+                    <p class="text-2xl font-bold text-green-900">{{ formatNumber(pluginStatsData.success || 0) }}</p>
                   </div>
+                </div>
+              </div>
+              <div class="bg-red-50 rounded-lg p-4">
+                <div class="flex items-center">
+                  <div class="flex-shrink-0">
+                    <svg class="w-8 h-8 text-red-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                    </svg>
+                  </div>
+                  <div class="ml-4">
+                    <p class="text-sm font-medium text-red-600">Failed Calls</p>
+                    <p class="text-2xl font-bold text-red-900">{{ formatNumber(pluginStatsData.failure || 0) }}</p>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Success Rate -->
+          <div class="mb-6">
+            <h4 class="text-sm font-medium text-gray-900 mb-3">Success Rate</h4>
+            <div class="bg-gray-50 rounded-lg p-4">
+              <div class="flex items-center justify-between">
+                <span class="text-sm font-medium text-gray-600">Success Rate</span>
+                <span class="text-lg font-bold text-gray-900">{{ formatPercent(getPluginSuccessRate()) }}%</span>
+              </div>
+              <div class="mt-2 w-full bg-gray-200 rounded-full h-2">
+                <div class="bg-green-600 h-2 rounded-full transition-all duration-300" :style="{ width: getPluginSuccessRate() + '%' }"></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Total Calls -->
+          <div>
+            <h4 class="text-sm font-medium text-gray-900 mb-3">Total Calls</h4>
+            <div class="bg-blue-50 rounded-lg p-4">
+              <div class="flex items-center">
+                <div class="flex-shrink-0">
+                  <svg class="w-8 h-8 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" />
+                  </svg>
+                </div>
+                <div class="ml-4">
+                  <p class="text-sm font-medium text-blue-600">Total Invocations</p>
+                  <p class="text-2xl font-bold text-blue-900">{{ formatNumber((pluginStatsData.success || 0) + (pluginStatsData.failure || 0)) }}</p>
                 </div>
               </div>
             </div>
           </div>
         </div>
       </div>
-    </div>
+    </WorkspaceDialog>
 
     <!-- Plugin Usage Modal -->
-    <div v-if="showPluginUsageModal" class="fixed inset-0 bg-black bg-opacity-30 flex items-center justify-center z-50">
-      <div class="bg-white rounded-lg shadow-xl w-3/4 max-w-4xl">
-        <div class="px-6 py-4 border-b border-gray-200 flex justify-between items-center">
-          <h3 class="text-lg font-medium">Plugin Usage - {{ selectedPluginForUsage?.id || selectedPluginForUsage?.name }}</h3>
-          <button @click="closePluginUsageModal" class="text-gray-400 hover:text-gray-500">
-            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" />
-            </svg>
-          </button>
+    <WorkspaceDialog v-if="showPluginUsageModal" size="lg" @close="closePluginUsageModal">
+      <template #title>Plugin Usage - {{ selectedPluginForUsage?.id || selectedPluginForUsage?.name }}</template>
+      <div class="space-y-3">
+        <div v-if="pluginUsageLoading" class="flex justify-center items-center py-8">
+          <div class="animate-spin rounded-full h-8 w-8 border-b-2 border-primary"></div>
         </div>
-        <div class="p-6 max-h-[70vh] overflow-auto">
-          <div v-if="pluginUsageLoading" class="flex justify-center items-center py-8">
-            <div class="animate-spin rounded-full h-8 w-8 border-b-2 border-primary"></div>
-          </div>
-          <div v-else-if="pluginUsageError" class="bg-red-50 border-l-4 border-red-500 p-4 mb-4">
-            <div class="flex">
-              <div class="flex-shrink-0">
-                <svg class="h-5 w-5 text-red-500" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
-                </svg>
-              </div>
-              <div class="ml-3">
-                <p class="text-sm text-red-700">{{ pluginUsageError }}</p>
-              </div>
+        <div v-else-if="pluginUsageError" class="bg-red-50 border-l-4 border-red-500 p-4 mb-4">
+          <div class="flex">
+            <div class="flex-shrink-0">
+              <svg class="h-5 w-5 text-red-500" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
+              </svg>
+            </div>
+            <div class="ml-3">
+              <p class="text-sm text-red-700">{{ pluginUsageError }}</p>
             </div>
           </div>
-          <div v-else-if="pluginUsageData">
-            <!-- Plugin Usage Content -->
-            <div class="space-y-4">
-              <!-- Summary -->
-              <div class="bg-gray-50 rounded-lg p-4">
-                <h4 class="font-medium text-gray-900 mb-2">Usage Summary</h4>
-                <div class="grid grid-cols-3 gap-4 text-sm">
-                  <div>
-                    <span class="text-gray-500">Total Usage:</span>
-                    <span class="ml-2 font-semibold">{{ pluginUsageData.total_usage || 0 }}</span>
-                  </div>
-                  <div>
-                    <span class="text-gray-500">Used in Rulesets:</span>
-                    <span class="ml-2 font-semibold">{{ pluginUsageData.used_by_rulesets ? pluginUsageData.used_by_rulesets.length : 0 }}</span>
-                  </div>
-                  <div>
-                    <span class="text-gray-500">Used in Projects:</span>
-                    <span class="ml-2 font-semibold">{{ pluginUsageData.used_by_projects ? pluginUsageData.used_by_projects.length : 0 }}</span>
-                  </div>
+        </div>
+        <div v-else-if="pluginUsageData">
+          <!-- Plugin Usage Content -->
+          <div class="space-y-4">
+            <!-- Summary -->
+            <div class="bg-gray-50 rounded-lg p-4">
+              <h4 class="font-medium text-gray-900 mb-2">Usage Summary</h4>
+              <div class="grid grid-cols-3 gap-4 text-sm">
+                <div>
+                  <span class="text-gray-500">Total Usage:</span>
+                  <span class="ml-2 font-semibold">{{ pluginUsageData.total_usage || 0 }}</span>
                 </div>
-              </div>
-              
-              <!-- Rulesets using this plugin -->
-              <div v-if="pluginUsageData.used_by_rulesets && pluginUsageData.used_by_rulesets.length > 0">
-                <h4 class="font-medium text-gray-900 mb-2">Rulesets Using This Plugin</h4>
-                <div class="space-y-2">
-                  <div v-for="ruleset in pluginUsageData.used_by_rulesets" :key="ruleset.ruleset_id" 
-                       class="bg-white border border-gray-200 rounded-lg p-3">
-                    <div class="flex justify-between items-start">
-                      <div class="flex-1">
-                        <div class="flex items-center mb-1">
-                          <span class="font-medium text-gray-900">{{ ruleset.ruleset_id }}</span>
-                          <span class="ml-2 text-xs bg-blue-100 text-blue-800 px-2 py-1 rounded-full">
-                            {{ ruleset.usage_count }} uses
-                          </span>
-                        </div>
-                        <div class="text-sm text-gray-600 mb-1">
-                          <span class="font-medium">Usage Types:</span>
-                          <span v-for="(type, index) in ruleset.usage_types" :key="type" class="ml-1">
-                            <span class="bg-gray-100 text-gray-700 px-2 py-0.5 rounded text-xs">{{ type }}</span>
-                            <span v-if="index < ruleset.usage_types.length - 1">, </span>
-                          </span>
-                        </div>
-                        <div v-if="ruleset.rule_ids && ruleset.rule_ids.length > 0" class="text-sm text-gray-600">
-                          <span class="font-medium">Rules:</span>
-                          <span class="ml-1">{{ ruleset.rule_ids.join(', ') }}</span>
-                        </div>
-                      </div>
-                      <button @click="navigateToRuleset(ruleset.ruleset_id)" 
-                              class="ml-2 text-blue-600 hover:text-blue-800 text-sm">
-                        View →
-                      </button>
-                    </div>
-                  </div>
+                <div>
+                  <span class="text-gray-500">Used in Rulesets:</span>
+                  <span class="ml-2 font-semibold">{{ pluginUsageData.used_by_rulesets ? pluginUsageData.used_by_rulesets.length : 0 }}</span>
                 </div>
-              </div>
-              
-              <!-- Projects using this plugin -->
-              <div v-if="pluginUsageData.used_by_projects && pluginUsageData.used_by_projects.length > 0">
-                <h4 class="font-medium text-gray-900 mb-2">Projects Using This Plugin</h4>
-                <div class="space-y-2">
-                  <div v-for="project in pluginUsageData.used_by_projects" :key="project.project_id" 
-                       class="bg-white border border-gray-200 rounded-lg p-3">
-                    <div class="flex justify-between items-start">
-                      <div class="flex-1">
-                        <div class="flex items-center mb-1">
-                          <span class="font-medium text-gray-900">{{ project.project_id }}</span>
-                          <span class="ml-2 w-2 h-2 rounded-full" 
-                                :class="{
-                                  'bg-green-500': project.project_status === 'running',
-                                  'bg-gray-500': project.project_status === 'stopped',
-                                  'bg-red-500': project.project_status === 'error'
-                                }"></span>
-                          <span class="ml-1 text-xs text-gray-600">{{ project.project_status }}</span>
-                        </div>
-                        <div class="text-sm text-gray-600">
-                          <span class="font-medium">Through Rulesets:</span>
-                          <span class="ml-1">{{ project.ruleset_ids.join(', ') }}</span>
-                        </div>
-                      </div>
-                      <button @click="navigateToProject(project.project_id)" 
-                              class="ml-2 text-blue-600 hover:text-blue-800 text-sm">
-                        View →
-                      </button>
-                    </div>
-                  </div>
+                <div>
+                  <span class="text-gray-500">Used in Projects:</span>
+                  <span class="ml-2 font-semibold">{{ pluginUsageData.used_by_projects ? pluginUsageData.used_by_projects.length : 0 }}</span>
                 </div>
-              </div>
-              
-              <!-- No usage message -->
-              <div v-if="(!pluginUsageData.used_by_rulesets || pluginUsageData.used_by_rulesets.length === 0) && 
-                         (!pluginUsageData.used_by_projects || pluginUsageData.used_by_projects.length === 0)" 
-                   class="text-center py-8 text-gray-500">
-                <svg class="w-12 h-12 mx-auto mb-4 text-gray-300" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-                </svg>
-                <p class="text-lg font-medium text-gray-900 mb-2">No Usage Found</p>
-                <p class="text-gray-500">This plugin is not currently being used by any rulesets or projects.</p>
               </div>
             </div>
+
+            <!-- Rulesets using this plugin -->
+            <div v-if="pluginUsageData.used_by_rulesets && pluginUsageData.used_by_rulesets.length > 0">
+              <h4 class="font-medium text-gray-900 mb-2">Rulesets Using This Plugin</h4>
+              <div class="space-y-2">
+                <div v-for="ruleset in pluginUsageData.used_by_rulesets" :key="ruleset.ruleset_id"
+                     class="bg-white border border-gray-200 rounded-lg p-3">
+                  <div class="flex justify-between items-start">
+                    <div class="flex-1">
+                      <div class="flex items-center mb-1">
+                        <span class="font-medium text-gray-900">{{ ruleset.ruleset_id }}</span>
+                        <span class="ml-2 text-xs bg-blue-100 text-blue-800 px-2 py-1 rounded-full">
+                          {{ ruleset.usage_count }} uses
+                        </span>
+                      </div>
+                      <div class="text-sm text-gray-600 mb-1">
+                        <span class="font-medium">Usage Types:</span>
+                        <span v-for="(type, index) in ruleset.usage_types" :key="type" class="ml-1">
+                          <span class="bg-gray-100 text-gray-700 px-2 py-0.5 rounded text-xs">{{ type }}</span>
+                          <span v-if="index < ruleset.usage_types.length - 1">, </span>
+                        </span>
+                      </div>
+                      <div v-if="ruleset.rule_ids && ruleset.rule_ids.length > 0" class="text-sm text-gray-600">
+                        <span class="font-medium">Rules:</span>
+                        <span class="ml-1">{{ ruleset.rule_ids.join(', ') }}</span>
+                      </div>
+                    </div>
+                    <button @click="navigateToRuleset(ruleset.ruleset_id)"
+                            class="ml-2 text-blue-600 hover:text-blue-800 text-sm">
+                      View →
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Projects using this plugin -->
+            <div v-if="pluginUsageData.used_by_projects && pluginUsageData.used_by_projects.length > 0">
+              <h4 class="font-medium text-gray-900 mb-2">Projects Using This Plugin</h4>
+              <div class="space-y-2">
+                <div v-for="project in pluginUsageData.used_by_projects" :key="project.project_id"
+                     class="bg-white border border-gray-200 rounded-lg p-3">
+                  <div class="flex justify-between items-start">
+                    <div class="flex-1">
+                      <div class="flex items-center mb-1">
+                        <span class="font-medium text-gray-900">{{ project.project_id }}</span>
+                        <span class="ml-2 w-2 h-2 rounded-full"
+                              :class="{
+                                'bg-green-500': project.project_status === 'running',
+                                'bg-gray-500': project.project_status === 'stopped',
+                                'bg-red-500': project.project_status === 'error'
+                              }"></span>
+                        <span class="ml-1 text-xs text-gray-600">{{ project.project_status }}</span>
+                      </div>
+                      <div class="text-sm text-gray-600">
+                        <span class="font-medium">Through Rulesets:</span>
+                        <span class="ml-1">{{ project.ruleset_ids.join(', ') }}</span>
+                      </div>
+                    </div>
+                    <button @click="navigateToProject(project.project_id)"
+                            class="ml-2 text-blue-600 hover:text-blue-800 text-sm">
+                      View →
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- No usage message -->
+            <div v-if="(!pluginUsageData.used_by_rulesets || pluginUsageData.used_by_rulesets.length === 0) &&
+                       (!pluginUsageData.used_by_projects || pluginUsageData.used_by_projects.length === 0)"
+                 class="text-center py-8 text-gray-500">
+              <svg class="w-12 h-12 mx-auto mb-4 text-gray-300" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+              </svg>
+              <p class="text-lg font-medium text-gray-900 mb-2">No Usage Found</p>
+              <p class="text-gray-500">This plugin is not currently being used by any rulesets or projects.</p>
+            </div>
           </div>
-          <div v-else class="text-center py-8 text-gray-500">
-            No usage data available for this plugin
-          </div>
+        </div>
+        <div v-else class="text-center py-8 text-gray-500">
+          No usage data available for this plugin
         </div>
       </div>
-    </div>
+    </WorkspaceDialog>
   </aside>
 </template>
 
 <script setup>
+import WorkspaceDialog from '../WorkspaceDialog.vue'
+import WorkspaceMenu from '../WorkspaceMenu.vue'
 import { ref, reactive, onMounted, onBeforeUnmount, inject, nextTick, watch, computed } from 'vue'
 import { hubApi } from '@/api'
 import { useRouter } from 'vue-router'
@@ -2084,7 +2005,6 @@ const pluginStatsLoading = ref(false)
 const pluginStatsError = ref('')
 
 // Flag variable to track if ESC key listener is added
-const escKeyListenerAdded = ref(false)
 
 // Search
 const search = ref('')
@@ -2195,6 +2115,7 @@ const debouncedSearch = debounce(async (query) => {
 }, 300)
 
 // Centralized modal management
+const openItemMenu = ref(null)
 const activeModal = ref(null) // Tracks which modal is currently active
 
 // Tooltip state
@@ -2204,82 +2125,6 @@ const tooltip = reactive({
   x: 0,
   y: 0
 })
-
-// Add ESC key listener
-function addEscKeyListener() {
-  if (!escKeyListenerAdded.value) {
-    document.addEventListener('keydown', handleEscKey)
-    escKeyListenerAdded.value = true
-  }
-}
-
-// Remove ESC key listener
-function removeEscKeyListener() {
-  if (escKeyListenerAdded.value) {
-    document.removeEventListener('keydown', handleEscKey)
-    escKeyListenerAdded.value = false
-  }
-}
-
-// Handle ESC key press
-function handleEscKey(event) {
-  if (event.key === 'Escape' && activeModal.value) {
-    closeActiveModal()
-  }
-}
-
-// Close currently active modal
-function closeActiveModal() {
-  switch (activeModal.value) {
-    case 'delete':
-      closeDeleteModal()
-      break
-    case 'add':
-      closeAddModal()
-      break
-    case 'connection':
-      closeConnectionModal()
-      break
-    case 'testPlugin':
-      closeTestPluginModal()
-      break
-    case 'testRuleset':
-      closeTestRulesetModal()
-      break
-    case 'testOutput':
-      closeTestOutputModal()
-      break
-    case 'testProject':
-      closeTestProjectModal()
-      break
-    case 'projectWarning':
-      closeProjectWarningModal()
-      break
-    case 'usage':
-      closeUsageModal()
-      break
-    case 'sampleData':
-      closeSampleDataModal()
-      break
-    case 'clusterStatus':
-      closeClusterStatusModal()
-      break
-    case 'pluginStats':
-      closePluginStatsModal()
-      break
-    case 'pluginUsage':
-      closePluginUsageModal()
-      break
-    case 'folder':
-      closeFolderModal()
-      break
-    case 'folderDelete':
-      closeFolderDeleteConfirm()
-      break
-  }
-  
-  activeModal.value = null
-}
 
 // Lifecycle hooks
 onMounted(async () => {
@@ -2352,7 +2197,6 @@ onBeforeUnmount(() => {
   clearProjectStatusRefresh()
   
   // Remove ESC key listener
-  removeEscKeyListener()
   
   // Remove click event listener
   document.removeEventListener('click', handleOutsideClick)
@@ -2398,7 +2242,6 @@ function openAddModal(type) {
   showAddModal.value = true
   activeModal.value = 'add'
   
-  addEscKeyListener()
   
   // Auto focus on input field when modal opens
   nextTick(() => {
@@ -2414,9 +2257,6 @@ function closeAddModal() {
   showAddModal.value = false
   activeModal.value = null
   
-  if (!isAnyModalOpen()) {
-    removeEscKeyListener()
-  }
 }
 
 async function toggleCollapse(type) {
@@ -2826,12 +2666,16 @@ function restoreFolderCollapseState() {
   }
 }
 
+function toggleRulesetAddMenu() {
+  const open = !showRulesetAddDropdown.value
+  closeAllMenus()
+  showRulesetAddDropdown.value = open
+}
+
 function toggleFolderMenu(folderName) {
-  if (folderMenuOpen.value === folderName) {
-    folderMenuOpen.value = null
-  } else {
-    folderMenuOpen.value = folderName
-  }
+  const open = folderMenuOpen.value !== folderName
+  closeAllMenus()
+  if (open) folderMenuOpen.value = folderName
 }
 
 function closeFolderMenu() {
@@ -2846,7 +2690,6 @@ function openAddRulesetInFolder(folder) {
   showAddModal.value = true
   activeModal.value = 'add'
   closeFolderMenu()
-  addEscKeyListener()
   nextTick(() => {
     const inputElement = document.querySelector('input[ref="addNameInput"]') || 
                         document.querySelector('.bg-white input[type="text"]')
@@ -2951,7 +2794,6 @@ function openDeleteModal(type, item) {
   showDeleteModal.value = true
   activeModal.value = 'delete'
   
-  addEscKeyListener()
 }
 
 // Close delete confirmation modal
@@ -2962,9 +2804,6 @@ function closeDeleteModal() {
   deleteError.value = ''
   activeModal.value = null
   
-  if (!isAnyModalOpen()) {
-    removeEscKeyListener()
-  }
 }
 
 // Confirm delete
@@ -3021,16 +2860,7 @@ async function confirmDelete() {
 }
 
 function closeAllMenus() {
-  // Close all dropdown menus
-  Object.keys(items).forEach(type => {
-    if (Array.isArray(items[type])) {
-      items[type].forEach(item => {
-        if (item.menuOpen) {
-          item.menuOpen = false
-        }
-      })
-    }
-  })
+  openItemMenu.value = null
   // Close folder menus
   folderMenuOpen.value = null
   // Close ruleset add dropdown
@@ -3046,7 +2876,6 @@ async function checkConnection(type, item) {
     showConnectionModal.value = true
     activeModal.value = 'connection'
     
-    addEscKeyListener()
     
     const id = item.id || item.name
     const result = await hubApi.connectCheck(type, id)
@@ -3079,9 +2908,6 @@ function closeConnectionModal() {
   showConnectionModal.value = false
   activeModal.value = null
   
-  if (!isAnyModalOpen()) {
-    removeEscKeyListener()
-  }
 }
 
 // Open test plugin modal
@@ -3095,7 +2921,6 @@ function openTestPlugin(item) {
   showTestPluginModal.value = true
   activeModal.value = 'testPlugin'
   
-  addEscKeyListener()
 }
 
 // Close test plugin modal
@@ -3103,9 +2928,6 @@ function closeTestPluginModal() {
   showTestPluginModal.value = false
   activeModal.value = null
   
-  if (!isAnyModalOpen()) {
-    removeEscKeyListener()
-  }
 }
 
 // Open test ruleset modal
@@ -3169,7 +2991,6 @@ function openClusterStatusModal(item) {
   loadClusterProjectStates(item.id || item.name);
   
   // Add ESC key listener
-  addEscKeyListener();
   
   // Prevent any potential navigation by stopping event propagation
   // This is handled in the template with @click.prevent.stop but adding extra safety
@@ -3191,7 +3012,6 @@ function openPluginStatsModal(item) {
   loadPluginStats(item.id || item.name);
   
   // Add ESC key listener
-  addEscKeyListener();
 }
 
 // Close plugin stats modal
@@ -3203,9 +3023,6 @@ function closePluginStatsModal() {
   pluginStatsError.value = '';
   activeModal.value = null;
   
-  if (!isAnyModalOpen()) {
-    removeEscKeyListener();
-  }
 }
 
 // Load plugin statistics
@@ -3673,9 +3490,6 @@ function closeProjectWarningModal() {
   projectOperationType.value = ''
   activeModal.value = null
   
-  if (!isAnyModalOpen()) {
-    removeEscKeyListener()
-  }
 }
 
 // Continue project operation (based on original project, not temporary files)
@@ -3747,11 +3561,6 @@ async function continueProjectOperation() {
 }
 
 // Check if any modal is open
-function isAnyModalOpen() {
-  // Simply check if there's an active modal
-  return activeModal.value !== null;
-}
-
 // Handle clicks outside the menu
 function handleOutsideClick(event) {
   // Check if the click is inside a dropdown menu or on a menu toggle button
@@ -3806,7 +3615,6 @@ function openUsageModal(type, item) {
   showUsageModal.value = true
   activeModal.value = 'usage'
   
-  addEscKeyListener()
   
   // Obtain component usage status
   fetchComponentUsage(type, item.id || item.name)
@@ -3822,7 +3630,6 @@ function openPluginUsageModal(item) {
   showPluginUsageModal.value = true
   activeModal.value = 'pluginUsage'
   
-  addEscKeyListener()
   
   // Fetch plugin usage data
   fetchPluginUsage(item.id || item.name)
@@ -3833,9 +3640,6 @@ function closeUsageModal() {
   showUsageModal.value = false
   activeModal.value = null
   
-  if (!isAnyModalOpen()) {
-    removeEscKeyListener()
-  }
 }
 
 // Obtain component usage status
@@ -3867,9 +3671,6 @@ function closePluginUsageModal() {
   showPluginUsageModal.value = false
   activeModal.value = null
   
-  if (!isAnyModalOpen()) {
-    removeEscKeyListener()
-  }
 }
 
 // Jump to the project details page
@@ -3903,34 +3704,21 @@ function navigateToRuleset(rulesetId) {
   })
 }
 
-// Toggle menu for a specific item
-function toggleMenu(item) {
-  const wasOpen = item.menuOpen
-  
-  // Close all menus first
+function isItemMenuOpen(type, item) {
+  return openItemMenu.value?.type === type && openItemMenu.value.id === (item.id || item.name)
+}
+
+function toggleMenu(type, item, forceOpen = false) {
+  const open = forceOpen || !isItemMenuOpen(type, item)
   closeAllMenus()
-  
-  // If the menu wasn't open, open it
-  if (!wasOpen) {
-    item.menuOpen = true
-  }
+  if (open) openItemMenu.value = { type, id: item.id || item.name }
 }
 
 // Open sample data modal
-function openSampleDataModal(item) {
+function openSampleDataModal(type, item) {
   closeAllMenus()
-  
-  // Detect component type based on context
-  let componentType = 'input' // default
-  
-  // Find the component type by checking which section this item belongs to
-  for (const [type, itemList] of Object.entries(items)) {
-    if (itemList.some(i => (i.id || i.name) === (item.id || item.name))) {
-      componentType = type.slice(0, -1) // Remove the 's' at the end (inputs -> input)
-      break
-    }
-  }
-  
+  const componentType = type.slice(0, -1)
+
   sampleDataComponentType.value = componentType
   sampleDataComponentId.value = item.id || item.name
   sampleDataLoading.value = true
@@ -3939,7 +3727,6 @@ function openSampleDataModal(item) {
   showSampleDataModal.value = true
   activeModal.value = 'sampleData'
   
-  addEscKeyListener()
   
   // Fetch sample data
   fetchSampleData(componentType, item.id || item.name)
@@ -3955,9 +3742,6 @@ function closeSampleDataModal() {
   sampleData.value = {}
   activeModal.value = null
   
-  if (!isAnyModalOpen()) {
-    removeEscKeyListener()
-  }
 }
 
 // Fetch sample data
@@ -4059,9 +3843,6 @@ function closeClusterStatusModal() {
   clusterProjectStates.value = {};
   activeModal.value = null;
   
-  if (!isAnyModalOpen()) {
-    removeEscKeyListener();
-  }
 }
 
 // Get status display text

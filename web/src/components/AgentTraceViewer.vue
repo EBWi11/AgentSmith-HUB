@@ -12,12 +12,12 @@
         <div
           v-for="(step, i) in steps"
           :key="i"
-          class="trace-step rounded-lg border border-gray-200 bg-white overflow-hidden"
+          class="trace-step workspace-panel overflow-hidden"
         >
           <details class="trace-step-details" :open="defaultOpen">
             <summary
               class="cursor-pointer list-none flex flex-wrap items-center gap-2 px-3 py-2.5 text-sm font-medium select-none
-                     hover:bg-gray-50 border-b border-gray-100 [&::-webkit-details-marker]:hidden"
+                     hover:bg-slate-50 border-b border-slate-100 [&::-webkit-details-marker]:hidden"
             >
               <svg
                 class="trace-chevron w-4 h-4 text-gray-400 shrink-0 transition-transform duration-200"

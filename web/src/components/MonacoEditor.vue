@@ -439,7 +439,7 @@ function setupMonacoTheme() {
     ],
     colors: {
       // Editor background - clean modern white with subtle warmth
-      'editor.background': '#fafbfc',
+      'editor.background': '#f9fbfe',
       'editor.foreground': '#1f2328',
       
       // Line highlighting - minimal and subtle
@@ -467,7 +467,7 @@ function setupMonacoTheme() {
       'editorInfo.foreground': '#0969da',
       
       // Gutter - clean and minimal
-      'editorGutter.background': '#fafbfc',
+      'editorGutter.background': '#f9fbfe',
       'editorGutter.addedBackground': '#1a7f37',
       'editorGutter.deletedBackground': '#d1242f',
       'editorGutter.modifiedBackground': '#0969da',

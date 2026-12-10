@@ -6,10 +6,8 @@
 <script setup>
 import { ref, onMounted, provide } from 'vue'
 import Toast from './components/Toast.vue'
-import { useDataCacheStore } from './stores/dataCache'
 
 const toast = ref(null)
-const dataCache = useDataCacheStore()
 
 // Provide global toast service
 provide('$message', {
@@ -22,8 +20,6 @@ provide('$message', {
 onMounted(() => {
   // Keep global variable for compatibility
   window.$toast = toast.value
-  // Fetch available plugins using unified cache
-  // dataCache.fetchAvailablePlugins()
 })
 </script>
 
@@ -31,8 +27,8 @@ onMounted(() => {
 /* Using local fonts to avoid network timeouts */
 @import url('./assets/fonts/inter-local.css');
 html {
-  font-family: 'Inter', sans-serif;
-  background-color: #f9fafb; /* Tailwind gray-50, align with Dashboard background */
+  font-family: var(--workspace-font);
+  background-color: var(--workspace-bg);
   height: 100%;
 }
 
@@ -40,12 +36,7 @@ body, #app {
   margin: 0;
   height: 100%;
   overflow: hidden;
-  background-color: #f9fafb; /* Prevent white bars when zooming / resizing */
+  background-color: var(--workspace-bg);
 }
 
-@supports (font-variation-settings: normal) {
-  html {
-    font-family: 'InterVariable', sans-serif;
-  }
-}
 </style> 

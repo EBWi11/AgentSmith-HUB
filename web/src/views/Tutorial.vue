@@ -432,9 +432,10 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .tutorial-container {
+  position: relative;
   width: 100%;
   height: 100%;
-  background: #ffffff;
+  background: var(--workspace-surface);
   overflow: hidden;
   display: flex;
   flex-direction: column;
@@ -447,7 +448,7 @@ onBeforeUnmount(() => {
   left: 0;
   right: 0;
   bottom: 0;
-  background: #ffffff;
+  background: var(--workspace-surface);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -474,7 +475,7 @@ onBeforeUnmount(() => {
 }
 
 .loading-text {
-  color: #6b7280;
+  color: var(--workspace-muted);
   font-size: 14px;
   font-weight: 500;
   margin: 0;
@@ -487,7 +488,7 @@ onBeforeUnmount(() => {
   left: 0;
   right: 0;
   bottom: 0;
-  background: #ffffff;
+  background: var(--workspace-surface);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -506,14 +507,14 @@ onBeforeUnmount(() => {
 }
 
 .error-title {
-  color: #111827;
+  color: var(--workspace-ink);
   font-size: 20px;
   font-weight: 600;
   margin: 0 0 8px;
 }
 
 .error-message {
-  color: #6b7280;
+  color: var(--workspace-muted);
   font-size: 14px;
   margin: 0 0 24px;
   line-height: 1.5;
@@ -523,7 +524,7 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  background: #3b82f6;
+  background: var(--workspace-link);
   color: white;
   border: none;
   padding: 10px 16px;
@@ -562,9 +563,9 @@ onBeforeUnmount(() => {
   left: 0;
   width: 280px;
   height: 100%;
-  background: white;
-  border-right: 1px solid #e5e7eb;
-  border-left: 1px solid #e5e7eb;
+  background: var(--workspace-surface);
+  border-right: 1px solid var(--workspace-line);
+  border-left: 1px solid var(--workspace-line);
   transform: translateX(-100%);
   transition: transform 0.3s ease;
   z-index: 100;
@@ -580,12 +581,12 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: space-between;
   padding: 16px 20px;
-  border-bottom: 1px solid #e5e7eb;
-  background: #f9fafb;
+  border-bottom: 1px solid var(--workspace-line);
+  background: var(--workspace-subtle);
 }
 
 .outline-header h3 {
-  color: #111827;
+  color: var(--workspace-ink);
   font-size: 16px;
   font-weight: 600;
   margin: 0;
@@ -600,13 +601,13 @@ onBeforeUnmount(() => {
   background: none;
   border: none;
   cursor: pointer;
-  color: #6b7280;
+  color: var(--workspace-muted);
   border-radius: 4px;
   transition: all 0.2s;
 }
 
 .outline-close:hover {
-  background: #e5e7eb;
+  background: var(--workspace-line);
   color: #374151;
 }
 
@@ -641,7 +642,7 @@ onBeforeUnmount(() => {
 
 .outline-item.level-1 {
   font-weight: 600;
-  color: #111827;
+  color: var(--workspace-ink);
   font-size: 14px;
 }
 
@@ -654,7 +655,7 @@ onBeforeUnmount(() => {
 
 .outline-item.level-3 {
   font-weight: 400;
-  color: #6b7280;
+  color: var(--workspace-muted);
   padding-left: 44px;
   font-size: 13px;
 }
@@ -677,26 +678,23 @@ onBeforeUnmount(() => {
   flex: 1;
   overflow-y: auto;
   overflow-x: hidden;
-  background: white;
+  background: var(--workspace-surface);
   min-height: 0;
-  padding-bottom: 48px; /* leave space for fixed status bar */
+  padding-bottom: 24px;
 }
 
 /* Status Bar */
 .status-bar {
-  position: fixed;
-  left: var(--sidebar-width, 288px);
-  right: 0;
-  bottom: 0;
+  flex: 0 0 36px;
   height: 36px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   padding: 0 16px;
-  background: #f9fafb;
-  border-top: 1px solid #e5e7eb;
+  background: var(--workspace-subtle);
+  border-top: 1px solid var(--workspace-line);
   font-size: 12px;
-  color: #6b7280;
+  color: var(--workspace-muted);
   z-index: 500;
 }
 
@@ -746,7 +744,7 @@ onBeforeUnmount(() => {
   border-radius: 4px;
   cursor: pointer;
   transition: all 0.2s;
-  color: #6b7280;
+  color: var(--workspace-muted);
   flex-shrink: 0;
 }
 
@@ -757,7 +755,7 @@ onBeforeUnmount(() => {
 }
 
 .status-btn.active {
-  background: #3b82f6;
+  background: var(--workspace-link);
   color: white;
   border-color: #3b82f6;
 }
@@ -778,7 +776,7 @@ onBeforeUnmount(() => {
   max-width: 1200px;
   margin: 0 auto;
   padding: 24px 60px 32px 40px;
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif;
+  font-family: var(--workspace-font);
   line-height: 1.6;
   color: #24292f;
   background-color: #ffffff;
@@ -940,6 +938,8 @@ onBeforeUnmount(() => {
 }
 
 @media (max-width: 768px) {
+  .status-left { gap: 5px; }
+  .status-left .status-item:first-child { display: none; }
   .status-controls {
     margin-left: 8px;
   }

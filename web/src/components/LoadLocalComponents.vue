@@ -1,7 +1,8 @@
 <template>
-  <div class="h-full flex flex-col p-4">
-    <div class="flex items-center justify-between mb-4">
-      <h1 class="text-xl font-semibold text-gray-900">Load Local Components</h1>
+  <div class="workspace-page">
+  <div class="workspace-page-content">
+    <header class="workspace-page-heading">
+      <h1 class="workspace-title">Load Local Components</h1>
       <div class="flex items-center space-x-2">
         <button 
           @click="refreshChanges" 
@@ -11,33 +12,33 @@
           Refresh
         </button>
       </div>
-    </div>
+    </header>
 
     <div v-if="loading && !changes.length" class="flex-1 flex items-center justify-center">
       <div class="animate-spin rounded-full h-8 w-8 border-b-2 border-blue-500"></div>
     </div>
     
-    <div v-else-if="error" class="flex-1 flex items-center justify-center text-red-500">
+    <div v-else-if="error" class="workspace-empty workspace-panel" data-tone="error" role="alert">
       {{ error }}
     </div>
     
-    <div v-else-if="!changes.length" class="flex-1 flex items-center justify-center text-gray-500">
+    <div v-else-if="!changes.length" class="workspace-empty workspace-panel">
       No local changes detected
     </div>
     
-    <div v-else class="flex-1 overflow-auto">
-      <div v-for="change in sortedChanges" :key="`${change.type}-${change.id}`" class="mb-4 border rounded-md overflow-hidden">
-        <div class="bg-gray-50 p-3 flex justify-between items-center border-b">
-          <div class="font-medium">
-            <span class="text-gray-700">{{ getComponentTypeLabel(change.type) }}:</span>
-            <span class="ml-1">{{ change.id }}</span>
+    <div v-else class="change-list" aria-label="Load Local Components">
+      <div v-for="change in sortedChanges" :key="`${change.type}-${change.id}`" class="workspace-panel change-record">
+        <div class="workspace-record-heading change-header">
+          <div class="change-identity">
+            <div class="workspace-caption">{{ getComponentTypeLabel(change.type) }}</div>
+            <strong>{{ change.id }}</strong>
             <span class="ml-2 text-xs px-2 py-1 rounded" :class="getChangeStatusClass(change)">
               {{ getChangeStatusLabel(change) }}
             </span>
             <span v-if="change.verifyStatus === 'success'" class="ml-2 px-1.5 py-0.5 bg-green-100 text-green-800 text-xs rounded">Verified</span>
             <span v-if="change.verifyStatus === 'error'" class="ml-2 px-1.5 py-0.5 bg-red-100 text-red-800 text-xs rounded">Invalid</span>
           </div>
-          <div class="flex items-center">
+          <div class="flex flex-wrap items-center gap-y-2">
             <button
               @click="toggleChangeExpanded(change)"
               class="btn btn-secondary btn-xs mr-2"
@@ -110,6 +111,7 @@
       </div>
     </div>
   </div>
+  </div>
 </template>
 
 <script setup>
@@ -128,7 +130,6 @@ const loading = ref(false)
 const error = ref(null)
 const verifying = ref(false)
 const expandedChanges = ref(new Set())
-const seenChangeKeys = ref(new Set())
 
 // Global message component
 const $message = inject('$message', window?.$toast)
@@ -223,14 +224,7 @@ function syncExpandedChanges(nextChanges) {
     [...expandedChanges.value].filter(key => nextKeys.has(key))
   )
 
-  nextKeys.forEach(key => {
-    if (!seenChangeKeys.value.has(key)) {
-      nextExpanded.add(key)
-    }
-  })
-
   expandedChanges.value = nextExpanded
-  seenChangeKeys.value = nextKeys
 }
 
 function isChangeExpanded(change) {

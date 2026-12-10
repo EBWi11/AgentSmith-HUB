@@ -98,12 +98,12 @@ const messagesTextColor = computed(() => {
 
 <style>
 .compact-node {
-  background-color: white;
-  border-radius: 4px;
-  border: 1px solid #e2e8f0;
+  background-color: var(--workspace-surface);
+  border-radius: 7px;
+  border: 1px solid var(--workspace-line);
   box-shadow: 0 1px 2px 0 rgb(0 0 0 / 0.05);
   width: 75px;
-  font-family: 'Inter', sans-serif;
+  font-family: var(--workspace-font);
   overflow: hidden;
   cursor: pointer;
   transition: box-shadow 0.2s ease-in-out;

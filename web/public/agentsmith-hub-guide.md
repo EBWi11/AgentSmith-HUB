@@ -385,6 +385,7 @@ tools: []                          # Plugin tools: "all" or list of names; use [
 
 max_rounds: 1                      # Max ReAct tool-call rounds per message (default: 5)
 timeout: 30s                       # Per-message processing timeout (e.g. 30s, 1m)
+concurrency: 1                     # Maximum events in flight per Agent node
 
 # Optional reasoning params for models/providers that support "thinking" mode
 reasoning_mode: auto               # disabled | enabled | auto (default: disabled)
@@ -408,10 +409,13 @@ memory_notes:
 | `skills` | No | List of skill IDs. Skills provide tools/knowledge to the agent. |
 | `tools` | No | `"all"` exposes all plugins as tools; `[]` or a list of names to limit. Use `[]` when the agent does not need tools to reduce latency. |
 | `max_rounds` | No | Max ReAct rounds (tool-call loops) per message. Default `5`. |
+| `concurrency` | No | Positive integer limiting simultaneous events per Agent node on each HUB instance. Defaults to `1`. With a higher value, events can reach downstream components out of input order. |
 | `timeout` | No | Duration string. Aborts the LLM call if processing exceeds this. Default `30s`. |
 | `reasoning_mode` | No | Provider/model-specific reasoning toggle: `disabled` (default), `enabled`, or `auto`. |
 | `reasoning_budget_tokens` | No | Optional reasoning token budget for compatible providers/models. |
 | `memory_notes` | No | Durable guidance merged into the effective system prompt. Can also be automatically updated/extended via the Memory workflow (Memory Agent). Recommended format is a YAML string array; legacy multiline string is still accepted. |
+
+When you publish a concurrency change, HUB waits for the current Agent to finish its active events before switching. If the hot reload times out after 30 seconds, the running Agent keeps its current configuration. The saved concurrency is loaded the next time the Project starts.
 
 #### How It Works
 
@@ -1075,9 +1079,8 @@ One of the major features of the rules engine is flexible execution order:
 - **Conditional Processing**: Some operations may depend on results from previous operations
 
 **Execution Flow:**
-- The rules engine executes operations according to the appearance order of tags in XML
-- If check operations (check, threshold) fail, the rule ends immediately
-- Processing operations (append, modify, del, plugin) only execute after all checks pass
+- Checks and data operations run in document order.
+- A failed check ends the current `DETECTION` rule. An `EXCLUDE` rule continues running data operations and discards an event when all checks pass.
 
 #### 🔍 Syntax Details: `<threshold>` Tag
 
@@ -1648,7 +1651,7 @@ On completion, the emitted payload is enriched with:
 - `_sequence_condition`: the compiled condition expression (e.g. the original `a -> b` expression)
 - Cross-event references for post-operations: use `_$#event_id.field` (internally the engine keeps `#<event_id>` snapshots during execution), but internal `#<event_id>` keys are removed before output is sent downstream
 
-If the sequence completes via absence (e.g. `login -> !mfa`), post-sequence operations execute only data-modifying types (`append`, `modify`, `del`, `plugin`), so non-modifying checks won’t run there.
+If the sequence completes via absence (e.g. `login -> !mfa`), post-sequence operations run only data operations (`append`, `modify`, `mask`, `del`, `plugin`).
 
 ## 🔧 Part 5: Advanced Features Detailed Explanation
 
@@ -1778,6 +1781,7 @@ AgentSmith-HUB provides rich built-in plugins that can be used without additiona
 | `isPrivateIP` | Check if IP is private address | ip (string) | `isPrivateIP(source_ip)` |
 | `cidrMatch` | Check if IP is in CIDR range | ip (string), cidr (string) | `cidrMatch(client_ip, "192.168.1.0/24")` |
 | `geoMatch` | Check IP's country | ip (string), countryISO (string) | `geoMatch(source_ip, "US")` |
+| `base64OffsetContains` | Case-sensitive Base64 fragment search across three byte offsets | text, needle, optional format and charset | `base64OffsetContains(message, "marker", "std", "wide")` |
 | `suppressOnce` | Alert suppression | key (any), windowSec (int), ruleid (string, optional) | `suppressOnce(alert_key, 300, "rule_001")` |
 | `suppress` | Alert suppression (new) | window (int or string), keyParts(...any) | `suppress(300, "rule_001", source_ip, destination_ip)`  `suppress("5m", "rule_001", source_ip, destination_ip, host_id)` |
 
@@ -1790,15 +1794,25 @@ AgentSmith-HUB provides rich built-in plugins that can be used without additiona
 | `dayOfWeek` | Get day of week (0-6, 0=Sunday) | Optional: timestamp (int64) | `dayOfWeek()` |
 | `hourOfDay` | Get hour (0-23) | Optional: timestamp (int64) | `hourOfDay()` |
 | `tsToDate` | Convert timestamp to RFC3339 format | timestamp (int64) | `tsToDate(timestamp)` |
+| `parseTimestamp` | Parse a date into Unix seconds. Defaults to UTC when the layout has no timezone. | text (string), Go time layout (string), optional offset in seconds (integer) | `parseTimestamp(event_time, "2006-01-02 15:04:05", 3600)` |
 
 #### Encoding and Hash Plugins
 | Plugin | Function | Parameters | Example |
 |--------|----------|------------|---------|
-| `base64Encode` | Base64 encoding | input (string) | `base64Encode(data)` |
-| `base64Decode` | Base64 decoding | input (string) | `base64Decode(encoded_data)` |
+| `base64Encode` | Base64 encode input with optional character set conversion | input, optional format and charset | `base64Encode(data, "rawurl")` |
+| `base64Decode` | Decode a complete Base64 value, optionally converting the result to UTF-8 text | input, optional format and charset | `base64Decode(encoded_data, "std", "utf16le")` |
 | `hashMD5` | MD5 hash | input (string) | `hashMD5(data)` |
 | `hashSHA1` | SHA1 hash | input (string) | `hashSHA1(data)` |
 | `hashSHA256` | SHA256 hash | input (string) | `hashSHA256(data)` |
+
+The default `format` is `std` for the standard alphabet with padding. Use `rawstd` for the standard alphabet without padding, `url` for the URL-safe alphabet with padding, and `rawurl` for the URL-safe alphabet without padding.
+
+The default `charset` is `utf8`, which uses the string's bytes directly. `utf16le` and `wide` select UTF-16LE, and `utf16be` selects UTF-16BE. `utf16` writes a UTF-16LE byte order mark on encode and uses the mark to determine byte order on decode. `base64OffsetContains` searches the entire event field for matching fragments and requires a needle of at least two bytes after character encoding.
+
+```xml
+<check type="PLUGIN">base64OffsetContains(message, "marker", "std", "wide")</check>
+<append type="PLUGIN" field="decoded_payload">base64Decode(payload, "rawurl", "utf16le")</append>
+```
 
 #### URL Parsing Plugins
 | Plugin | Function | Parameters | Example |
@@ -2060,9 +2074,7 @@ Log processing rule:
     <append type="PLUGIN" field="hour">hourOfDay(timestamp)</append>
     
     <!-- Data masking -->
-    <append type="PLUGIN" field="sanitized_message">
-        regexReplace(message, "password\":\"[^\"]+", "password\":\"***")
-    </append>
+    <mask field="message" pattern='("password"\s*:\s*")[^"]*'>$1[REDACTED]</mask>
     
     <!-- Alert suppression: same type error only alert once in 5 minutes -->
     <check type="PLUGIN">suppressOnce(error_type, 300, "error_log_analysis")</check>
@@ -2119,24 +2131,17 @@ The `parseURI` plugin returns a JSON object with the following structure:
 ##### Data Masking and Security Processing
 
 ```xml
-<rule id="data_masking" name="Data Masking Processing">
-    <check type="EQU" field="contains_sensitive_data">true</check>
-    
-    <!-- Data hashing -->
-    <append type="PLUGIN" field="user_id_hash">hashSHA256(user_id)</append>
-    <append type="PLUGIN" field="session_hash">hashMD5(session_id)</append>
-    
-    <!-- Sensitive information encoding -->
-    <append type="PLUGIN" field="encoded_payload">base64Encode(sensitive_payload)</append>
-    
-    <!-- Clean and replace -->
-    <append type="PLUGIN" field="cleaned_log">replace(raw_log, user_password, "***")</append>
-    <append type="PLUGIN" field="masked_phone">regexReplace(phone_number, "(\\d{3})\\d{4}(\\d{4})", "$1****$2")</append>
-    
-    <!-- Delete original sensitive data -->
-    <del>user_password,raw_sensitive_data,unencrypted_payload</del>
-</rule>
+<root type="EXCLUDE" name="Outbound redaction">
+  <rule id="data_masking">
+    <mask field="request.headers.authorization"/>
+    <mask field="url" pattern="(?i)([?&amp;]token=)[^&amp;#\s]+">$1[REDACTED]</mask>
+    <mask field="phone_number" pattern="^(\d{3})\d{4}(\d{4})$">$1****$2</mask>
+    <del>raw_sensitive_data</del>
+  </rule>
+</root>
 ```
+
+Place this Ruleset on the branch that sends events to an external destination. A separate route can handle the raw archive. If a sensitive value also appears in `raw_log`, another field, or CEP `_sequence_events`, mask or remove those copies explicitly.
 
 #### ⚠️ Alert Suppression Best Practices
 
@@ -2693,6 +2698,14 @@ Syntax (PLUGIN mode):
 <!-- Replace entire data with plugin result (must return a map) -->
 <modify type="PLUGIN">transformRecord(_$ORIDATA)</modify>
 ```
+
+#### Field Redaction `<mask>`
+
+Use `<mask>` directly under `<rule>` to overwrite an existing field in the outgoing event. Operations run in document order. The required `field` attribute takes an object path. Use dots for nesting and `\.` for literal dots in keys. The body sets the replacement text and defaults to `[REDACTED]` when omitted or blank.
+
+- Omit `pattern` to overwrite the entire value. Set `pattern` to replace every match in a string using Go's RE2 syntax. The replacement supports `$1` and `${name}` capture references. Patterns are validated before publishing.
+- Missing and `null` values are left as-is. In pattern mode a string with no matches stays as-is, while non-string values are replaced with `[REDACTED]`. If a nested path encounters a non-object value such as a string or an array, HUB redacts that value in full.
+- An `EXCLUDE` rule with a mask and no checks transforms and passes the event. Later rules in that Ruleset see the redacted fields. An `EXCLUDE` rule with checks still drops the event when all its checks pass.
 
 ### 8.6 Field Access Syntax
 

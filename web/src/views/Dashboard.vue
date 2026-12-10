@@ -1,472 +1,258 @@
 <template>
-  <div class="bg-gray-50 h-full overflow-y-auto">
-    <!-- Header -->
-    <div class="px-6 pt-6 pb-2">
-      <h1 class="text-3xl font-bold text-gray-900">AgentSmith Hub Dashboard</h1>
-      <p class="text-sm text-blue-600 mt-1">📊 All message statistics show aggregated data from all cluster nodes</p>
-    </div>
-
-    <!-- Main Content with consistent padding -->
-    <div class="px-6 pb-8 space-y-4">
-
-    <!-- Quick Stats Cards -->
-    <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
-      <!-- Projects Card -->
-      <div class="bg-white rounded-lg shadow-sm p-6">
-        <div class="flex items-center">
-          <div class="flex-shrink-0">
-            <div class="w-8 h-8 bg-blue-100 rounded-lg flex items-center justify-center">
-              <svg class="w-5 h-5 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z" />
-              </svg>
-            </div>
-          </div>
-          <div class="ml-4">
-            <p class="text-sm font-medium text-gray-500">Projects</p>
-            <div class="flex items-baseline">
-              <p class="text-2xl font-semibold text-gray-900 transition-all duration-300" :class="{ 'opacity-75': loading.stats }">{{ projectStats.total }}</p>
-              <p class="ml-2 text-sm text-green-600 transition-all duration-300" :class="{ 'opacity-75': loading.stats }" v-if="projectStats.running > 0">
-                {{ projectStats.running }} running
-              </p>
-            </div>
-          </div>
+  <div class="dashboard">
+    <div class="dashboard-content">
+      <header class="overview-header">
+        <h1 class="workspace-title">Overview</h1>
+        <div class="overview-actions">
+          <span class="updated-text" role="status">
+            {{ refreshing ? 'Refreshing…' : lastUpdated ? `Updated ${lastUpdated}` : 'Waiting for data' }}
+          </span>
+          <button class="workspace-button" type="button" :disabled="refreshing" @click="refreshDashboard">
+            Refresh
+          </button>
         </div>
-      </div>
+      </header>
 
-      <!-- Cluster Nodes Card -->
-      <div class="bg-white rounded-lg shadow-sm p-6">
-        <div class="flex items-center">
-          <div class="flex-shrink-0">
-            <div class="w-8 h-8 bg-green-100 rounded-lg flex items-center justify-center">
-              <svg class="w-5 h-5 text-green-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 12a7 7 0 1114 0 7 7 0 01-14 0zM12 8v4l3 3" />
-              </svg>
-            </div>
-          </div>
-          <div class="ml-4">
-            <p class="text-sm font-medium text-gray-500">Cluster Nodes</p>
-            <div class="flex items-baseline">
-              <p class="text-2xl font-semibold text-gray-900 transition-all duration-300" :class="{ 'opacity-75': loading.stats }">{{ clusterStats.total }}</p>
-              <p class="ml-2 text-sm text-green-600 transition-all duration-300" :class="{ 'opacity-75': loading.stats }" v-if="clusterStats.active > 0">
-                {{ clusterStats.active }} active
-              </p>
-            </div>
-          </div>
-        </div>
-      </div>
+      <p v-if="refreshFailed" class="refresh-warning" role="alert">
+        {{ lastUpdated ? 'Refresh failed. Showing the last available data.' : 'Dashboard data is unavailable. Try refreshing.' }}
+      </p>
+      <p v-else-if="trafficRefreshFailed" class="refresh-warning" role="alert">
+        {{ hasMessageData ? 'Traffic refresh failed. Showing the last available totals.' : 'Traffic totals are unavailable.' }}
+      </p>
 
-      <!-- Avg CPU Card -->
-      <div class="bg-white rounded-lg shadow-sm p-6">
-        <div class="flex items-center">
-          <div class="flex-shrink-0">
-            <div class="w-8 h-8 bg-purple-100 rounded-lg flex items-center justify-center">
-              <svg class="w-5 h-5 text-purple-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" />
-              </svg>
-            </div>
-          </div>
-          <div class="ml-4">
-            <p class="text-sm font-medium text-gray-500">Avg CPU</p>
-            <div class="flex items-baseline">
-              <p class="text-2xl font-semibold text-gray-900 transition-all duration-300" :class="{ 'opacity-75': loading.stats }">{{ formatPercent(systemStats.avgCPU) }}</p>
-              <p class="ml-2 text-sm text-gray-500">%</p>
-            </div>
-          </div>
+      <section class="traffic-panel" aria-labelledby="traffic-heading">
+        <div class="traffic-header">
+          <h2 id="traffic-heading">Pipeline activity</h2>
+          <span>Today · all nodes</span>
         </div>
-      </div>
+        <dl class="traffic-metrics">
+          <div>
+            <dt>Events in</dt>
+            <dd :title="hasMessageData ? hubTotalStats.input.toLocaleString() : undefined">
+              {{ hasMessageData ? formatMessagesPerDay(hubTotalStats.input) : '—' }}
+            </dd>
+          </div>
+          <div>
+            <dt>Events out</dt>
+            <dd :title="hasMessageData ? hubTotalStats.output.toLocaleString() : undefined">
+              {{ hasMessageData ? formatMessagesPerDay(hubTotalStats.output) : '—' }}
+            </dd>
+          </div>
+          <div>
+            <dt title="Project status on this node">Running projects</dt>
+            <dd>
+              {{ projectsLoaded ? projectStats.running : '—' }}
+              <span v-if="projectsLoaded">/ {{ projectStats.total }}</span>
+            </dd>
+          </div>
+          <div :class="{ 'traffic-warning': pluginStats.totalFailure > 0 }">
+            <dt>Plugin failures</dt>
+            <dd :title="lastUpdated ? pluginStats.totalFailure.toLocaleString() : undefined">
+              {{ lastUpdated ? formatNumber(pluginStats.totalFailure) : '—' }}
+            </dd>
+          </div>
+        </dl>
+      </section>
 
-      <!-- Avg Memory Card -->
-      <div class="bg-white rounded-lg shadow-sm p-6">
-        <div class="flex items-center">
-          <div class="flex-shrink-0">
-            <div class="w-8 h-8 bg-orange-100 rounded-lg flex items-center justify-center">
-              <svg class="w-5 h-5 text-orange-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 7v10c0 2.21 3.582 4 8 4s8-1.79 8-4V7M4 7c0 2.21 3.582 4 8 4s8-1.79 8-4M4 7c0-2.21 3.582-4 8-4s8 1.79 8 4" />
-              </svg>
-            </div>
-          </div>
-          <div class="ml-4">
-            <p class="text-sm font-medium text-gray-500">Avg Memory</p>
-            <div class="flex items-baseline">
-              <p class="text-2xl font-semibold text-gray-900 transition-all duration-300" :class="{ 'opacity-75': loading.stats }">{{ formatPercent(systemStats.avgMemory) }}</p>
-              <p class="ml-2 text-sm text-gray-500">%</p>
-            </div>
-          </div>
-        </div>
-      </div>
-    </div>
-
-    <!-- Second Row: Hub Total Statistics and Development Status -->
-    <div class="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
-      <!-- Hub Total Statistics -->
-      <div class="bg-white rounded-lg shadow-sm p-4 flex flex-col">
-        <h3 class="text-lg font-medium text-gray-900 mb-3 flex-shrink-0">Hub Total Message Statistics <span class="text-sm text-gray-500 font-normal">(All Nodes)</span></h3>
-        
-        <!-- Loading Overlay -->
-        <div v-if="loading.messages && Object.keys(messageData).length === 0" 
-             class="absolute inset-0 bg-white bg-opacity-75 flex justify-center items-center rounded-lg z-10">
-          <div class="animate-spin rounded-full h-6 w-6 border-2 border-gray-300 border-t-blue-500"></div>
-        </div>
-        
-        <!-- Content - Always Rendered -->
-        <div class="grid grid-cols-2 gap-3 relative transition-opacity duration-200" 
-             :class="{ 'opacity-50': loading.messages && Object.keys(messageData).length === 0 }">
-          <!-- Total Input -->
-          <div class="text-center p-4 bg-blue-50 rounded-lg flex flex-col justify-center">
-            <div class="text-xs text-blue-600 font-medium mb-1">Total Hub Input</div>
-            <div class="text-2xl font-bold text-blue-800 mb-1 transition-all duration-300" 
-                 :class="{ 'opacity-75': loading.stats || loading.messages }">
-              <span class="inline-block min-w-[3ch]">{{ formatMessagesPerDay(hubTotalStats.input) }}</span>
-            </div>
-            <div class="text-xs text-blue-600">messages/day (all nodes)</div>
-          </div>
-          
-          <!-- Total Output -->
-          <div class="text-center p-4 bg-green-50 rounded-lg flex flex-col justify-center">
-            <div class="text-xs text-green-600 font-medium mb-1">Total Hub Output</div>
-            <div class="text-2xl font-bold text-green-800 mb-1 transition-all duration-300" 
-                 :class="{ 'opacity-75': loading.stats || loading.messages }">
-              <span class="inline-block min-w-[3ch]">{{ formatMessagesPerDay(hubTotalStats.output) }}</span>
-            </div>
-            <div class="text-xs text-green-600">messages/day (all nodes)</div>
+      <div class="dashboard-grid">
+        <section class="workspace-panel" aria-labelledby="projects-heading" :aria-busy="loading.projects">
+          <div class="panel-heading">
+            <h2 id="projects-heading">Projects</h2>
+            <span v-if="projectStats.error" class="status-badge" data-status="error">
+              {{ projectStats.error }} in error
+            </span>
+            <span v-else-if="projectsLoaded">{{ projectStats.total }} total</span>
           </div>
 
-          <!-- Plugin Success -->
-          <div class="text-center p-4 bg-emerald-50 rounded-lg flex flex-col justify-center">
-            <div class="text-xs text-emerald-600 font-medium mb-1">Plugin Success</div>
-            <div class="text-2xl font-bold text-emerald-800 mb-1 transition-all duration-300" 
-                 :class="{ 'opacity-75': loading.stats || loading.messages }">
-              <span class="inline-block min-w-[3ch]">{{ formatNumber(pluginStats.totalSuccess) }}</span>
-            </div>
-            <div class="text-xs text-emerald-600">calls/day (all nodes)</div>
+          <table v-if="projectRows.length" class="workspace-table project-table">
+            <colgroup>
+              <col class="project-column">
+              <col class="status-column">
+              <col span="2">
+              <col class="components-column">
+            </colgroup>
+            <thead>
+              <tr>
+                <th scope="col">Project</th>
+                <th scope="col" class="project-status-cell">Status</th>
+                <th scope="col" class="numeric">In today</th>
+                <th scope="col" class="numeric">Out today</th>
+                <th scope="col" class="numeric project-components-cell">Components</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="{ project, traffic } in projectRows" :key="project.id">
+                <th scope="row">
+                  <RouterLink class="row-link" :title="project.id" :to="{ name: 'ProjectDetail', params: { id: project.id } }">
+                    {{ project.id }}
+                  </RouterLink>
+                  <span class="mobile-project-status">
+                    <span class="status-badge" :data-status="project.status">{{ project.status || 'Unknown' }}</span>
+                    <span v-if="project.mismatch" class="status-note">Node mismatch</span>
+                  </span>
+                </th>
+                <td class="project-status-cell">
+                  <span class="status-badge" :data-status="project.status">{{ project.status || 'Unknown' }}</span>
+                  <span v-if="project.mismatch" class="status-note">Node mismatch</span>
+                </td>
+                <td class="numeric" :title="hasMessageData ? traffic.input.toLocaleString() : undefined">
+                  {{ hasMessageData ? formatMessagesPerDay(traffic.input) : '—' }}
+                </td>
+                <td class="numeric" :title="hasMessageData ? traffic.output.toLocaleString() : undefined">
+                  {{ hasMessageData ? formatMessagesPerDay(traffic.output) : '—' }}
+                </td>
+                <td class="numeric project-components-cell">{{ project.components ?? '—' }}</td>
+              </tr>
+            </tbody>
+          </table>
+          <p v-else class="dashboard-empty">
+            {{ loading.projects ? 'Loading projects…' : projectsLoaded ? 'No projects yet.' : 'Projects unavailable.' }}
+          </p>
+          <div v-if="projectStats.total > overviewRowLimit" class="panel-footer">
+            <button class="text-action" type="button" :aria-expanded="showAllProjects" @click="showAllProjects = !showAllProjects">
+              {{ showAllProjects ? 'Show fewer projects' : `Show all ${projectStats.total} projects` }}
+            </button>
           </div>
-          
-          <!-- Plugin Failures -->
-          <div class="text-center p-4 bg-red-50 rounded-lg flex flex-col justify-center">
-            <div class="text-xs text-red-600 font-medium mb-1">Plugin Failures</div>
-            <div class="text-2xl font-bold text-red-800 mb-1 transition-all duration-300" 
-                 :class="{ 'opacity-75': loading.stats || loading.messages }">
-              <span class="inline-block min-w-[3ch]">{{ formatNumber(pluginStats.totalFailure) }}</span>
-            </div>
-            <div class="text-xs text-red-600">calls/day (all nodes)</div>
-          </div>
-        </div>
-      </div>
+        </section>
 
-      <!-- Pending Changes & Local Changes -->
-      <div class="bg-white rounded-lg shadow-sm p-4 flex flex-col">
-        <h3 class="text-lg font-medium text-gray-900 mb-3 flex-shrink-0">Development Status</h3>
-        
-        <!-- Loading Overlay -->
-        <div v-if="loading.changes && pendingChanges.length === 0 && localChanges.length === 0" 
-             class="absolute inset-0 bg-white bg-opacity-75 flex justify-center items-center rounded-lg z-10">
-          <div class="animate-spin rounded-full h-6 w-6 border-2 border-gray-300 border-t-blue-500"></div>
-        </div>
-        
-        <!-- Content - Always Rendered -->
-        <div class="flex flex-col space-y-3 relative transition-opacity duration-200" 
-             :class="{ 'opacity-50': loading.changes && pendingChanges.length === 0 && localChanges.length === 0 }">
-          <!-- Pending Changes -->
-          <div class="text-center p-4 bg-orange-50 rounded-lg hover:bg-orange-100 cursor-pointer transition-colors flex flex-col justify-center"
-               @click="navigateToPendingChanges">
-            <div class="text-xs text-orange-600 font-medium mb-1">Components to Push</div>
-            <div class="text-2xl font-bold text-orange-800 mb-1 transition-all duration-300" 
-                 :class="{ 'opacity-75': loading.stats || loading.changes }">
-              <span class="inline-block min-w-[2ch]">{{ pendingChangesStats.total }}</span>
+        <div class="operations-column">
+          <section class="workspace-panel" aria-labelledby="cluster-heading" :aria-busy="loading.cluster">
+            <div class="panel-heading">
+              <h2 id="cluster-heading">Cluster</h2>
+              <RouterLink class="text-action" :to="{ name: 'Cluster' }">View nodes</RouterLink>
             </div>
-            <div class="text-xs text-orange-600">changes ready to apply</div>
-          </div>
-
-          <!-- Local Changes -->
-          <div class="text-center p-4 bg-purple-50 rounded-lg hover:bg-purple-100 cursor-pointer transition-colors flex flex-col justify-center"
-               @click="navigateToLocalChanges">
-            <div class="text-xs text-purple-600 font-medium mb-1">Components to Load</div>
-            <div class="text-2xl font-bold text-purple-800 mb-1 transition-all duration-300" 
-                 :class="{ 'opacity-75': loading.stats || loading.changes }">
-              <span class="inline-block min-w-[2ch]">{{ localChangesStats.total }}</span>
-            </div>
-            <div class="text-xs text-purple-600">local changes available</div>
-          </div>
-        </div>
-      </div>
-    </div>
-
-    <!-- Third Row: Project Status Overview and Cluster Nodes -->
-    <div class="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
-      <!-- Project Status Chart -->
-      <div class="bg-white rounded-lg shadow-sm p-6">
-        <h3 class="text-lg font-medium text-gray-900 mb-4">Project Status Overview</h3>
-        
-        <!-- Loading Overlay -->
-        <div v-if="loading.projects && projectList.length === 0" 
-             class="absolute inset-0 bg-white bg-opacity-75 flex justify-center items-center rounded-lg z-10">
-          <div class="animate-spin rounded-full h-8 w-8 border-2 border-gray-300 border-t-blue-500"></div>
-        </div>
-        
-        <!-- Content - Always Rendered -->
-        <div class="space-y-4 relative transition-opacity duration-200" 
-             :class="{ 'opacity-50': loading.projects && projectList.length === 0 }">
-          <div v-for="project in sortedProjects" :key="project.id" 
-               class="flex items-center justify-between p-3 bg-gray-50 rounded-lg hover:bg-gray-100 cursor-pointer transition-colors"
-               @click="navigateToProject(project.id)">
-            <div class="flex items-center">
-              <span class="w-3 h-3 rounded-full mr-3 transition-colors duration-300" 
-                    :class="{
-                      'bg-red-500': project.status === 'error',
-                      'bg-yellow-500 animate-pulse': project.mismatch && project.status !== 'error',
-                      'bg-green-500': !project.mismatch && project.status === 'running',
-                      'bg-gray-400': !project.mismatch && project.status === 'stopped',
-                      'bg-blue-500 animate-pulse': !project.mismatch && project.status === 'starting',
-                      'bg-orange-500 animate-pulse': !project.mismatch && project.status === 'stopping'
-                    }"></span>
+            <dl class="cluster-metrics">
               <div>
-                <p class="font-medium text-gray-900">{{ project.id }}</p>
-                <p class="text-sm text-gray-500 capitalize transition-all duration-300">{{ project.status }}</p>
+                <dt>Active nodes</dt>
+                <dd>
+                  {{ clusterNodes.length ? clusterStats.active : '—' }}
+                  <span v-if="clusterNodes.length">/ {{ clusterStats.total }}</span>
+                </dd>
               </div>
-            </div>
-            <div class="text-right">
-              <div class="flex items-center space-x-4">
-                <!-- Input Messages -->
-                <div class="text-center">
-                  <p class="text-xs text-blue-600 font-medium">Input/d</p>
-                  <p class="text-sm font-bold text-blue-800 transition-all duration-300" 
-                     :class="{ 'opacity-75': loading.stats || loading.projects }">
-                    <span class="inline-block min-w-[2ch]">{{ formatMessagesPerDay(getProjectMessageStats(project.id).input) }}</span>
-                  </p>
-                </div>
-                <!-- Output Messages -->
-                <div class="text-center">
-                  <p class="text-xs text-green-600 font-medium">Output/d</p>
-                  <p class="text-sm font-bold text-green-800 transition-all duration-300" 
-                     :class="{ 'opacity-75': loading.stats || loading.projects }">
-                    <span class="inline-block min-w-[2ch]">{{ formatMessagesPerDay(getProjectMessageStats(project.id).output) }}</span>
-                  </p>
-                </div>
-                <!-- Components Count -->
-                <div class="text-center">
-                  <p class="text-xs text-gray-500">Components</p>
-                  <p class="text-sm font-medium text-gray-900 transition-all duration-300" 
-                     :class="{ 'opacity-75': loading.stats || loading.projects }">
-                    <span class="inline-block min-w-[1ch]">{{ project.components || 0 }}</span>
-                  </p>
-                </div>
+              <div>
+                <dt>{{ localMetricsOnly ? 'Local CPU' : 'Avg CPU' }}</dt>
+                <dd>{{ hasSystemData ? `${formatPercent(systemStats.avgCPU)}%` : '—' }}</dd>
               </div>
+              <div>
+                <dt>{{ localMetricsOnly ? 'Local memory' : 'Avg memory' }}</dt>
+                <dd>{{ hasSystemData ? `${formatPercent(systemStats.avgMemory)}%` : '—' }}</dd>
+              </div>
+            </dl>
+            <ClusterNodeList v-if="clusterNodes.length" :nodes="clusterNodes" :leader-version="leaderVersion" />
+            <p v-else class="dashboard-empty">{{ loading.cluster ? 'Loading nodes…' : 'No cluster nodes available.' }}</p>
+          </section>
+
+          <section class="workspace-panel" aria-labelledby="changes-heading" :aria-busy="loading.changes">
+            <div class="panel-heading">
+              <h2 id="changes-heading">Configuration</h2>
             </div>
-          </div>
-          <div v-if="projectList.length === 0" class="flex-1 flex items-center justify-center text-gray-500">
-            No projects available
-          </div>
+            <RouterLink
+              v-for="change in configurationLinks"
+              :key="change.route"
+              class="configuration-link"
+              :to="{ name: change.route }"
+            >
+              <span>{{ change.label }}</span>
+              <span class="change-count" :class="{ 'change-count-pending': change.count > 0 }">
+                {{ changesLoaded ? change.count : '—' }}
+              </span>
+              <span class="row-chevron" aria-hidden="true"></span>
+            </RouterLink>
+          </section>
         </div>
       </div>
 
-      <!-- Cluster Nodes Status -->
-      <div class="bg-white rounded-lg shadow-sm p-6 relative">
-        <!-- Loading Overlay -->
-        <div v-if="loading.cluster && clusterNodes.length === 0" 
-             class="absolute inset-0 bg-white bg-opacity-75 flex justify-center items-center rounded-lg z-10">
-          <div class="animate-spin rounded-full h-8 w-8 border-2 border-gray-300 border-t-blue-500"></div>
-        </div>
-        
-        <!-- Heatmap Component -->
-        <ClusterHeatmap 
-          :nodes="clusterNodes" 
-          :leader-version="leaderVersion"
-          :class="{ 'opacity-50': loading.cluster }"
-        />
-      </div>
-    </div>
-
-    <!-- Plugin Call Overview - Only show if there are plugin calls -->
-    <div v-if="Object.keys(sortedPluginStats).length > 0" class="bg-white rounded-lg shadow-sm p-4 relative">
-      <h3 class="text-lg font-medium text-gray-900 mb-3">Plugin Call Overview</h3>
-      
-      <!-- Loading Overlay -->
-      <div v-if="loading.stats && Object.keys(sortedPluginStats).length === 0" 
-           class="absolute inset-0 bg-white bg-opacity-75 flex justify-center items-center rounded-lg z-10">
-        <div class="animate-spin rounded-full h-8 w-8 border-2 border-gray-300 border-t-blue-500"></div>
-      </div>
-      
-      <!-- Content - Always Rendered -->
-      <div class="space-y-4 relative transition-opacity duration-200" 
-           :class="{ 'opacity-50': loading.stats && Object.keys(sortedPluginStats).length === 0 }">
-        <!-- Summary Stats -->
-        <div class="grid grid-cols-1 md:grid-cols-3 gap-3 mb-4 p-3 bg-gray-50 rounded-lg">
-          <div class="text-center">
-            <p class="text-xs text-gray-600">Total Plugins Used</p>
-            <p class="text-lg font-bold text-blue-600 transition-all duration-300" 
-               :class="{ 'opacity-75': loading.stats }">
-              {{ Object.keys(sortedPluginStats).length }}
-            </p>
+      <div class="dashboard-grid workloads-grid" :class="{ 'workloads-grid-single': !llmAvailable }">
+        <section class="workspace-panel" aria-labelledby="plugins-heading" :aria-busy="loading.stats">
+          <div class="panel-heading">
+            <h2 id="plugins-heading">Plugin calls</h2>
+            <RouterLink class="text-action" :to="{ name: 'ErrorLogs' }">Error logs</RouterLink>
           </div>
-          <div class="text-center">
-            <p class="text-xs text-gray-600">Total Success Calls</p>
-            <p class="text-lg font-bold text-green-600 transition-all duration-300" 
-               :class="{ 'opacity-75': loading.stats }">
-              {{ formatNumber(pluginStats.totalSuccess) }}
-            </p>
+          <p v-if="lastUpdated" class="workload-summary">
+            {{ pluginRows.length }} used today · {{ formatNumber(pluginStats.totalSuccess) }} successful
+          </p>
+          <table v-if="pluginRows.length" class="workspace-table plugin-table">
+            <thead>
+              <tr>
+                <th scope="col">Plugin</th>
+                <th scope="col" class="numeric">Calls</th>
+                <th scope="col" class="numeric">Failed</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="plugin in visiblePlugins" :key="plugin.name">
+                <th scope="row">
+                  <RouterLink class="row-link" :title="plugin.name" :to="{ name: 'PluginDetail', params: { id: plugin.name } }">
+                    {{ plugin.name }}
+                  </RouterLink>
+                </th>
+                <td class="numeric" :title="plugin.total.toLocaleString()">{{ formatNumber(plugin.total) }}</td>
+                <td class="numeric" :class="{ 'failed-value': plugin.failure > 0 }" :title="plugin.failure.toLocaleString()">
+                  {{ formatNumber(plugin.failure) }}
+                </td>
+              </tr>
+            </tbody>
+          </table>
+          <p v-else class="dashboard-empty">
+            {{ loading.stats ? 'Loading plugin calls…' : lastUpdated ? 'No plugin calls today.' : 'Plugin statistics unavailable.' }}
+          </p>
+          <div v-if="pluginRows.length > overviewRowLimit" class="panel-footer">
+            <button class="text-action" type="button" :aria-expanded="showAllPlugins" @click="showAllPlugins = !showAllPlugins">
+              {{ showAllPlugins ? 'Show fewer plugins' : `Show all ${pluginRows.length} plugins` }}
+            </button>
           </div>
-          <div class="text-center">
-            <p class="text-xs text-gray-600">Total Failed Calls</p>
-            <p class="text-lg font-bold text-red-600 transition-all duration-300" 
-               :class="{ 'opacity-75': loading.stats }">
-              {{ formatNumber(pluginStats.totalFailure) }}
-            </p>
-          </div>
-        </div>
+        </section>
 
-        <!-- Individual Plugin Stats -->
-        <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
-          <div v-for="(stats, pluginName) in sortedPluginStats" :key="pluginName" 
-               class="border border-gray-200 rounded-lg p-3 hover:shadow-md transition-shadow cursor-pointer"
-               @click="navigateToPlugin(pluginName)">
-            <div class="flex items-center justify-between mb-2">
-              <div class="flex items-center">
-                <div class="w-2 h-2 bg-blue-500 rounded-full mr-2"></div>
-                <div>
-                  <p class="font-medium text-gray-900 text-sm">{{ pluginName }}</p>
-                  <p class="text-xs text-gray-500 transition-all duration-300" 
-                     :class="{ 'opacity-75': loading.stats }">
-                    {{ formatNumber((stats.success || 0) + (stats.failure || 0)) }} calls
-                  </p>
-                </div>
-              </div>
-              <div class="text-right">
-                <div class="text-xs font-medium transition-all duration-300" 
-                     :class="{
-                       'text-green-600': getSuccessRate(stats.success || 0, stats.failure || 0) >= 95,
-                       'text-yellow-600': getSuccessRate(stats.success || 0, stats.failure || 0) >= 80,
-                       'text-red-600': getSuccessRate(stats.success || 0, stats.failure || 0) < 80,
-                       'opacity-75': loading.stats
-                     }">
-                  {{ formatPercent(getSuccessRate(stats.success || 0, stats.failure || 0)) }}%
-                </div>
-              </div>
-            </div>
-            
-            <div class="grid grid-cols-2 gap-2">
-              <!-- Success Count -->
-              <div class="text-center p-2 bg-green-50 rounded">
-                <p class="text-xs text-green-600 font-medium">Success</p>
-                <p class="text-sm font-bold text-green-800 transition-all duration-300" 
-                   :class="{ 'opacity-75': loading.stats }">
-                  {{ formatNumber(stats.success || 0) }}
-                </p>
-              </div>
-              
-              <!-- Failure Count -->
-              <div class="text-center p-2 bg-red-50 rounded">
-                <p class="text-xs text-red-600 font-medium">Failure</p>
-                <p class="text-sm font-bold text-red-800 transition-all duration-300" 
-                   :class="{ 'opacity-75': loading.stats }">
-                  {{ formatNumber(stats.failure || 0) }}
-                </p>
-              </div>
-            </div>
-
-            <!-- Progress Bar -->
-            <div class="mt-2">
-              <div class="w-full bg-gray-200 rounded-full h-1.5">
-                <div class="bg-green-600 h-1.5 rounded-full transition-all duration-300" 
-                     :style="{ width: getSuccessRate(stats.success || 0, stats.failure || 0) + '%' }"></div>
-              </div>
-            </div>
+        <section v-if="llmAvailable" class="workspace-panel" aria-labelledby="agents-heading" :aria-busy="loading.stats">
+          <div class="panel-heading">
+            <h2 id="agents-heading">Agents</h2>
+            <RouterLink class="text-action" :to="{ name: 'AgentToolsLogs' }">Agent logs</RouterLink>
           </div>
-        </div>
+          <p v-if="agentList.length" class="workload-summary">
+            {{ agentStats.running }}/{{ agentStats.total }} running · {{ formatNumber(agentStats.dailyCallTotal) }} calls today
+            <template v-if="agentStats.dailyAvgLatencyMs != null"> · {{ formatLatencyMs(agentStats.dailyAvgLatencyMs) }} avg</template>
+          </p>
+          <table v-if="agentList.length" class="workspace-table agent-table">
+            <thead>
+              <tr>
+                <th scope="col">Agent</th>
+                <th scope="col" class="numeric">Calls</th>
+                <th scope="col" class="numeric">Avg latency</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="agent in agentList" :key="agent.id">
+                <th scope="row">
+                  <RouterLink class="row-link" :title="agent.id" :to="{ name: 'AgentDetail', params: { id: agent.id } }">
+                    {{ agent.id }}
+                  </RouterLink>
+                  <div class="agent-meta">
+                    <span class="status-badge" :data-status="agent.status">{{ agent.status || 'Unknown' }}</span>
+                    <span v-if="agent.model" :title="agent.model">{{ agent.model }}</span>
+                    <span v-if="agent.skills?.length">{{ agent.skills.length }} {{ agent.skills.length === 1 ? 'skill' : 'skills' }}</span>
+                  </div>
+                </th>
+                <td class="numeric">{{ formatNumber(agent.daily_call_count || 0) }}</td>
+                <td class="numeric">{{ agent.daily_call_count > 0 ? formatLatencyMs(agent.daily_avg_latency_ms) : '—' }}</td>
+              </tr>
+            </tbody>
+          </table>
+          <p v-else class="dashboard-empty">
+            {{ loading.stats ? 'Loading agents…' : lastUpdated ? 'No agents configured.' : 'Agent statistics unavailable.' }}
+          </p>
+        </section>
       </div>
-    </div>
-
-    <!-- Agent Overview (only when LLM is available) — below Plugin Call Overview -->
-    <div v-if="llmAvailable && agentList.length > 0" class="bg-white rounded-lg shadow-sm p-4 relative">
-      <h3 class="text-lg font-medium text-gray-900 mb-3">Agent Overview</h3>
-      
-      <!-- Summary Stats (today) -->
-      <div class="grid grid-cols-2 md:grid-cols-5 gap-3 mb-4 p-3 bg-gray-50 rounded-lg">
-        <div class="text-center">
-          <p class="text-xs text-gray-600">Total Agents</p>
-          <p class="text-lg font-bold text-indigo-600">{{ agentStats.total }}</p>
-        </div>
-        <div class="text-center">
-          <p class="text-xs text-gray-600">Running</p>
-          <p class="text-lg font-bold text-green-600">{{ agentStats.running }}</p>
-        </div>
-        <div class="text-center">
-          <p class="text-xs text-gray-600">Stopped</p>
-          <p class="text-lg font-bold text-gray-500">{{ agentStats.stopped }}</p>
-        </div>
-        <div class="text-center">
-          <p class="text-xs text-gray-600">Today's Calls</p>
-          <p class="text-lg font-bold text-blue-600">{{ formatNumber(agentStats.dailyCallTotal) }}</p>
-        </div>
-        <div class="text-center">
-          <p class="text-xs text-gray-600">Today's Avg Latency</p>
-          <p class="text-lg font-bold text-amber-600">{{ agentStats.dailyAvgLatencyMs != null ? formatLatencyMs(agentStats.dailyAvgLatencyMs) : '-' }}</p>
-        </div>
-      </div>
-
-      <!-- Individual Agent Cards -->
-      <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-        <div v-for="ag in agentList" :key="ag.id"
-             class="border border-gray-200 rounded-lg p-3 hover:shadow-md transition-shadow cursor-pointer"
-             @click="navigateToAgent(ag.id)">
-          <div class="flex items-center justify-between mb-2">
-            <div class="flex items-center">
-              <span class="w-2.5 h-2.5 rounded-full mr-2 flex-shrink-0"
-                    :class="{
-                      'bg-green-500': ag.status === 'running',
-                      'bg-red-500': ag.status === 'error',
-                      'bg-gray-400': ag.status === 'stopped',
-                      'bg-blue-500 animate-pulse': ag.status === 'starting'
-                    }"></span>
-              <p class="font-medium text-gray-900 text-sm truncate">{{ ag.id }}</p>
-            </div>
-          </div>
-
-          <div class="grid grid-cols-2 gap-2 text-center">
-            <div class="p-1.5 bg-indigo-50 rounded">
-              <p class="text-[10px] text-indigo-600 font-medium">Model</p>
-              <p class="text-xs font-bold text-indigo-800 truncate" :title="ag.model">{{ ag.model || '-' }}</p>
-            </div>
-            <div class="p-1.5 bg-purple-50 rounded">
-              <p class="text-[10px] text-purple-600 font-medium">Skills</p>
-              <p class="text-xs font-bold text-purple-800">{{ (ag.skills || []).length }}</p>
-            </div>
-            <div class="p-1.5 bg-blue-50 rounded">
-              <p class="text-[10px] text-blue-600 font-medium">Today's Calls</p>
-              <p class="text-xs font-bold text-blue-800">{{ formatNumber(ag.daily_call_count || 0) }}</p>
-            </div>
-            <div class="p-1.5 bg-amber-50 rounded">
-              <p class="text-[10px] text-amber-600 font-medium">Today's Avg Latency</p>
-              <p class="text-xs font-bold text-amber-800">{{ (ag.daily_call_count || 0) > 0 ? formatLatencyMs(ag.daily_avg_latency_ms) : '-' }}</p>
-            </div>
-          </div>
-        </div>
-      </div>
-    </div>
-
-    <!-- Last Updated -->
-    <div class="text-center text-sm text-gray-500 flex items-center justify-center space-x-2 mt-6 mb-4">
-      <span>Last updated: {{ lastUpdated }}</span>
-      <div v-if="loading.stats" class="flex items-center">
-        <div class="w-3 h-3 border border-gray-400 border-t-transparent rounded-full animate-spin"></div>
-      </div>
-    </div>
-
     </div>
   </div>
 </template>
 
 <script setup>
 import { ref, reactive, onMounted, onUnmounted, computed, watch } from 'vue'
-import { useRouter } from 'vue-router'
 import { hubApi } from '../api'
-import { formatNumber, formatPercent, formatMessagesPerDay, formatTimeAgo, formatLatencyMs } from '../utils/common'
+import { formatNumber, formatPercent, formatMessagesPerDay, formatLatencyMs } from '../utils/common'
 import { useDataCacheStore } from '../stores/dataCache'
 import { useDashboardSmartRefresh } from '../composables/useSmartRefresh'
-import { debounce } from '../utils/performance'
-import ClusterHeatmap from '../components/ClusterHeatmap.vue'
-
-// Router
-const router = useRouter()
+import ClusterNodeList from '../components/ClusterNodeList.vue'
 
 // Data cache store
 const dataCache = useDataCacheStore()
@@ -477,10 +263,8 @@ const llmAvailable = computed(() => dataCache.llmAvailable)
 const loading = reactive({
   projects: false,
   cluster: false,
-  messages: false,
-  system: false,
   changes: false,
-  stats: false // New loading state for stats refresh
+  stats: false
 })
 
 const projectList = ref([])
@@ -492,7 +276,18 @@ const localChanges = ref([])
 const pluginStatsData = ref({})
 const agentList = ref([])
 const lastUpdated = ref('')
-// Removed independent timers, using smart refresh only
+const projectsLoaded = ref(false)
+const changesLoaded = ref(false)
+const refreshFailed = ref(false)
+const trafficRefreshFailed = ref(false)
+const localMetricsOnly = ref(false)
+const overviewRowLimit = 6
+const showAllProjects = ref(false)
+const showAllPlugins = ref(false)
+
+const refreshing = computed(() => loading.projects || loading.stats || loading.changes)
+const hasMessageData = computed(() => Object.keys(messageData.value).length > 0)
+const hasSystemData = computed(() => Object.keys(systemData.value).length > 0)
 
 // Cluster consistency checking
 const clusterConsistencyData = ref({})
@@ -517,11 +312,8 @@ const clusterNodes = computed(() => {
       role: clusterInfo.value.status === 'leader' ? 'leader' : 'follower',
       status: 'active',
       version: clusterInfo.value.version || 'unknown',
-      cpu_usage: getNodeSystemMetrics(clusterInfo.value.self_id).cpu_percent,
-      memory_usage: getNodeSystemMetrics(clusterInfo.value.self_id).memory_percent,
       isLeader: clusterInfo.value.status === 'leader',
-      isHealthy: true,
-      lastSeen: new Date()
+      isHealthy: true
     }
     
     nodes.push(selfNode)
@@ -537,11 +329,8 @@ const clusterNodes = computed(() => {
           role: node.status === 'leader' ? 'leader' : 'follower',
           status: node.is_healthy ? 'active' : 'inactive',
           version: node.version || 'unknown',
-          cpu_usage: getNodeSystemMetrics(node.id).cpu_percent,
-          memory_usage: getNodeSystemMetrics(node.id).memory_percent,
           isLeader: node.status === 'leader',
-          isHealthy: node.is_healthy,
-          lastSeen: new Date(node.last_seen * 1000) // Convert Unix timestamp (seconds) to milliseconds
+          isHealthy: node.is_healthy
         }
         
         nodes.push(processedNode)
@@ -553,40 +342,16 @@ const clusterNodes = computed(() => {
   return nodes.sort((a, b) => {
     if (a.isLeader && !b.isLeader) return -1
     if (!a.isLeader && b.isLeader) return 1
-    return a.address.localeCompare(b.address)
+    return (a.address || a.id).localeCompare(b.address || b.id)
   })
 })
-
-// Helper function to get system metrics for a node
-function getNodeSystemMetrics(nodeId) {
-  const defaultMetrics = {
-    cpu_percent: 0,
-    memory_percent: 0,
-    memory_used_mb: 0,
-    goroutine_count: 0
-  }
-  
-  // Get system metrics from cluster system metrics API
-  if (systemData.value && systemData.value[nodeId]) {
-    const nodeSystemMetrics = systemData.value[nodeId]
-    return {
-      cpu_percent: nodeSystemMetrics.cpu_percent || 0,
-      memory_percent: nodeSystemMetrics.memory_percent || 0,
-      memory_used_mb: nodeSystemMetrics.memory_used_mb || 0,
-      goroutine_count: nodeSystemMetrics.goroutine_count || 0
-    }
-  }
-  
-  return defaultMetrics
-}
 
 // Computed stats
 const projectStats = computed(() => {
   const total = projectList.value.length
   const running = projectList.value.filter(p => p.status === 'running').length
-  const stopped = projectList.value.filter(p => p.status === 'stopped').length
   const error = projectList.value.filter(p => p.status === 'error').length
-  return { total, running, stopped, error }
+  return { total, running, error }
 })
 
 const clusterStats = computed(() => {
@@ -598,43 +363,30 @@ const clusterStats = computed(() => {
 const agentStats = computed(() => {
   const total = agentList.value.length
   const running = agentList.value.filter(a => a.status === 'running').length
-  const stopped = agentList.value.filter(a => a.status === 'stopped').length
-  const error = agentList.value.filter(a => a.status === 'error').length
   const dailyCallTotal = agentList.value.reduce((sum, a) => sum + (a.daily_call_count || 0), 0)
   const dailyAvgLatencyMs = dailyCallTotal
     ? agentList.value.reduce((sum, a) => sum + (a.daily_avg_latency_ms || 0) * (a.daily_call_count || 0), 0) / dailyCallTotal
     : null
-  return { total, running, stopped, error, dailyCallTotal, dailyAvgLatencyMs }
-})
-
-// Leader and follower nodes
-const leaderNode = computed(() => {
-  return clusterNodes.value.find(node => node.role === 'leader') || null
-})
-
-const followerNodes = computed(() => {
-  return clusterNodes.value.filter(node => node.role === 'follower')
+  return { total, running, dailyCallTotal, dailyAvgLatencyMs }
 })
 
 const leaderVersion = computed(() => {
-  return leaderNode.value?.version || ''
+  return clusterNodes.value.find(node => node.isLeader)?.version || ''
 })
 
-// Sorted projects list (running first, then others)
-const sortedProjects = computed(() => {
-  return [...projectList.value].sort((a, b) => {
-    // Running projects first
-    if (a.status === 'running' && b.status !== 'running') return -1
-    if (a.status !== 'running' && b.status === 'running') return 1
-    
-    // Then by status: running, starting, stopping, stopped, error
-    const statusOrder = { 'running': 0, 'starting': 1, 'stopping': 2, 'stopped': 3, 'error': 4 }
-    const statusDiff = (statusOrder[a.status] || 5) - (statusOrder[b.status] || 5)
-    if (statusDiff !== 0) return statusDiff
-    
-    // Finally by project id alphabetically
-    return a.id.localeCompare(b.id)
-  })
+const projectStatusOrder = { error: 0, running: 2, starting: 3, stopping: 4, stopped: 5 }
+function projectPriority(project) {
+  if (project.status === 'error') return projectStatusOrder.error
+  if (project.mismatch) return 1
+  return projectStatusOrder[project.status] ?? 6
+}
+
+const projectRows = computed(() => {
+  const projects = [...projectList.value].sort((a, b) =>
+    projectPriority(a) - projectPriority(b) || a.id.localeCompare(b.id)
+  )
+  const visibleProjects = showAllProjects.value ? projects : projects.slice(0, overviewRowLimit)
+  return visibleProjects.map(project => ({ project, traffic: getProjectMessageStats(project.id) }))
 })
 
 // Hub total statistics (all projects, not just running) - uses aggregated cluster data
@@ -747,10 +499,10 @@ async function refreshProjectComponentCounts(force = false) {
   const componentCountPromises = projectList.value.map(async (project) => {
     try {
       const componentInfo = await hubApi.getProjectComponents(project.id)
-      project.components = componentInfo.success ? (componentInfo.totalComponents || 0) : 0
+      project.components = componentInfo.success ? (componentInfo.totalComponents ?? 0) : null
     } catch (error) {
       console.error(`Error fetching components for project ${project.id}:`, error)
-      project.components = 0
+      project.components = null
     }
   })
 
@@ -892,202 +644,66 @@ const systemStats = computed(() => {
   }
 })
 
-// Pending changes statistics
-const pendingChangesStats = computed(() => {
-  const stats = {
-    total: 0,
-    projects: 0,
-    inputs: 0,
-    outputs: 0,
-    rulesets: 0,
-    plugins: 0
-  }
+const configurationLinks = computed(() => [
+  { label: 'Pending changes', route: 'PendingChanges', count: pendingChanges.value.length },
+  { label: 'Local components to load', route: 'LoadLocalComponents', count: localChanges.value.length }
+])
 
-  pendingChanges.value.forEach(change => {
-    stats.total++
-    switch (change.type) {
-      case 'project':
-        stats.projects++
-        break
-      case 'input':
-        stats.inputs++
-        break
-      case 'output':
-        stats.outputs++
-        break
-      case 'ruleset':
-        stats.rulesets++
-        break
-      case 'plugin':
-        stats.plugins++
-        break
-    }
-  })
+const pluginRows = computed(() =>
+  Object.entries(pluginStatsData.value.stats ?? {})
+    .map(([name, stats]) => {
+      const success = stats.success || 0
+      const failure = stats.failure || 0
+      return { name, success, failure, total: success + failure }
+    })
+    .filter(plugin => plugin.total > 0)
+    .sort((a, b) => b.failure - a.failure || b.total - a.total || a.name.localeCompare(b.name))
+)
 
-  return stats
-})
-
-// Local changes statistics
-const localChangesStats = computed(() => {
-  const stats = {
-    total: 0,
-    projects: 0,
-    inputs: 0,
-    outputs: 0,
-    rulesets: 0,
-    plugins: 0
-  }
-
-  localChanges.value.forEach(change => {
-    stats.total++
-    switch (change.type) {
-      case 'project':
-        stats.projects++
-        break
-      case 'input':
-        stats.inputs++
-        break
-      case 'output':
-        stats.outputs++
-        break
-      case 'ruleset':
-        stats.rulesets++
-        break
-      case 'plugin':
-        stats.plugins++
-        break
-    }
-  })
-
-  return stats
-})
-
-// Plugin statistics
 const pluginStats = computed(() => {
-  const stats = {
-    totalSuccess: 0,
-    totalFailure: 0,
-    plugins: {}
+  const aggregate = messageData.value.data ?? messageData.value
+  return {
+    totalSuccess: aggregate.total_plugin_success ?? pluginRows.value.reduce((sum, plugin) => sum + plugin.success, 0),
+    totalFailure: aggregate.total_plugin_failures ?? pluginRows.value.reduce((sum, plugin) => sum + plugin.failure, 0)
   }
-
-  // Use aggregated data for totals (more reliable)
-  if (messageData.value.data && messageData.value.data.total_plugin_success !== undefined) {
-    stats.totalSuccess = messageData.value.data.total_plugin_success || 0
-    stats.totalFailure = messageData.value.data.total_plugin_failures || 0
-  }
-
-  // Always try to get individual plugin data for detailed view
-  if (pluginStatsData.value && pluginStatsData.value.stats) {
-    Object.entries(pluginStatsData.value.stats).forEach(([pluginName, pluginData]) => {
-      const success = pluginData.success || 0
-      const failure = pluginData.failure || 0
-      
-      // If we don't have aggregated totals, calculate them from individual data
-      if (messageData.value.data && messageData.value.data.total_plugin_success === undefined) {
-        stats.totalSuccess += success
-        stats.totalFailure += failure
-      }
-      
-      stats.plugins[pluginName] = {
-        success,
-        failure
-      }
-    })
-  }
-
-  return stats
 })
 
-// Helper function to calculate success rate
-function getSuccessRate(success, failure) {
-  const total = success + failure
-  if (total === 0) return 0
-  return (success / total) * 100
-}
-
-// Sorted plugin statistics by total calls (descending), only show plugins with calls
-const sortedPluginStats = computed(() => {
-  const plugins = Object.entries(pluginStats.value.plugins)
-  return plugins
-    .filter(([, stats]) => {
-      const total = (stats.success || 0) + (stats.failure || 0)
-      return total > 0 // Only include plugins that have been called
-    })
-    .sort(([, a], [, b]) => {
-      const totalA = (a.success || 0) + (a.failure || 0)
-      const totalB = (b.success || 0) + (b.failure || 0)
-      return totalB - totalA // Sort by total calls descending
-    })
-    .reduce((acc, [pluginName, stats]) => {
-      acc[pluginName] = stats
-      return acc
-    }, {})
-})
-
-// Methods - formatting functions now imported from utils/common.js
-
-function navigateToProject(projectId) {
-  router.push(`/app/projects/${projectId}`)
-}
-
-function navigateToPendingChanges() {
-  router.push('/app/pending-changes')
-}
-
-function navigateToLocalChanges() {
-  router.push('/app/load-local-components')
-}
-
-function navigateToPlugin(pluginName) {
-  router.push(`/app/plugins/${pluginName}`)
-}
-
-function navigateToAgent(agentId) {
-  router.push(`/app/agents/${agentId}`)
-}
-
-// Version-related helper functions moved to ClusterHeatmap component
+const visiblePlugins = computed(() =>
+  showAllPlugins.value ? pluginRows.value : pluginRows.value.slice(0, overviewRowLimit)
+)
 
 // Fast refresh for stats and numbers only - now uses caching
 async function refreshStats() {
   try {
     loading.stats = true
     
-    // Use cached data with smart refresh
-    const fetchPromises = [
+    const [messages, plugins, agents, system, current] = await Promise.all([
       dataCache.fetchMessageStats(),
-      dataCache.fetchSystemMetrics(),
-      dataCache.fetchPluginStats(new Date().toISOString().split('T')[0]),
-    ]
-    if (llmAvailable.value) {
-      fetchPromises.push(dataCache.fetchComponents('agents'))
-    }
-    const results = await Promise.all(fetchPromises)
+      dataCache.fetchPluginStats(),
+      llmAvailable.value ? dataCache.fetchComponents('agents') : [],
+      clusterInfo.value.status === 'leader' ? dataCache.fetchSystemMetrics() : null,
+      hubApi.getCurrentSystemMetrics().catch(() => null)
+    ])
 
-    messageData.value = results[0] || {}
-    systemData.value = results[1] || {}
-    pluginStatsData.value = results[2] || {}
-    if (llmAvailable.value) {
-      agentList.value = results[3] || []
-    }
+    trafficRefreshFailed.value = !messages || Object.keys(messages).length === 0
+    if (!trafficRefreshFailed.value) messageData.value = messages
+    pluginStatsData.value = plugins || {}
+    agentList.value = agents || []
 
-    // Always fetch current node's system metrics as fallback (like ClusterStatus.vue)
-    try {
-      const currentMetrics = await hubApi.getCurrentSystemMetrics()
-      // Extract current metrics from API response
-      if (currentMetrics && currentMetrics.current && clusterInfo.value.self_id) {
-        systemData.value[clusterInfo.value.self_id] = currentMetrics.current
-      }
-    } catch (metricsError) {
-      console.warn(`Failed to fetch system metrics for current node:`, metricsError)
-      if (clusterInfo.value.self_id) {
-        systemData.value[clusterInfo.value.self_id] = {
-          cpu_percent: 0,
-          memory_used_mb: 0,
-          memory_percent: 0,
-          goroutine_count: 0
-        }
-      }
+    // The cluster endpoint wraps per-node metrics. Older responses may provide
+    // a flat map or a precomputed average.
+    const clusterMetrics = system?.metrics ?? system ?? {}
+    const selfId = clusterInfo.value.self_id
+    if (clusterMetrics.avg_cpu_percent !== undefined) {
+      systemData.value = clusterMetrics
+      localMetricsOnly.value = false
+    } else {
+      const measuredNodes = Object.fromEntries(Object.entries(clusterMetrics).filter(([, node]) =>
+        Number.isFinite(node?.cpu_percent) || Number.isFinite(node?.memory_percent)
+      ))
+      localMetricsOnly.value = Object.keys(measuredNodes).length === 0 && !!current?.current
+      if (current?.current && selfId) measuredNodes[selfId] = current.current
+      systemData.value = measuredNodes
     }
 
     const hasActiveTransitions = transitionStates.value.length > 0
@@ -1100,12 +716,14 @@ async function refreshStats() {
     
     // Update last updated time
     lastUpdated.value = new Date().toLocaleTimeString()
+    refreshFailed.value = false
     
     // Reset error count on success
     resetErrorCount()
 
   } catch (error) {
     console.error('Failed to refresh stats:', error)
+    refreshFailed.value = true
     handleRefreshError(error)
   } finally {
     loading.stats = false
@@ -1150,43 +768,12 @@ async function fetchDashboardData() {
  
     projectList.value = projectsResponse.map(project => ({
       ...project,
-      messages: 0, // Will be calculated from message data
-      components: 0, // Will be calculated from project details
+      components: null, // Filled by the project details request
       mismatch: mismatchProjects.has(project.id)
     }))
 
-    clusterInfo.value = clusterResponse // Store full cluster info
-
-    // Fetch system metrics for all nodes (leader returns full data)
-    if (clusterResponse.status === 'leader') {
-      try {
-        const systemResponse = await dataCache.fetchSystemMetrics(true)
-        if (systemResponse && systemResponse.metrics) {
-          systemData.value = systemResponse.metrics
-        }
-      } catch (e) {
-        console.warn('Failed to fetch cluster system metrics:', e)
-      }
-    }
-    
-    // Always fetch current node's system metrics as fallback (like ClusterStatus.vue)
-    try {
-      const currentMetrics = await hubApi.getCurrentSystemMetrics()
-      // Extract current metrics from API response
-      if (currentMetrics && currentMetrics.current && clusterResponse.self_id) {
-        systemData.value[clusterResponse.self_id] = currentMetrics.current
-      }
-    } catch (metricsError) {
-      console.warn(`Failed to fetch system metrics for current node on initial load:`, metricsError)
-      if (clusterResponse.self_id) {
-        systemData.value[clusterResponse.self_id] = {
-          cpu_percent: 0,
-          memory_used_mb: 0,
-          memory_percent: 0,
-          goroutine_count: 0
-        }
-      }
-    }
+    projectsLoaded.value = true
+    clusterInfo.value = clusterResponse
 
     // Load cluster consistency data
     await refreshClusterConsistencyIfNeeded(true)
@@ -1206,19 +793,18 @@ async function fetchDashboardData() {
       
       pendingChanges.value = pendingResponse || []
       localChanges.value = localResponse || []
+      changesLoaded.value = true
     } catch (error) {
       console.error('Failed to fetch changes:', error)
-      pendingChanges.value = []
-      localChanges.value = []
+      changesLoaded.value = false
     }
 
   } catch (error) {
     console.error('Failed to fetch dashboard data:', error)
+    refreshFailed.value = true
   } finally {
     loading.projects = false
     loading.cluster = false
-    loading.messages = false
-    loading.system = false
     loading.changes = false
   }
 }
@@ -1256,35 +842,18 @@ watch(transitionStates, (newStates) => {
   smartRefresh.setTransitionStates(newStates)
 }, { immediate: true })
 
-// Debounced force refresh
-const debouncedForceRefresh = debounce(() => {
-  smartRefresh.forceRefresh()
-}, 500)
-
-function startAutoRefresh() {
-  // Smart refresh lifecycle is managed by the composable.
+function refreshDashboard() {
+  if (refreshing.value) return
+  dataCache.clearAll()
+  fetchDashboardData()
 }
 
-function stopAutoRefresh() {
-  // Smart refresh lifecycle is managed by the composable.
-}
-
-// Keyboard shortcuts simplified - smart refresh handles most cases
 function handleKeyDown(event) {
-  // Press 'Shift+R' to force full refresh
   if ((event.key === 'r' || event.key === 'R') && event.shiftKey) {
-    if (!loading.projects && !loading.cluster && !loading.messages && !loading.changes) {
-      // Clear cache and force full refresh
-      dataCache.clearAll()
-      fetchDashboardData()
-    }
+    refreshDashboard()
     event.preventDefault()
   }
 }
-
-// Smart refresh system handles all visibility and timing automatically
-
-// Error handling is now managed by smart refresh system automatically
 
 // Lifecycle
 onMounted(async () => {
@@ -1308,17 +877,338 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
-/* 自定义样式 */
-.animate-pulse {
-  animation: pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+.dashboard {
+  container-type: inline-size;
+  height: 100%;
+  overflow: auto;
 }
 
-@keyframes pulse {
-  0%, 100% {
-    opacity: 1;
+.dashboard-content {
+  display: grid;
+  gap: 20px;
+  width: min(100%, 1460px);
+  margin-inline: auto;
+  padding: 26px clamp(14px, 3.1cqw, 42px) 36px;
+}
+
+.overview-header,
+.overview-actions,
+.traffic-header,
+.panel-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+}
+
+.overview-header,
+.overview-actions {
+  flex-wrap: wrap;
+}
+
+.updated-text,
+.panel-heading > span,
+.workload-summary {
+  color: var(--workspace-muted);
+  font-size: 0.78rem;
+}
+
+.updated-text {
+  font-variant-numeric: tabular-nums;
+}
+
+.refresh-warning {
+  padding: 9px 13px;
+  background: #fff2df;
+  border: 1px solid #e9cb9c;
+  border-radius: 8px;
+  color: #784507;
+  font-size: 0.82rem;
+}
+
+.traffic-panel {
+  background: linear-gradient(110deg, #14263e 0%, #1a3457 100%);
+  border-radius: var(--workspace-radius);
+  color: #fff;
+  padding: 17px 24px 19px;
+}
+
+.traffic-header {
+  margin-bottom: 16px;
+}
+
+.traffic-header h2,
+.panel-heading h2 {
+  font-size: 0.98rem;
+  font-weight: 650;
+  letter-spacing: -0.015em;
+}
+
+.traffic-header > span,
+.traffic-metrics dt,
+.traffic-metrics dd span {
+  color: #c6d5e8;
+  font-size: 0.77rem;
+}
+
+.traffic-metrics,
+.cluster-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  font-variant-numeric: tabular-nums;
+}
+
+.traffic-metrics > div + div {
+  border-inline-start: 1px solid rgb(216 231 255 / 23%);
+  padding-inline-start: 20px;
+}
+
+.traffic-metrics dd {
+  font-size: clamp(1.25rem, 3.3cqw, 2rem);
+  font-weight: 700;
+  line-height: 1.15;
+  letter-spacing: -0.04em;
+  margin-top: 4px;
+}
+
+.traffic-metrics dd span {
+  font-weight: 500;
+  letter-spacing: 0;
+}
+
+.traffic-warning dd {
+  color: #ffca91;
+}
+
+.dashboard-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(250px, 1fr);
+  align-items: start;
+  gap: 16px;
+}
+
+.operations-column {
+  display: grid;
+  gap: 16px;
+}
+
+.panel-heading {
+  min-height: 53px;
+  padding: 12px 18px;
+}
+
+.text-action {
+  color: var(--workspace-link);
+  font-size: 0.78rem;
+  font-weight: 600;
+  text-align: start;
+}
+
+.text-action:hover,
+.row-link:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.panel-footer {
+  border-top: 1px solid var(--workspace-line);
+  padding: 11px 18px;
+}
+
+.project-table,
+.plugin-table,
+.agent-table {
+  table-layout: fixed;
+}
+
+.project-column { width: 35%; }
+.status-column { width: 23%; }
+.components-column { width: 19%; }
+
+.plugin-table :is(th, td):first-child { width: 62%; }
+.agent-table :is(th, td):first-child { width: 58%; }
+
+.row-link {
+  display: inline-block;
+  max-width: 100%;
+  vertical-align: middle;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--workspace-ink);
+  font-weight: 600;
+}
+
+.row-link:hover {
+  color: var(--workspace-link);
+}
+
+.status-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border-radius: 5px;
+  padding: 2px 6px;
+  color: #4c5a70;
+  background: #edf1f6;
+  font-size: 0.72rem;
+  font-weight: 600;
+  line-height: 1.4;
+  text-transform: capitalize;
+}
+
+.status-badge::before {
+  content: "";
+  width: 5px;
+  height: 5px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.status-badge[data-status="running"] { color: #176047; background: #e6f4ed; }
+.status-badge[data-status="error"] { color: #a42b41; background: #faeaf0; }
+.panel-heading .status-badge { text-transform: none; }
+.status-badge[data-status="starting"] { color: #2357a3; background: #e9f1fd; }
+.status-badge[data-status="stopping"] { color: #8b530c; background: #fff1de; }
+
+.status-note {
+  display: block;
+  margin-top: 3px;
+  color: #8b530c;
+  font-size: 0.72rem;
+}
+
+.mobile-project-status {
+  display: none;
+}
+
+.cluster-metrics {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  padding: 0 18px 13px;
+  gap: 7px;
+}
+
+.cluster-metrics dt {
+  color: var(--workspace-muted);
+  font-size: 0.72rem;
+}
+
+.cluster-metrics dd {
+  font-weight: 650;
+  font-size: 1.07rem;
+}
+
+.cluster-metrics dd span {
+  color: var(--workspace-muted);
+  font-size: 0.8rem;
+  font-weight: 500;
+}
+
+.configuration-link {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto 7px;
+  gap: 9px;
+  align-items: center;
+  padding: 10px 18px;
+  border-top: 1px solid var(--workspace-line);
+  font-size: 0.82rem;
+  font-weight: 550;
+}
+
+.configuration-link:hover {
+  background: #f6f9ff;
+  color: var(--workspace-link);
+}
+
+.configuration-link:last-child {
+  border-radius: 0 0 var(--workspace-radius) var(--workspace-radius);
+}
+
+.change-count {
+  min-width: 22px;
+  padding: 2px 5px;
+  text-align: center;
+  background: #edf1f6;
+  border-radius: 5px;
+  color: var(--workspace-muted);
+  font-size: 0.72rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.change-count-pending {
+  background: #fff1de;
+  color: #8b530c;
+  font-weight: 650;
+}
+
+.row-chevron {
+  width: 6px;
+  height: 6px;
+  transform: rotate(-45deg);
+  border-bottom: 1px solid currentColor;
+  border-right: 1px solid currentColor;
+}
+
+.workloads-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.workloads-grid-single {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.workload-summary {
+  padding: 0 18px 11px;
+}
+
+.agent-meta {
+  display: flex;
+  gap: 4px 7px;
+  flex-wrap: wrap;
+  margin-top: 4px;
+  align-items: center;
+  color: var(--workspace-muted);
+  font-size: 0.7rem;
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
+
+.failed-value {
+  color: #a42b41;
+  font-weight: 650;
+}
+
+.dashboard-empty {
+  padding: 12px 18px 18px;
+  color: var(--workspace-muted);
+  font-size: 0.82rem;
+}
+
+@container (max-width: 940px) {
+  .dashboard-grid {
+    grid-template-columns: minmax(0, 1fr);
   }
-  50% {
-    opacity: .5;
+
+  .operations-column {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
   }
 }
-</style> 
+
+@container (max-width: 565px) {
+  .dashboard-content { gap: 14px; padding-block-start: 16px; }
+  .operations-column { grid-template-columns: minmax(0, 1fr); }
+  .traffic-panel { padding: 14px; }
+  .traffic-header { align-items: baseline; margin-bottom: 12px; }
+  .traffic-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .traffic-metrics > div + div { padding-inline-start: 12px; }
+  .traffic-metrics > div:nth-child(3) { border: 0; padding-inline-start: 0; }
+  .project-table .project-column { width: 52%; }
+  .project-table :is(.project-status-cell, .project-components-cell, .status-column, .components-column) { display: none; }
+  .mobile-project-status { display: block; margin-top: 4px; }
+  .workspace-table :is(th, td) { padding-inline: 6px; }
+  .workspace-table :is(th, td):first-child { padding-inline-start: 12px; }
+  .workspace-table :is(th, td):last-child { padding-inline-end: 12px; }
+}
+</style>

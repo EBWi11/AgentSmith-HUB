@@ -6,7 +6,7 @@ import { extractLineNumber, getComponentTypeLabel } from '../utils/common'
  * Component validation composable
  * Centralizes validation logic for different component types
  */
-export function useComponentValidation() {
+export function useComponentValidation(confirmAction) {
   const validationResult = ref({
     isValid: true,
     errors: [],
@@ -211,23 +211,21 @@ export function useComponentValidation() {
       return true // Allow saving empty content
     }
     
-    const action = isNewComponent ? 'create' : 'save'
-    
+    const action = isNewComponent ? 'Create anyway' : 'Save anyway'
+    let message
     try {
       const response = await hubApi.verifyComponent(componentType, componentId, content)
-      
-      if (response.data && !response.data.valid) {
-        const errorMessage = response.data?.error || 'Unknown verification error'
-        const confirmed = confirm(`Verification failed: ${errorMessage}\n\n${action.charAt(0).toUpperCase() + action.slice(1)} anyway?`)
-        return confirmed
-      }
-      
-      return true
+      if (!response.data || response.data.valid) return true
+      message = response.data.error || 'Unknown verification error'
     } catch (error) {
-      const errorMessage = error.response?.data?.error || error.message || 'Unknown verification error'
-      const confirmed = confirm(`Verification error: ${errorMessage}\n\n${action.charAt(0).toUpperCase() + action.slice(1)} anyway?`)
-      return confirmed
+      message = error.response?.data?.error || error.message || 'Unknown verification error'
     }
+    return confirmAction({
+      title: 'Verification failed',
+      message,
+      confirmLabel: action,
+      tone: 'warning'
+    })
   }
   
   /**

@@ -85,19 +85,19 @@ function handleKeydown(event) {
 
 <style scoped>
 .json-viewer {
-  border: 1px solid #e5e7eb;
-  border-radius: 6px;
+  border: 1px solid var(--workspace-line);
+  border-radius: 9px;
   overflow: hidden;
-  background-color: #f9fafb;
+  background-color: var(--workspace-subtle);
 }
 
 .json-content {
   margin: 0;
   padding: 12px;
-  font-family: 'Monaco', 'Menlo', 'Ubuntu Mono', monospace;
+  font-family: 'JetBrains Mono', Monaco, Menlo, monospace;
   font-size: 12px;
   line-height: 1.4;
-  color: #374151;
+  color: var(--workspace-ink);
   white-space: pre-wrap;
   word-wrap: break-word;
   overflow-x: auto;
@@ -109,6 +109,11 @@ function handleKeydown(event) {
   min-height: 60px;
   max-height: 400px;
   overflow-y: auto;
+}
+
+.json-content:focus-visible {
+  outline: 2px solid var(--workspace-link);
+  outline-offset: -2px;
 }
 
 .json-content--expand {

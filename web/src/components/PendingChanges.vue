@@ -1,7 +1,8 @@
 <template>
-  <div class="h-full flex flex-col p-4">
-    <div class="flex justify-between items-center mb-4">
-      <h2 class="text-xl font-semibold">Pending Changes</h2>
+  <div class="workspace-page">
+  <div class="workspace-page-content">
+    <header class="workspace-page-heading">
+      <h1 class="workspace-title">Pending Changes</h1>
       <div class="flex space-x-2">
         <button 
           @click="refreshChanges" 
@@ -10,32 +11,32 @@
           Refresh
         </button>
       </div>
-    </div>
+    </header>
 
     <div v-if="loading" class="flex-1 flex items-center justify-center">
       <div class="animate-spin rounded-full h-8 w-8 border-b-2 border-blue-500"></div>
     </div>
     
-    <div v-else-if="error" class="flex-1 flex items-center justify-center text-red-500">
+    <div v-else-if="error" class="workspace-empty workspace-panel" data-tone="error" role="alert">
       {{ error }}
     </div>
     
-    <div v-else-if="!changes.length" class="flex-1 flex items-center justify-center text-gray-500">
+    <div v-else-if="!changes.length" class="workspace-empty workspace-panel">
       No pending changes
     </div>
     
-    <div v-else class="flex-1 overflow-auto">
-      <div v-for="(change, index) in sortedChanges" :key="index" class="mb-4 border rounded-md overflow-hidden">
-        <div class="bg-gray-50 p-3 flex justify-between items-center border-b">
-          <div class="font-medium">
-            <span class="text-gray-700">{{ getComponentTypeLabel(change.type) }}:</span>
-            <span class="ml-1">{{ change.id }}</span>
+    <div v-else class="change-list" aria-label="Pending Changes">
+      <div v-for="change in sortedChanges" :key="getChangeKey(change)" class="workspace-panel change-record">
+        <div class="workspace-record-heading change-header">
+          <div class="change-identity">
+            <div class="workspace-caption">{{ getComponentTypeLabel(change.type) }}</div>
+            <strong>{{ change.id }}</strong>
             <span v-if="change.is_new" class="ml-2 px-1.5 py-0.5 bg-green-100 text-green-800 text-xs rounded">New</span>
             <span v-else class="ml-2 px-1.5 py-0.5 bg-blue-100 text-blue-800 text-xs rounded">Modified</span>
             <span v-if="change.verifyStatus === 'success'" class="ml-2 px-1.5 py-0.5 bg-green-100 text-green-800 text-xs rounded">Verified</span>
             <span v-if="change.verifyStatus === 'error'" class="ml-2 px-1.5 py-0.5 bg-red-100 text-red-800 text-xs rounded">Invalid</span>
           </div>
-          <div class="flex items-center">
+          <div class="flex flex-wrap items-center gap-y-2">
             <button
               @click="toggleChangeExpanded(change)"
               class="btn btn-secondary btn-xs mr-2"
@@ -64,7 +65,7 @@
             </button>
             <button 
               @click="cancelUpgrade(change)" 
-              class="btn btn-danger btn-xs"
+              class="btn btn-ghost-danger btn-xs"
               :disabled="applying || cancelling"
               title="Cancel upgrade and delete .new file"
             >
@@ -109,14 +110,20 @@
       </div>
     </div>
   </div>
+  </div>
+  <ConfirmationDialog v-if="confirmation" :request="confirmation" @decision="finishConfirmation" />
 </template>
 
 <script setup>
+import ConfirmationDialog from './ConfirmationDialog.vue'
+import { useConfirmation } from '../composables/useConfirmation'
 import { ref, computed, onMounted, onBeforeUnmount, inject, nextTick } from 'vue'
 import { hubApi } from '../api'
 import MonacoEditor from './MonacoEditor.vue'
 import { getEditorLanguage, getComponentTypeLabel, getApiComponentType, extractLineNumber, needsRestart } from '../utils/common'
 import { useDataCacheStore } from '../stores/dataCache'
+
+const { confirmation, confirmAction, finishConfirmation } = useConfirmation()
 // Cache management integrated into DataCache
 
 // Define emits
@@ -130,7 +137,6 @@ const applying = ref(false)
 const verifying = ref(false)
 const cancelling = ref(false)
 const expandedChanges = ref(new Set())
-const seenChangeKeys = ref(new Set())
 
 // Global message component
 const $message = inject('$message', window?.$toast)
@@ -259,14 +265,7 @@ function syncExpandedChanges(nextChanges) {
     [...expandedChanges.value].filter(key => nextKeys.has(key))
   )
 
-  nextKeys.forEach(key => {
-    if (!seenChangeKeys.value.has(key)) {
-      nextExpanded.add(key)
-    }
-  })
-
   expandedChanges.value = nextExpanded
-  seenChangeKeys.value = nextKeys
 }
 
 function isChangeExpanded(change) {
@@ -489,7 +488,13 @@ async function applySingleChange(change) {
 // Cancel upgrade for a single change
 async function cancelUpgrade(change) {
   // Confirm the action
-  const confirmed = confirm(`Are you sure you want to cancel the upgrade for ${getComponentTypeLabel(change.type)} "${change.id}"?\n\nThis will delete the .new file and all pending changes will be lost.`)
+  const confirmed = await confirmAction({
+    title: 'Discard pending change',
+    message: `Discard the pending update for ${getComponentTypeLabel(change.type)} "${change.id}"? This deletes its .new file.`,
+    confirmLabel: 'Discard change',
+    cancelLabel: 'Keep change',
+    tone: 'danger'
+  })
   if (!confirmed) {
     return
   }
@@ -636,7 +641,13 @@ async function cancelAllChanges() {
   if (!changes.value.length) return
   
   // Confirm the action
-  const confirmed = confirm(`Are you sure you want to cancel ALL pending changes?\n\nThis will delete all .new files and all pending changes will be lost.`)
+  const confirmed = await confirmAction({
+    title: 'Discard all pending changes',
+    message: 'All .new files and their pending changes will be deleted.',
+    confirmLabel: 'Discard all changes',
+    cancelLabel: 'Keep changes',
+    tone: 'danger'
+  })
   if (!confirmed) {
     return
   }

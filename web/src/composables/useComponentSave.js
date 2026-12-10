@@ -33,6 +33,8 @@ export function useComponentSave() {
       exitToViewMode = true // New option to control whether to exit to view mode
     } = options
     
+    if (saving.value) return false
+
     if (!componentType || !componentId) {
       saveError.value = 'Invalid component information'
       return false
@@ -100,11 +102,6 @@ export function useComponentSave() {
         dataCache.clearAll(`${cacheAction} component: ${componentType}:${componentId}`)
       }, 1500)
       
-      // Clear the prevent refetch flag after a delay
-      setTimeout(() => {
-        preventRefetch.value = false
-      }, 500)
-      
       return true
       
     } catch (error) {
@@ -113,6 +110,7 @@ export function useComponentSave() {
       $message?.error?.('Error: ' + saveError.value)
       return false
     } finally {
+      preventRefetch.value = false
       saving.value = false
     }
   }

@@ -1,651 +1,316 @@
 <template>
-  <div class="p-6 h-full w-full overflow-auto">
-    <div class="flex flex-col lg:flex-row justify-between items-start lg:items-center mb-6 gap-4">
-      <h2 class="text-2xl font-bold text-gray-900">Cluster Nodes</h2>
-      
-      <!-- Search and Filter Controls -->
-      <div class="flex flex-wrap items-center gap-4">
-        <!-- Version Filter -->
-        <div class="flex items-center space-x-2">
-          <label class="text-sm font-medium text-gray-700">Version Filter:</label>
-          <select
-            v-model="versionFilter"
-            class="px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent text-sm"
-          >
-            <option value="all">All Nodes</option>
-            <option value="mismatch">Version Mismatch</option>
-            <option value="match">Version Match</option>
-            <option value="unknown">Unknown Version</option>
-          </select>
+  <div class="workspace-page">
+    <div class="workspace-page-content cluster-page">
+      <header class="workspace-page-heading">
+        <h1 class="workspace-title">Cluster Nodes</h1>
+        <div class="workspace-page-actions">
+          <span class="workspace-caption" role="status">{{ loading ? 'Refreshing…' : updatedAt ? `Updated ${updatedAt}` : '' }}</span>
+          <button type="button" class="workspace-button" :disabled="loading" @click="refresh">Refresh</button>
         </div>
-        
-        <!-- Search Bar -->
-        <div class="relative max-w-md">
-          <div class="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
-            <svg class="h-5 w-5 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
-            </svg>
+      </header>
+
+      <p v-if="error" class="workspace-note" data-tone="error" role="alert">{{ error }}</p>
+
+      <dl class="cluster-overview" aria-label="Cluster overview">
+        <div>
+          <dt>Healthy nodes</dt>
+          <dd>{{ nodes.length ? healthyCount : '—' }} <small v-if="nodes.length">/ {{ nodes.length }}</small></dd>
+        </div>
+        <div>
+          <dt>Version mismatches</dt>
+          <dd :class="{ 'cluster-attention': mismatchCount }">{{ nodes.length ? mismatchCount : '—' }}</dd>
+        </div>
+        <div>
+          <dt>Leader version</dt>
+          <dd class="cluster-build">{{ leaderVersion || '—' }}</dd>
+        </div>
+      </dl>
+
+      <section aria-labelledby="node-list-heading">
+        <div class="cluster-toolbar">
+          <div class="flex items-baseline gap-2">
+            <h2 id="node-list-heading">Nodes</h2>
+            <span class="workspace-caption">{{ filteredNodes.length }} of {{ nodes.length }}</span>
           </div>
-          <input
-            v-model="searchQuery"
-            type="text"
-            placeholder="Search by IP address..."
-            class="w-full pl-10 pr-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-          />
-        </div>
-      </div>
-    </div>
-
-    <!-- Filter Summary -->
-    <div v-if="versionFilter !== 'all' || searchQuery" class="mb-4 p-3 bg-blue-50 border border-blue-200 rounded-lg">
-      <div class="flex items-center justify-between">
-        <div class="flex items-center space-x-2">
-          <svg class="w-4 h-4 text-blue-500" fill="currentColor" viewBox="0 0 20 20">
-            <path fill-rule="evenodd" d="M3 3a1 1 0 011-1h12a1 1 0 011 1v3a1 1 0 01-.293.707L12 11.414V15a1 1 0 01-.293.707l-2 2A1 1 0 018 17v-5.586L3.293 6.707A1 1 0 013 6V3z" clip-rule="evenodd" />
-          </svg>
-          <span class="text-sm font-medium text-blue-800">
-            Showing {{ filteredNodes.length }} of {{ processedNodes.length }} nodes
-          </span>
-        </div>
-        <button
-          @click="clearFilters"
-          class="text-sm text-blue-600 hover:text-blue-800 font-medium"
-        >
-          Clear filters
-        </button>
-      </div>
-      <div class="mt-1 text-xs text-blue-600 space-y-1">
-        <div v-if="versionFilter !== 'all'">
-          Version Filter: {{ getVersionFilterDescription() }}
-        </div>
-      </div>
-    </div>
-
-    <!-- Loading State -->
-    <div v-if="loading" class="flex justify-center items-center h-64">
-      <div class="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-500"></div>
-    </div>
-
-    <!-- Error State -->
-    <div v-else-if="error" class="text-center text-red-500 py-8">
-      <svg class="mx-auto h-12 w-12 text-red-400 mb-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-      </svg>
-      <p class="text-lg font-medium">{{ error }}</p>
-    </div>
-
-    <!-- Nodes List -->
-    <div v-else class="space-y-4">
-      <div 
-        v-for="node in filteredNodes" 
-        :key="node.id"
-        class="bg-white rounded-lg shadow-md border border-gray-200 overflow-hidden transition-all duration-200 hover:shadow-lg"
-        :class="{
-          'ring-2 ring-blue-500 border-blue-500': node.isLeader
-        }"
-      >
-        <!-- Main Node Info Row with horizontal scroll for wide content -->
-        <div class="px-6 py-4 overflow-x-auto">
-          <div class="flex items-center min-w-max space-x-6">
-            <!-- Left: Basic Info -->
-            <div class="flex items-center space-x-4 flex-shrink-0">
-              <!-- Role Badge -->
-              <span 
-                class="inline-flex items-center px-3 py-1 rounded-full text-sm font-medium w-20 justify-center"
-                :class="{
-                  'bg-blue-100 text-blue-800': node.isLeader,
-                  'bg-gray-100 text-gray-800': !node.isLeader
-                }"
-              >
-                <svg class="w-4 h-4 mr-1" fill="currentColor" viewBox="0 0 20 20">
-                  <path v-if="node.isLeader" d="M9.049 2.927c.3-.921 1.603-.921 1.902 0l1.07 3.292a1 1 0 00.95.69h3.462c.969 0 1.371 1.24.588 1.81l-2.8 2.034a1 1 0 00-.364 1.118l1.07 3.292c.3.921-.755 1.688-1.54 1.118l-2.8-2.034a1 1 0 00-1.175 0l-2.8 2.034c-.784.57-1.838-.197-1.539-1.118l1.07-3.292a1 1 0 00-.364-1.118L2.98 8.72c-.783-.57-.38-1.81.588-1.81h3.461a1 1 0 00.951-.69l1.07-3.292z" />
-                  <path v-else d="M10 12a2 2 0 100-4 2 2 0 000 4z M10 2a8 8 0 100 16 8 8 0 000-16zM8 10a2 2 0 114 0 2 2 0 01-4 0z" />
-                </svg>
-                {{ node.isLeader ? 'Leader' : 'Follower' }}
-              </span>
-              
-              <!-- Node Address & ID -->
-              <div class="w-36 flex-shrink-0">
-                <div class="text-lg font-semibold text-gray-900 truncate" :title="node.address">{{ node.address }}</div>
-                <div class="text-sm text-gray-500 truncate" :title="node.id">ID: {{ node.id }}</div>
-              </div>
-              
-              <!-- Status Indicator - Single dot with priority: Healthy > Version -->
-              <div class="flex items-center space-x-2 flex-shrink-0">
-                <div
-                  class="w-3 h-3 rounded-full"
-                  :class="getNodeStatusClass(node)"
-                  :title="getNodeStatusTitle(node)"
-                ></div>
-              </div>
-            </div>
-
-            <!-- Center: Message Metrics -->
-            <div class="flex items-center space-x-4 flex-shrink-0">
-              <!-- Input Messages -->
-              <div class="text-center w-16">
-                <div class="text-xs text-blue-600 font-medium mb-1">Input/d</div>
-                <div class="text-lg font-bold text-blue-800">
-                  {{ formatMessagesPerDay(node.metrics.inputMessages) }}
-                </div>
-              </div>
-              
-              <!-- Output Messages -->
-              <div class="text-center w-16">
-                <div class="text-xs text-green-600 font-medium mb-1">Output/d</div>
-                <div class="text-lg font-bold text-green-800">
-                  {{ formatMessagesPerDay(node.metrics.outputMessages) }}
-                </div>
-              </div>
-              
-              <!-- Version -->
-              <div class="text-center w-32">
-                <div class="text-xs text-purple-600 font-medium mb-1">Version</div>
-                <div 
-                  class="text-[10px] font-mono px-1 py-1 rounded text-center break-all leading-tight"
-                  :class="getVersionDisplayClass(node)"
-                  :title="getVersionTooltip(node)"
-                >
-                  {{ formatVersion(node.version) }}
-                </div>
-                <!-- Version Status Badge -->
-                <div v-if="getVersionStatus(node) !== 'match'" class="mt-1">
-                  <span 
-                    class="inline-block px-1 py-0.5 text-[8px] font-medium rounded"
-                    :class="{
-                      'bg-orange-100 text-orange-800': getVersionStatus(node) === 'mismatch',
-                      'bg-gray-100 text-gray-600': getVersionStatus(node) === 'unknown'
-                    }"
-                  >
-                    {{ getVersionStatus(node) === 'mismatch' ? 'MISMATCH' : 'UNKNOWN' }}
-                  </span>
-                </div>
-              </div>
-            </div>
-
-            <!-- Right: System Resources -->
-            <div class="flex items-center space-x-6 flex-shrink-0">
-              <!-- CPU Usage -->
-              <div class="text-center">
-                <div class="text-xs text-gray-600 font-medium mb-1">CPU</div>
-                <div class="flex items-center space-x-2">
-                  <div class="w-12 bg-gray-200 rounded-full h-2">
-                    <div 
-                      class="h-2 rounded-full transition-all duration-300"
-                      :class="getCPUBarColor(node.metrics.cpuPercent)"
-                      :style="{ width: `${Math.min(node.metrics.cpuPercent, 100)}%` }"
-                    ></div>
-                  </div>
-                  <span class="text-sm font-semibold min-w-max" :class="getLoadAwareCPUColor(node)">
-                    {{ node.metrics.cpuPercent.toFixed(1) }}%
-                  </span>
-                </div>
-              </div>
-
-              <!-- Memory Usage -->
-              <div class="text-center">
-                <div class="text-xs text-gray-600 font-medium mb-1">Memory</div>
-                <div class="flex items-center space-x-2">
-                  <div class="w-12 bg-gray-200 rounded-full h-2">
-                    <div 
-                      class="h-2 rounded-full transition-all duration-300"
-                      :class="getMemoryBarColor(node.metrics.memoryPercent)"
-                      :style="{ width: `${Math.min(node.metrics.memoryPercent, 100)}%` }"
-                    ></div>
-                  </div>
-                  <span class="text-sm font-semibold min-w-max" :class="getLoadAwareMemoryColor(node)">
-                    {{ node.metrics.memoryPercent.toFixed(1) }}%
-                  </span>
-                  <span class="text-[10px] px-1.5 py-0.5 bg-blue-50 text-blue-700 rounded whitespace-nowrap font-medium">
-                    ({{ node.metrics.memoryUsedMB.toFixed(0) }}MB)
-                  </span>
-                </div>
-              </div>
-              
-              <!-- Goroutines -->
-              <div class="text-center w-16">
-                <div class="text-xs text-gray-600 font-medium mb-1">Goroutines</div>
-                <div class="text-lg font-semibold text-gray-800">{{ node.metrics.goroutineCount }}</div>
-              </div>
-            </div>
-
-            <!-- Far Right: Last Seen -->
-            <div class="text-center flex-shrink-0 w-20">
-              <div class="text-xs text-gray-600 font-medium mb-1">Last Seen</div>
-              <span class="text-[10px] text-gray-500 leading-tight">
-                {{ formatTimeAgo(node.lastSeen) }}
-              </span>
-            </div>
+          <div class="cluster-filters">
+            <input v-model="searchQuery" type="search" class="workspace-field" aria-label="Search nodes" placeholder="Search address or ID">
+            <select v-model="versionFilter" class="workspace-field" aria-label="Version status">
+              <option value="all">All versions</option>
+              <option value="mismatch">Version mismatch</option>
+              <option value="match">Version match</option>
+              <option value="unknown">Unknown version</option>
+            </select>
+            <button v-if="searchQuery || versionFilter !== 'all'" type="button" class="workspace-button" @click="clearFilters">
+              Clear filters
+            </button>
           </div>
         </div>
-      </div>
-    </div>
 
-    <!-- Empty State -->
-    <div v-if="!loading && !error && filteredNodes.length === 0" class="flex-1 flex items-center justify-center text-gray-500">
-      {{ searchQuery ? 'No nodes match your search query' : 'No cluster nodes available' }}
+        <p v-if="!filteredNodes.length" class="workspace-panel workspace-empty">
+          {{ loading ? 'Loading nodes…' : nodes.length ? 'No nodes match these filters.' : 'No cluster nodes available.' }}
+        </p>
+
+        <div v-else class="cluster-node-grid">
+          <article v-for="node in filteredNodes" :key="node.id" class="workspace-panel cluster-node">
+            <header class="cluster-node-heading">
+              <div class="min-w-0">
+                <span class="node-role" :class="{ 'node-leader': node.isLeader }">{{ node.isLeader ? 'Leader' : 'Follower' }}</span>
+                <h3>{{ node.address }}</h3>
+                <p v-if="node.address !== node.id" class="workspace-caption node-id">{{ node.id }}</p>
+              </div>
+              <span class="workspace-badge" :data-tone="node.isHealthy ? 'success' : 'error'">
+                {{ node.isHealthy ? 'Healthy' : 'Unhealthy' }}
+              </span>
+            </header>
+
+            <dl class="cluster-node-metrics">
+              <div>
+                <dt>Events in today</dt>
+                <dd :title="node.traffic?.input_messages?.toLocaleString()">{{ formatCount(node.traffic?.input_messages ?? node.traffic?.INPUT_messages) }}</dd>
+              </div>
+              <div>
+                <dt>Events out today</dt>
+                <dd :title="node.traffic?.output_messages?.toLocaleString()">{{ formatCount(node.traffic?.output_messages ?? node.traffic?.OUTPUT_messages) }}</dd>
+              </div>
+              <div>
+                <dt>CPU</dt>
+                <dd :class="node.metrics?.cpu_percent > 60 ? getCPUColor(node.metrics.cpu_percent) : null">{{ formatUsage(node.metrics?.cpu_percent) }}</dd>
+              </div>
+              <div>
+                <dt>Memory</dt>
+                <dd :class="node.metrics?.memory_percent > 70 ? getMemoryColor(node.metrics.memory_percent) : null">
+                  {{ formatUsage(node.metrics?.memory_percent) }}
+                  <small v-if="Number.isFinite(node.metrics?.memory_used_mb)">{{ node.metrics.memory_used_mb.toFixed(0) }} MB</small>
+                </dd>
+              </div>
+              <div>
+                <dt>Goroutines</dt>
+                <dd>{{ formatCount(node.metrics?.goroutine_count) }}</dd>
+              </div>
+              <div>
+                <dt>Last seen</dt>
+                <dd>{{ node.lastSeen ? formatTimeAgo(node.lastSeen) : '—' }}</dd>
+              </div>
+            </dl>
+
+            <footer class="cluster-node-footer">
+              <span>Version <code v-if="node.version">{{ node.version }}</code><template v-else> unavailable</template></span>
+              <span v-if="node.versionStatus === 'mismatch'" class="workspace-badge" data-tone="warning">Version mismatch</span>
+              <span v-else-if="node.version && node.versionStatus === 'unknown'" class="workspace-caption">Version comparison unavailable</span>
+            </footer>
+          </article>
+        </div>
+      </section>
     </div>
   </div>
 </template>
 
 <script setup>
-import { ref, onMounted, onUnmounted, computed } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { hubApi } from '../api'
 import { useDataCacheStore } from '../stores/dataCache'
-import { formatMessagesPerDay, formatTimeAgo, getCPUColor, getCPUBarColor, getMemoryColor, getMemoryBarColor } from '../utils/common'
+import { formatMessagesPerDay, formatTimeAgo, getCPUColor, getMemoryColor } from '../utils/common'
 
-// Reactive state
-const searchQuery = ref('')
-const loading = ref(true)
-const error = ref(null)
-const clusterInfo = ref({})
-const nodeMessageData = ref({})
-const systemMetrics = ref({})
-const refreshInterval = ref(null)
-const versionFilter = ref('all') // New state for version filter
-
-// Data cache store
 const dataCache = useDataCacheStore()
+const searchQuery = ref('')
+const versionFilter = ref('all')
+const loading = ref(false)
+const error = ref('')
+const updatedAt = ref('')
+const clusterInfo = ref({})
+const nodeTraffic = ref({})
+const systemMetrics = ref({})
 
-// Computed properties
+function knownVersion(version) {
+  return version && version !== 'unknown' && version !== 'follower' ? version : ''
+}
+
+const clusterNodes = computed(() => {
+  const cluster = clusterInfo.value
+  const peers = Array.isArray(cluster.nodes) ? cluster.nodes.filter(node => node.id !== cluster.self_id) : []
+  if (!cluster.self_id) return peers
+  return [{
+    id: cluster.self_id,
+    address: cluster.self_address,
+    status: cluster.status,
+    is_healthy: true,
+    version: cluster.version
+  }, ...peers]
+})
+
+const leaderVersion = computed(() => knownVersion(clusterNodes.value.find(node => node.status === 'leader')?.version))
+
+const nodes = computed(() => clusterNodes.value.map(node => {
+  const version = knownVersion(node.version)
+  const versionStatus = !version || !leaderVersion.value ? 'unknown' : version === leaderVersion.value ? 'match' : 'mismatch'
+
+  return {
+    id: node.id,
+    address: node.address || node.id,
+    isLeader: node.status === 'leader',
+    isHealthy: !!node.is_healthy,
+    version,
+    versionStatus,
+    lastSeen: node.id === clusterInfo.value.self_id ? new Date() : node.last_seen ? new Date(node.last_seen * 1000) : null,
+    traffic: nodeTraffic.value[node.id],
+    metrics: systemMetrics.value[node.id]
+  }
+}).sort((a, b) => Number(b.isLeader) - Number(a.isLeader) || a.address.localeCompare(b.address)))
+
+const healthyCount = computed(() => nodes.value.filter(node => node.isHealthy).length)
+const mismatchCount = computed(() => nodes.value.filter(node => node.versionStatus === 'mismatch').length)
 const filteredNodes = computed(() => {
-  const nodes = processedNodes.value
-  if (versionFilter.value === 'all' && !searchQuery.value.trim()) {
-    return nodes
-  }
-  
-  const query = searchQuery.value.toLowerCase().trim()
-  const versionFilterValue = versionFilter.value
-  const leaderVersion = getLeaderVersion()
-  
-  return nodes.filter(node => {
-    const matchesSearch = !query || node.address.toLowerCase().includes(query) || node.id.toLowerCase().includes(query)
-    
-    // Check version filter
-    let matchesVersionFilter = true
-    if (versionFilterValue !== 'all') {
-      const versionStatus = getVersionStatus(node)
-      matchesVersionFilter = versionStatus === versionFilterValue
-    }
-    
-    return matchesSearch && matchesVersionFilter
-  })
+  const query = searchQuery.value.trim().toLowerCase()
+  return nodes.value.filter(node =>
+    (versionFilter.value === 'all' || node.versionStatus === versionFilter.value) &&
+    (!query || node.address.toLowerCase().includes(query) || node.id.toLowerCase().includes(query))
+  )
 })
-
-const processedNodes = computed(() => {
-  const nodes = []
-  
-  // Add current node (self)
-  if (clusterInfo.value.self_id) {
-    const selfNode = {
-      id: clusterInfo.value.self_id,
-      address: clusterInfo.value.self_address,
-      isLeader: clusterInfo.value.status === 'leader',
-      isHealthy: true,
-      lastSeen: new Date(),
-      version: clusterInfo.value.version || 'unknown',
-      metrics: getNodeMetrics(clusterInfo.value.self_id)
-    }
-    
-    nodes.push(selfNode)
-  }
-  
-  // Add other cluster nodes
-  if (clusterInfo.value.nodes && Array.isArray(clusterInfo.value.nodes)) {
-    clusterInfo.value.nodes.forEach(node => {
-      if (node.id !== clusterInfo.value.self_id) {
-        const processedNode = {
-          id: node.id,
-          address: node.address,
-          isLeader: node.status === 'leader',
-          isHealthy: node.is_healthy,
-          lastSeen: new Date(node.last_seen * 1000), // Convert Unix timestamp (seconds) to milliseconds
-          version: node.version || 'unknown',
-          metrics: getNodeMetrics(node.id)
-        }
-        
-        nodes.push(processedNode)
-      }
-    })
-  }
-  
-  // Sort nodes: leader first, then by address
-  return nodes.sort((a, b) => {
-    if (a.isLeader && !b.isLeader) return -1
-    if (!a.isLeader && b.isLeader) return 1
-    return a.address.localeCompare(b.address)
-  })
-})
-
-// Methods
-function getNodeMetrics(nodeId) {
-  const defaultMetrics = {
-    inputMessages: 0,
-    outputMessages: 0,
-    cpuPercent: 0,
-    memoryUsedMB: 0,
-    memoryPercent: 0,
-    goroutineCount: 0
-  }
-  
-  // Get real message data for this node
-  if (nodeMessageData.value && nodeMessageData.value[nodeId]) {
-    const nodeData = nodeMessageData.value[nodeId]
-    // Handle both uppercase and lowercase formats from backend
-    defaultMetrics.inputMessages = nodeData.input_messages || nodeData.INPUT_messages || 0
-    defaultMetrics.outputMessages = nodeData.output_messages || nodeData.OUTPUT_messages || 0
-  }
-  
-  // Get system metrics from cluster system metrics API
-  // Only show system metrics if we have data for this specific node
-  const nodeSystemMetrics = systemMetrics.value[nodeId]
-  if (nodeSystemMetrics) {
-    defaultMetrics.cpuPercent = nodeSystemMetrics.cpu_percent || 0
-    defaultMetrics.memoryUsedMB = nodeSystemMetrics.memory_used_mb || 0
-    defaultMetrics.memoryPercent = nodeSystemMetrics.memory_percent || 0
-    defaultMetrics.goroutineCount = nodeSystemMetrics.goroutine_count || 0
-  }
-  // If we don't have system metrics for this node, keep default values (0)
-  // This happens when accessing from follower nodes for other nodes
-  
-  return defaultMetrics
-}
-
-// Get node overall status class (single indicator)
-// Priority: Healthy > Version
-function getNodeStatusClass(node) {
-  // Priority 1: Check health status (most important)
-  if (!node.isHealthy) {
-    return 'bg-red-500'
-  }
-  
-  // Priority 2: Check version status
-  const versionStatus = getVersionStatus(node)
-  if (versionStatus === 'mismatch') {
-    return 'bg-orange-500'
-  }
-  
-  // All good
-  return 'bg-green-500'
-}
-
-// Get node overall status title (tooltip)
-function getNodeStatusTitle(node) {
-  // Priority 1: Check health status
-  if (!node.isHealthy) {
-    return 'Unhealthy - Node is experiencing issues'
-  }
-  
-  // Priority 2: Check version status
-  const versionStatus = getVersionStatus(node)
-  if (versionStatus === 'mismatch') {
-    const leaderVersion = getLeaderVersion()
-    return `Version Mismatch - Node: ${node.version}, Leader: ${leaderVersion}`
-  }
-  
-  // All good
-  return 'Healthy - All systems operational'
-}
-
-// Version-related helper functions
-function formatVersion(version) {
-  if (!version || version === 'unknown') {
-    return 'N/A'
-  }
-  
-  // Return full version string
-  return version
-}
-
-function getVersionDisplayClass(node) {
-  const status = getVersionStatus(node)
-  
-  switch (status) {
-    case 'match':
-      return 'bg-green-100 text-green-800'
-    case 'mismatch':
-      return 'bg-orange-100 text-orange-800'
-    case 'unknown':
-    default:
-      return 'bg-gray-100 text-gray-600'
-  }
-}
-
-function getVersionTooltip(node) {
-  const status = getVersionStatus(node)
-  const leaderVersion = getLeaderVersion()
-  
-  if (status === 'unknown') {
-    return 'Version information not available'
-  }
-  
-  if (node.isLeader) {
-    return `Leader version: ${node.version}`
-  }
-  
-  if (status === 'match') {
-    return `Version: ${node.version} (up to date with leader)`
-  }
-  
-  if (status === 'mismatch') {
-    return `Version: ${node.version}\nLeader version: ${leaderVersion}\n⚠️ Configuration out of sync`
-  }
-  
-  return `Version: ${node.version}`
-}
-
-function getLeaderVersion() {
-  // Find leader node and return its version
-  const leaderNode = processedNodes.value.find(node => node.isLeader)
-  return leaderNode?.version || clusterInfo.value.version
-}
-
-function getVersionStatus(node) {
-  // Leader node is always considered as 'match' since it defines the version
-  if (node.isLeader) {
-    return 'match'
-  }
-  
-  // Check for unknown version
-  if (!node.version || node.version === 'unknown' || node.version === 'follower') {
-    return 'unknown'
-  }
-  
-  const leaderVersion = getLeaderVersion()
-  if (!leaderVersion || leaderVersion === 'unknown') {
-    return 'unknown'
-  }
-  
-  // Compare with leader version
-  if (node.version === leaderVersion) {
-    return 'match'
-  }
-  
-  return 'mismatch'
-}
-
-function getVersionFilterDescription() {
-  if (versionFilter.value === 'all') {
-    return 'All nodes'
-  }
-  if (versionFilter.value === 'mismatch') {
-    return 'Nodes with version mismatch'
-  }
-  if (versionFilter.value === 'match') {
-    return 'Nodes with version match'
-  }
-  if (versionFilter.value === 'unknown') {
-    return 'Nodes with unknown version'
-  }
-  return 'All nodes'
-}
 
 function clearFilters() {
   searchQuery.value = ''
   versionFilter.value = 'all'
 }
 
-function filterVersionMismatch() {
-  versionFilter.value = 'mismatch'
-  searchQuery.value = ''
+function formatCount(value) {
+  return Number.isFinite(value) ? formatMessagesPerDay(value) : '—'
 }
 
-function filterUnknownVersion() {
-  versionFilter.value = 'unknown'
-  searchQuery.value = ''
+function formatUsage(value) {
+  return Number.isFinite(value) ? `${value.toFixed(1)}%` : '—'
 }
 
-function getVersionMismatchCount() {
-  return processedNodes.value.filter(node => getVersionStatus(node) === 'mismatch').length
-}
-
-function getUnknownVersionCount() {
-  return processedNodes.value.filter(node => getVersionStatus(node) === 'unknown').length
-}
-
-function getLoadAwareCPUColor(node) {
-  const cpuPercent = node.metrics.cpuPercent || 0
-  return getCPUColor(cpuPercent)
-}
-
-function getLoadAwareMemoryColor(node) {
-  const memoryPercent = node.metrics.memoryPercent || 0
-  return getMemoryColor(memoryPercent)
-}
-
-async function fetchAllData() {
+async function refresh() {
+  if (loading.value) return
+  loading.value = true
+  error.value = ''
   try {
-    loading.value = true
-    error.value = null
-    
-    // Fetch cluster info using dataCache
-    const cluster = await dataCache.fetchClusterInfo(true) // Force refresh for real-time updates
+    const cluster = await dataCache.fetchClusterInfo(true)
+    if (!cluster?.self_id && !Array.isArray(cluster?.nodes)) throw new Error('Missing cluster response')
+    const [traffic, system, local] = await Promise.allSettled([
+      hubApi.getAllNodeDailyMessages(),
+      cluster.status === 'leader' ? dataCache.fetchSystemMetrics(true) : null,
+      hubApi.getCurrentSystemMetrics()
+    ])
+
     clusterInfo.value = cluster
-    
-    // Fetch node-level message data (only available from leader)
-    try {
-      const nodeMessagesResponse = await hubApi.getAllNodeDailyMessages()
-      // Response shape: { data: { nodeId: {...} }, ... }
-      nodeMessageData.value = (nodeMessagesResponse?.data) || {}
-    } catch (messageError) {
-      // console.warn('Failed to fetch node message data:', messageError)
-      // Node message data is only available from leader node
-      // console.info('Node message data is only available from leader node')
-    }
-    
-    // Initialize system metrics object
-    systemMetrics.value = {}
-    
-    // Fetch system metrics for all nodes (leader returns full data, follower may get 400)
-    try {
-      const systemResponse = await dataCache.fetchSystemMetrics(true) // Force refresh
-      if (systemResponse && systemResponse.metrics) {
-        // Leader path: aggregated metrics for all nodes
-        systemMetrics.value = systemResponse.metrics
-      }
-    } catch (systemError) {
-      // console.warn('Failed to fetch cluster system metrics:', systemError)
-      // This is expected for follower nodes - they can't access cluster system metrics
-    }
-    
-    // Always fetch current node's system metrics as fallback
-    try {
-      const metrics = await hubApi.getCurrentSystemMetrics()
-      // Extract current metrics from API response
-      if (metrics && metrics.current && cluster.self_id) {
-        systemMetrics.value[cluster.self_id] = metrics.current
-      }
-    } catch (metricsError) {
-      // console.warn(`Failed to fetch system metrics for current node:`, metricsError)
-    }
-    
-  } catch (err) {
-    console.error('Error fetching cluster data:', err)
-    error.value = 'Failed to load cluster information'
+    nodeTraffic.value = traffic.value?.data ?? {}
+    systemMetrics.value = { ...system.value?.metrics }
+    if (local.value?.current && cluster.self_id) systemMetrics.value[cluster.self_id] = local.value.current
+    updatedAt.value = new Date().toLocaleTimeString()
+  } catch (cause) {
+    console.error('Failed to load cluster information', cause)
+    error.value = nodes.value.length ? 'Refresh failed. Showing the last available nodes.' : 'Could not load cluster information.'
   } finally {
     loading.value = false
   }
 }
 
-// Use smart refresh system instead of fixed intervals
-// Lifecycle
-onMounted(() => {
-  fetchAllData()
-})
-
-// Smart refresh will handle automatic updates
-
-/*
-Version Filter Logic Summary:
-
-1. Version Status Classification:
-   - 'match': Node version matches leader version (or is leader node)
-   - 'mismatch': Node version differs from leader version
-   - 'unknown': Node version is unknown, 'follower', or empty
-
-2. Leader Node Handling:
-   - Leader node is always considered 'match' since it defines the version
-   - This prevents leader from showing as 'mismatch' when comparing with itself
-
-3. Version Filter Options:
-   - 'all': Show all nodes (default)
-   - 'mismatch': Show only nodes with version mismatch
-   - 'match': Show only nodes with matching versions
-   - 'unknown': Show only nodes with unknown versions
-
-4. Load Status Classification:
-   - 'normal': CPU ≤ 80% and Memory ≤ 85%
-   - 'high_cpu': CPU > 80%
-   - 'high_memory': Memory > 85%
-   - 'high_load': CPU > 80% or Memory > 85%
-   - 'critical': CPU > 90% or Memory > 90%
-
-5. Load Filter Options:
-   - 'all': Show all nodes (default)
-   - 'high_cpu': Show only nodes with high CPU usage (>80%)
-   - 'high_memory': Show only nodes with high memory usage (>85%)
-   - 'high_load': Show only nodes with high load (CPU>80% or Memory>85%)
-   - 'critical': Show only nodes with critical load (CPU>90% or Memory>90%)
-
-6. Visual Indicators:
-   - Version:
-     - Green background: Version matches
-     - Orange background: Version mismatch
-     - Gray background: Unknown version
-     - Orange dot: Version mismatch indicator
-     - Gray dot: Unknown version indicator
-   - Load:
-     - Red dot: Critical load indicator
-     - Yellow dot: High load indicator
-     - Red text: Critical CPU/Memory values
-     - Yellow text: High CPU/Memory values
-
-7. Quick Actions:
-   - Version Mismatch button: One-click filter for mismatched nodes
-   - Unknown Version button: One-click filter for unknown version nodes
-   - High Load button: One-click filter for high load nodes
-   - Critical Load button: One-click filter for critical load nodes
-   - Count display: Shows number of nodes in each category
-
-8. Combined Filtering:
-   - Version and Load filters can be used together
-   - Search query works with both filters
-   - All filters can be cleared with one button
-*/
+onMounted(refresh)
 </script>
 
 <style scoped>
-/* Add any custom styles here if needed */
-.animate-pulse {
-  animation: pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+.cluster-page { container-type: inline-size; }
+
+.cluster-overview {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1.25fr;
+  padding: 19px 23px;
+  border-radius: var(--workspace-radius);
+  color: #fff;
+  background: linear-gradient(110deg, #14263e, #1a3457);
 }
 
-@keyframes pulse {
-  0%, 100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: .5;
-  }
+.cluster-overview > div + div {
+  border-inline-start: 1px solid rgb(216 231 255 / 23%);
+  padding-inline-start: 16px;
 }
-</style> 
+
+.cluster-overview dt,
+.cluster-overview small {
+  color: #c6d5e8;
+  font-size: .78rem;
+  font-weight: 500;
+}
+
+.cluster-overview dd {
+  margin-top: 4px;
+  font-size: clamp(1.24rem, 4cqw, 1.8rem);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.cluster-overview .cluster-build { font-size: 1.2rem; overflow-wrap: anywhere; }
+.cluster-attention { color: #ffca91; }
+
+.cluster-toolbar,
+.cluster-filters,
+.cluster-node-heading,
+.cluster-node-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+}
+
+.cluster-toolbar { flex-wrap: wrap; margin-bottom: 12px; }
+.cluster-toolbar h2 { font-size: 1.04rem; font-weight: 680; }
+.cluster-filters { flex-wrap: wrap; }
+.cluster-filters .workspace-field { width: auto; max-width: 100%; min-height: 34px; }
+
+.cluster-node-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr));
+  gap: 14px;
+}
+
+.cluster-node { display: flex; flex-direction: column; }
+
+.cluster-node-heading { padding: 17px 18px 12px; align-items: flex-start; }
+.cluster-node-heading h3 { font-size: 1.14rem; font-weight: 700; overflow-wrap: anywhere; }
+.node-id { overflow-wrap: anywhere; }
+
+.node-role {
+  display: inline-block;
+  color: var(--workspace-muted);
+  font-size: .73rem;
+  font-weight: 650;
+}
+
+.node-leader { color: var(--workspace-link); }
+
+.cluster-node-metrics {
+  flex: 1;
+  align-content: start;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  padding: 14px 18px;
+  border-block: 1px solid var(--workspace-line);
+  background: var(--workspace-subtle);
+  font-variant-numeric: tabular-nums;
+}
+
+.cluster-node-metrics dt { color: var(--workspace-muted); font-size: .72rem; }
+.cluster-node-metrics dd { font-size: .92rem; font-weight: 650; }
+.cluster-node-metrics small { display: block; color: var(--workspace-muted); font-size: .69rem; font-weight: 400; }
+
+.cluster-node-footer {
+  min-height: 47px;
+  flex-wrap: wrap;
+  padding: 9px 18px;
+  color: var(--workspace-muted);
+  font-size: .77rem;
+}
+
+.cluster-node-footer code { color: var(--workspace-ink); overflow-wrap: anywhere; }
+
+@container (max-width: 520px) {
+  .cluster-overview { padding: 12px; }
+  .cluster-overview > div + div { padding-inline-start: 8px; }
+  .cluster-overview dt { font-size: .68rem; }
+  .cluster-overview .cluster-build { font-size: .91rem; }
+  .cluster-toolbar, .cluster-filters { align-items: flex-start; }
+  .cluster-filters input { flex: 1 1 120px; min-width: 0; }
+}
+</style>
