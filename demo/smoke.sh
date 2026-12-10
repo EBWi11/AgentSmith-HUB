@@ -26,8 +26,19 @@ request() {
         -H "token: $HUB_TOKEN" "$@"
 }
 
+wait_for_demo_start() {
+    local container_id exit_code
+    # A recreated demo-start can exit before Compose's wait finds it.
+    container_id=$("${compose[@]}" ps --all --quiet demo-start)
+    exit_code=$(docker wait "$container_id")
+    if [[ "$exit_code" != 0 ]]; then
+        echo "demo-start exited with code $exit_code" >&2
+        return 1
+    fi
+}
+
 "${compose[@]}" up -d --no-build
-"${compose[@]}" wait demo-start
+wait_for_demo_start
 request "http://127.0.0.1:$HUB_HTTP_PORT/" | grep -q 'type="module"'
 test "$(curl --noproxy '*' --silent --output /dev/null --write-out '%{http_code}' "$api/token-check")" = 401
 request "$api/token-check" | grep -q 'Authentication successful'
@@ -52,7 +63,7 @@ request -H 'Content-Type: application/json' \
     -d '{"project_id":"demo"}' "$api/stop-project" >/dev/null
 "${compose[@]}" down
 "${compose[@]}" up -d --no-build
-"${compose[@]}" wait demo-start
+wait_for_demo_start
 request "$api/outputs/.smoke-output" >/dev/null
 request "$api/projects/demo" | python3 -c 'import json,sys; assert json.load(sys.stdin)["status"] == "stopped"'
 test "$("${compose[@]}" exec -T kafka /opt/kafka/bin/kafka-get-offsets.sh \

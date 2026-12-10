@@ -633,9 +633,11 @@ In this setup, the agent has access to both knowledge (rules engine reference do
 Run this from a repository checkout with Docker Compose v2. Compose pulls the prebuilt HUB image, Redis and a single-node Kafka broker.
 
 ```bash
-docker compose up -d
-docker compose wait demo-start
+docker compose up -d &&
+  docker wait "$(docker compose ps -aq demo-start)"
 ```
+
+`docker wait` prints `0` when initialization succeeds.
 
 Open <http://127.0.0.1> and sign in with `demo-token`, or set `HUB_TOKEN` to use a different token. The first startup creates `hub-demo-logs` and `hub-demo-out`, seeds six events and starts the `demo` project. The project classifies SSH login messages and masks IPv4 addresses in the `message` field.
 

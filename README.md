@@ -268,11 +268,11 @@ CPU used is cgroup CPU-seconds divided by wall time against the 2 allocated CPUs
 From a repository checkout with Docker Compose v2, start Redis, Kafka and the prebuilt HUB image from GHCR.
 
 ```bash
-docker compose up -d
-docker compose wait demo-start
+docker compose up -d &&
+  docker wait "$(docker compose ps -aq demo-start)"
 ```
 
-Open <http://127.0.0.1> and sign in with `demo-token`, or the value you set in `HUB_TOKEN`. The first start creates both Kafka topics, seeds six events and starts the `demo` project. The project classifies events, masks IPv4 addresses in `message`, and prints the result.
+When `docker wait` prints `0`, open <http://127.0.0.1> and sign in with `demo-token`, or the value you set in `HUB_TOKEN`. The first start creates both Kafka topics, seeds six events and starts the `demo` project. The project classifies events, masks IPv4 addresses in `message`, and prints the result.
 
 ```bash
 docker compose logs hub
@@ -284,8 +284,8 @@ The UI, API and Kafka ports bind to loopback. Change their host ports with `HUB_
 The default HUB image uses `latest`. For repeatable deployments, set `HUB_IMAGE=ghcr.io/ebwi11/agentsmith-hub:<release-tag>` to a published version. If the package is private, sign in to `ghcr.io` with an account that can pull it. To build from your checkout, use the development override.
 
 ```bash
-docker compose -f compose.yaml -f compose.dev.yaml up -d --build
-docker compose -f compose.yaml -f compose.dev.yaml wait demo-start
+docker compose -f compose.yaml -f compose.dev.yaml up -d --build &&
+  docker wait "$(docker compose -f compose.yaml -f compose.dev.yaml ps -aq demo-start)"
 ```
 
 ## Deployment

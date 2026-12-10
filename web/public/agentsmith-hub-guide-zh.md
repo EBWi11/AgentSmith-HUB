@@ -632,9 +632,11 @@ timeout: 60s
 安装 Docker Compose v2 后，在仓库目录中运行。Compose 会拉取预构建的 HUB、Redis 和单节点 Kafka 镜像。
 
 ```bash
-docker compose up -d
-docker compose wait demo-start
+docker compose up -d &&
+  docker wait "$(docker compose ps -aq demo-start)"
 ```
+
+`docker wait` 输出 `0` 即表示初始化完成。
 
 打开 <http://127.0.0.1>，用 `demo-token` 登录，也可以通过 `HUB_TOKEN` 自定义 Token。首次启动会创建 `hub-demo-logs` 和 `hub-demo-out`，写入 6 条样例并启动 `demo` 项目。演示规则会分类 SSH 登录事件，并把 `message` 中的 IPv4 地址遮盖成 `[IP]`。
 
