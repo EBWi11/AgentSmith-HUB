@@ -88,9 +88,9 @@ const kinds = {
 }
 
 const arrowId = `${useId()}-connection-arrow`
+const verticalPadding = 64
 const canvas = ref(null)
 const width = ref(800)
-const height = computed(() => width.value < 480 ? 183 : 209)
 const hoveredNode = ref(null)
 const focusedNode = ref(null)
 
@@ -141,13 +141,24 @@ const rankedGraph = computed(() => {
   return graph
 })
 
+const height = computed(() => {
+  const narrow = width.value < 480
+  const minHeight = narrow ? 183 : 209
+  const maxHeight = narrow ? 340 : 420
+  const visibleProjects = props.graphs.filter(graph => graph.edges.length > 0).length
+  const projectHeight = minHeight + Math.max(0, visibleProjects - 8) * 12
+  // Reserve vertical space for the ranked layout, including dense individual projects.
+  const rankedHeight = verticalPadding + Math.ceil(rankedGraph.value.graph().height * .16)
+  return Math.min(maxHeight, Math.max(projectHeight, rankedHeight))
+})
+
 const layout = computed(() => {
   const graph = rankedGraph.value
   const { width: flowWidth, height: flowHeight } = graph.graph()
   const canvasWidth = width.value
   const canvasHeight = height.value
-  const scaleX = Math.min(2, canvasWidth * .86 / flowWidth)
-  const scaleY = Math.min(1.15, (canvasHeight - 64) / flowHeight)
+  const scaleX = canvasWidth * .9 / flowWidth
+  const scaleY = Math.min(1.15, (canvasHeight - verticalPadding) / flowHeight)
   const project = ({ x, y }) => {
     const centerX = (x - flowWidth / 2) * scaleX
     return {

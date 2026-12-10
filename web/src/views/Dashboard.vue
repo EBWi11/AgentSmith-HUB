@@ -925,9 +925,7 @@ onUnmounted(() => {
 .dashboard-content {
   display: grid;
   gap: 20px;
-  width: min(100%, 1460px);
-  margin-inline: auto;
-  padding: 26px clamp(14px, 3.1cqw, 42px) 36px;
+  padding: 26px clamp(14px, 2.2cqw, 36px) 36px;
 }
 
 .overview-header,
