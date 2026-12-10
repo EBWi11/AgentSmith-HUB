@@ -10,7 +10,7 @@ Detect intrusions, normalize and enrich security events, and send alerts to agen
 
 [Docker quick start](#quick-start-with-docker-compose) · [Documentation](#documentation) · [中文指南](docs/agentsmith-hub-guide-zh.md)
 
-![Dashboard](docs/png/Dashboard.png)
+![HUB overview with pipeline activity, cluster health, and project topology](docs/png/Dashboard.png)
 
 ---
 
@@ -44,7 +44,7 @@ INPUT (Kafka / SLS / ...) → RULESET / AGENT → RULESET / AGENT → OUTPUT (Ka
 
 Rulesets and agents can be freely chained within a **Project**, giving you full control over data flow and allowing you to mix “hard” rules with “soft” LLM judgement in the same stream:
 
-![ExampleProject](docs/png/ExampleProject.png)
+![Project editor preview with a ruleset, an agent, and two output branches](docs/png/ExampleProject.png)
 
 ### Core Components at a Glance
 
@@ -58,9 +58,9 @@ Rulesets and agents can be freely chained within a **Project**, giving you full 
 ### Web UI & API Highlights
 
 - **Visual rule and project editing**: Rich browser UI for editing rulesets with syntax help and validation, plus visual project orchestration to define `INPUT → RULESET / AGENT → OUTPUT` flows.
-- **One-click testing everywhere**: Built-in test runners for **Output**, **Ruleset**, **Plugin**, **Agent**, and **Project** components (including sample data capture), so you can validate changes before they hit real outputs.
-- **Operations, errors, and cluster view**: Dedicated views for error logs, operations history (project start/stop/restart, config changes, agent tool calls), and basic cluster status so you can see what is running where.
-- **Safe change management**: All edits go through temporary configs, diff & review, and then **Push Changes** to apply — the platform automatically figures out affected projects and restarts them safely.
+- **Component testing.** Test outputs, rulesets, plugins, agents, and projects in the console. Use a sample event to check the result before deploying a change.
+- **Project topology and logs.** On the overview, click a topology node to open its component, or click a plugin’s failure count to open its error logs for the same stats date. Operations History records project lifecycle events and configuration changes.
+- **Configuration review.** Component edits are staged as drafts. Review the diff in **Push Changes**, then apply it to update affected projects.
 - **HTTP API for automation**: JSON APIs mirror the UI capabilities (component CRUD, project lifecycle, testing), so you can integrate AgentSmith-HUB into CI/CD, internal portals, or automation scripts.
 
 ### Rules Engine in 60 Seconds
@@ -179,20 +179,22 @@ More built-in rulesets for additional data sources are on the roadmap. Contribut
 
 ## Features at a Glance
 
+These walkthroughs use anonymized configuration and sample events.
+
 <table>
 <tr>
 <td width="50%">
 
 **Rule Editing**
 
-![RuleEdit](docs/GIF/RuleEdit.gif)
+![Edit and verify a ruleset](docs/GIF/RuleEdit.gif)
 
 </td>
 <td width="50%">
 
 **Rule Testing**
 
-![RuleTest](docs/GIF/RuleTest.gif)
+![Test the SSH ruleset with a sample event and inspect the masked result](docs/GIF/RuleTest.gif)
 
 </td>
 </tr>
@@ -201,14 +203,14 @@ More built-in rulesets for additional data sources are on the roadmap. Contribut
 
 **Project Orchestration**
 
-![ProjectEdit](docs/GIF/ProjectEdit.gif)
+![Edit a project and see the topology update in its live preview](docs/GIF/ProjectEdit.gif)
 
 </td>
 <td>
 
 **Plugin Testing**
 
-![Plugintest](docs/GIF/Plugintest.gif)
+![Test the built-in Base64 decoding plugin](docs/GIF/Plugintest.gif)
 
 </td>
 </tr>
@@ -217,14 +219,14 @@ More built-in rulesets for additional data sources are on the roadmap. Contribut
 
 **Input Connection Check**
 
-![InputEditConnectCheck](docs/GIF/InputEditConnectCheck.gif)
+![Check a Kafka input connection from the configuration editor](docs/GIF/InputEditConnectCheck.gif)
 
 </td>
 <td>
 
 **Search**
 
-![Search](docs/GIF/Search.gif)
+![Find the Base64 plugin from the sidebar search](docs/GIF/Search.gif)
 
 </td>
 </tr>
@@ -233,14 +235,14 @@ More built-in rulesets for additional data sources are on the roadmap. Contribut
 
 **Error Logs & Operations History**
 
-![ErrlogOperations](docs/GIF/ErrlogOperations.gif)
+![Inspect a record in Error Logs and Operations History](docs/GIF/ErrlogOperations.gif)
 
 </td>
 <td width="50%">
 
 **Comment-to-memory learning loop**
 
-![Comment-to-memory](docs/png/Memory.png)
+![Write feedback for an agent run before updating its memory](docs/png/Memory.png)
 
 </td>
 </tr>

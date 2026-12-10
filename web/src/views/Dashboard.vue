@@ -162,11 +162,13 @@
         </div>
       </div>
 
+      <ProjectTopologyPanel :projects="orderedProjects" :loading="loading.projects" :loaded="projectsLoaded" />
+
       <div class="dashboard-grid workloads-grid" :class="{ 'workloads-grid-single': !llmAvailable }">
         <section class="workspace-panel" aria-labelledby="plugins-heading" :aria-busy="loading.stats">
           <div class="panel-heading">
             <h2 id="plugins-heading">Plugin calls</h2>
-            <RouterLink class="text-action" :to="{ name: 'ErrorLogs' }">Error logs</RouterLink>
+            <RouterLink class="text-action" :to="pluginErrorLogs()">Error logs</RouterLink>
           </div>
           <p v-if="lastUpdated" class="workload-summary">
             {{ pluginRows.length }} used today · {{ formatNumber(pluginStats.totalSuccess) }} successful
@@ -187,8 +189,15 @@
                   </RouterLink>
                 </th>
                 <td class="numeric" :title="plugin.total.toLocaleString()">{{ formatNumber(plugin.total) }}</td>
-                <td class="numeric" :class="{ 'failed-value': plugin.failure > 0 }" :title="plugin.failure.toLocaleString()">
-                  {{ formatNumber(plugin.failure) }}
+                <td class="numeric">
+                  <RouterLink
+                    v-if="plugin.failure > 0"
+                    class="failed-value"
+                    :to="pluginErrorLogs(plugin.name)"
+                    :aria-label="`${plugin.failure.toLocaleString()} failures for ${plugin.name}. View error logs.`"
+                    :title="plugin.failure.toLocaleString()"
+                  >{{ formatNumber(plugin.failure) }}</RouterLink>
+                  <span v-else>0</span>
                 </td>
               </tr>
             </tbody>
@@ -253,6 +262,7 @@ import { formatNumber, formatPercent, formatMessagesPerDay, formatLatencyMs } fr
 import { useDataCacheStore } from '../stores/dataCache'
 import { useDashboardSmartRefresh } from '../composables/useSmartRefresh'
 import ClusterNodeList from '../components/ClusterNodeList.vue'
+import ProjectTopologyPanel from '../components/Visualization/ProjectTopologyPanel.vue'
 
 // Data cache store
 const dataCache = useDataCacheStore()
@@ -381,11 +391,14 @@ function projectPriority(project) {
   return projectStatusOrder[project.status] ?? 6
 }
 
-const projectRows = computed(() => {
-  const projects = [...projectList.value].sort((a, b) =>
+const orderedProjects = computed(() =>
+  [...projectList.value].sort((a, b) =>
     projectPriority(a) - projectPriority(b) || a.id.localeCompare(b.id)
   )
-  const visibleProjects = showAllProjects.value ? projects : projects.slice(0, overviewRowLimit)
+)
+
+const projectRows = computed(() => {
+  const visibleProjects = showAllProjects.value ? orderedProjects.value : orderedProjects.value.slice(0, overviewRowLimit)
   return visibleProjects.map(project => ({ project, traffic: getProjectMessageStats(project.id) }))
 })
 
@@ -464,6 +477,20 @@ function hasClusterInconsistency(projectId) {
 
   // If there's more than one unique status, it's inconsistent
   return allStatuses.size > 1;
+}
+
+function updateProjectList(projects, mismatches) {
+  const previousProjects = new Map(projectList.value.map(project => [project.id, project]))
+  projectList.value = projects.map(project => {
+    const previous = previousProjects.get(project.id)
+    const sameConfig = previous && (previous.applied_raw ?? previous.raw) === (project.applied_raw ?? project.raw)
+    if (!sameConfig) lastProjectComponentRefreshAt.value = 0
+    return {
+      ...project,
+      components: sameConfig ? previous.components : null,
+      mismatch: mismatches ? mismatches.has(project.id) : hasClusterInconsistency(project.id)
+    }
+  })
 }
 
 // Load cluster consistency data in background
@@ -672,19 +699,28 @@ const visiblePlugins = computed(() =>
   showAllPlugins.value ? pluginRows.value : pluginRows.value.slice(0, overviewRowLimit)
 )
 
+function pluginErrorLogs(plugin) {
+  return {
+    name: 'ErrorLogs',
+    query: { source: 'plugin', date: pluginStatsData.value.date || 'today', plugin }
+  }
+}
+
 // Fast refresh for stats and numbers only - now uses caching
 async function refreshStats() {
   try {
     loading.stats = true
     
-    const [messages, plugins, agents, system, current] = await Promise.all([
+    const [messages, plugins, agents, system, current, projects] = await Promise.all([
       dataCache.fetchMessageStats(),
       dataCache.fetchPluginStats(),
       llmAvailable.value ? dataCache.fetchComponents('agents') : [],
       clusterInfo.value.status === 'leader' ? dataCache.fetchSystemMetrics() : null,
-      hubApi.getCurrentSystemMetrics().catch(() => null)
+      hubApi.getCurrentSystemMetrics().catch(() => null),
+      dataCache.fetchComponents('projects').catch(() => null)
     ])
 
+    if (Array.isArray(projects) && projectsLoaded.value) updateProjectList(projects)
     trafficRefreshFailed.value = !messages || Object.keys(messages).length === 0
     if (!trafficRefreshFailed.value) messageData.value = messages
     pluginStatsData.value = plugins || {}
@@ -766,11 +802,7 @@ async function fetchDashboardData() {
       }
     }
  
-    projectList.value = projectsResponse.map(project => ({
-      ...project,
-      components: null, // Filled by the project details request
-      mismatch: mismatchProjects.has(project.id)
-    }))
+    updateProjectList(projectsResponse, mismatchProjects)
 
     projectsLoaded.value = true
     clusterInfo.value = clusterResponse
@@ -1177,7 +1209,12 @@ onUnmounted(() => {
 .failed-value {
   color: #a42b41;
   font-weight: 650;
+  text-decoration: underline;
+  text-decoration-color: #d9a8b2;
+  text-underline-offset: 3px;
 }
+
+.failed-value:hover { text-decoration-color: currentColor; }
 
 .dashboard-empty {
   padding: 12px 18px 18px;

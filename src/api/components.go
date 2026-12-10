@@ -163,6 +163,10 @@ func getProjects(c echo.Context) error {
 			},
 		}
 
+		if hasTemp {
+			projectData["applied_raw"] = proj.Config.RawConfig
+		}
+
 		// Include path information
 		if proj.Config != nil && proj.Config.Path != "" {
 			projectData["path"] = proj.Config.Path

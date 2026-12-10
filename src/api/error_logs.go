@@ -35,6 +35,7 @@ type ErrorLogFilter struct {
 	StartTime   time.Time `json:"start_time"` // start time filter
 	EndTime     time.Time `json:"end_time"`   // end time filter
 	Keyword     string    `json:"keyword"`    // keyword search
+	Plugin      string    `json:"plugin"`     // exact plugin identifier
 	Limit       int       `json:"limit"`      // limit number of results
 	Offset      int       `json:"offset"`     // pagination offset
 }
@@ -114,6 +115,7 @@ func getUnifiedErrorLogs(filter ErrorLogFilter) ([]ErrorLogEntry, int, error) {
 		filter.StartTime,
 		filter.EndTime,
 		filter.Keyword,
+		filter.Plugin,
 		filter.Limit,
 		filter.Offset,
 	)
@@ -163,6 +165,7 @@ func getErrorLogs(c echo.Context) error {
 	filter.Source = c.QueryParam("source")
 	filter.NodeID = c.QueryParam("node_id")
 	filter.Keyword = c.QueryParam("keyword")
+	filter.Plugin = c.QueryParam("plugin")
 	// level: "error" = only ERROR/FATAL (default for Error Logs); "all" = all levels (for Agent Tools Logs)
 	filter.LevelFilter = c.QueryParam("level")
 	if filter.LevelFilter == "" {
@@ -181,12 +184,24 @@ func getErrorLogs(c echo.Context) error {
 		}
 	}
 
-	// Default to last 1 hour if no time filters provided
 	if filter.StartTime.IsZero() && filter.EndTime.IsZero() {
-		end := time.Now()
-		start := end.Add(-1 * time.Hour)
-		filter.StartTime = start
-		filter.EndTime = end
+		// Plugin statistics use the server's local calendar date.
+		date := c.QueryParam("date")
+		now := time.Now()
+		if date == "today" {
+			date = now.Format("2006-01-02")
+		}
+		if date != "" {
+			start, err := time.ParseInLocation("2006-01-02", date, now.Location())
+			if err != nil {
+				return c.JSON(http.StatusBadRequest, map[string]string{"error": "date must use YYYY-MM-DD format"})
+			}
+			filter.StartTime = start
+			filter.EndTime = start.AddDate(0, 0, 1).Add(-time.Nanosecond)
+		} else {
+			filter.StartTime = now.Add(-time.Hour)
+			filter.EndTime = now
+		}
 	}
 
 	// Parse pagination
@@ -218,7 +233,7 @@ func getErrorLogs(c echo.Context) error {
 	response := ErrorLogResponse{
 		Logs:       logs,
 		TotalCount: totalCount,
-		HasMore:    filter.Offset+filter.Limit < totalCount,
+		HasMore:    filter.Limit < totalCount-filter.Offset,
 	}
 
 	return c.JSON(http.StatusOK, response)

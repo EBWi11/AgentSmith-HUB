@@ -109,6 +109,7 @@ import CustomNode from './CustomNode.vue';
 import JsonViewer from '../JsonViewer.vue';
 import { hubApi } from '../../api';
 import { useDataCacheStore } from '../../stores/dataCache';
+import { parseProjectGraph } from '../../utils/projectGraph';
 
 const router = useRouter();
 const dataCache = useDataCacheStore();
@@ -479,53 +480,24 @@ const parseAndLayoutWorkflow = (rawProjectContent) => {
   }
 
   try {
-    const doc = yaml.load(rawProjectContent);
-    const content = doc.content || '';
-    const lines = content.trim().split('\n');
-    
-    const tempNodes = new Map();
-    const tempEdges = [];
-
-    lines.forEach((line, index) => {
-      if (!line.trim() || !line.includes('->')) return;
-      const parts = line.split('->');
-      if (parts.length !== 2) return;
-      
-      const fromId = parts[0].trim();
-      const toId = parts[1].trim();
-      
-      const addNode = (id) => {
-        if (id && !tempNodes.has(id)) {
-          const [type, ...nameParts] = id.split('.');
-          const name = nameParts.join('.') || type;
-          tempNodes.set(id, {
-            id: id,
-            type: 'custom',
-            data: { 
-              nodeType: type.toUpperCase(), 
-              nodeName: name,
-              componentId: name,
-              originalId: id,
-              projectNodeSequences: [] // Initialize empty array, will be populated by updateNodesWithMessages
-            }
-          });
-        }
-      };
-
-      addNode(fromId);
-      addNode(toId);
-      
-      tempEdges.push({ 
-        id: `e-${fromId}-${toId}-${index}`, 
-        source: fromId, 
-        target: toId,
-        type: 'default',
-        style: { stroke: '#9ca3af', strokeWidth: 1.2 },
-        markerEnd: { type: 'arrowclosed', color: '#9ca3af' }
-      });
-    });
-
-    const newNodes = Array.from(tempNodes.values());
+    const graph = parseProjectGraph(rawProjectContent);
+    const newNodes = graph.nodes.map(({ id, type, name }) => ({
+      id,
+      type: 'custom',
+      data: {
+        nodeType: type,
+        nodeName: name,
+        componentId: name,
+        originalId: id,
+        projectNodeSequences: []
+      }
+    }));
+    const tempEdges = graph.edges.map(edge => ({
+      ...edge,
+      type: 'default',
+      style: { stroke: '#9ca3af', strokeWidth: 1.2 },
+      markerEnd: { type: 'arrowclosed', color: '#9ca3af' }
+    }));
     
     const g = new dagre.graphlib.Graph();
     g.setDefaultEdgeLabel(() => ({}));

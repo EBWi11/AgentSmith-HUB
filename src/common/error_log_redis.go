@@ -124,7 +124,7 @@ func GetErrorLogsFromRedis(nodeID string, limit int, offset int) ([]ErrorLogEntr
 
 // GetErrorLogsFromRedisWithFilter retrieves error logs with server-side filtering.
 // levelFilter: "error" = only ERROR/FATAL (default for Error Logs); "all" = all levels (for Agent Tools Logs).
-func GetErrorLogsFromRedisWithFilter(nodeID string, source string, levelFilter string, startTime, endTime time.Time, keyword string, limit int, offset int) ([]ErrorLogEntry, int, error) {
+func GetErrorLogsFromRedisWithFilter(nodeID string, source string, levelFilter string, startTime, endTime time.Time, keyword, plugin string, limit int, offset int) ([]ErrorLogEntry, int, error) {
 	if rdb == nil {
 		return nil, 0, fmt.Errorf("Redis client not initialized")
 	}
@@ -196,6 +196,16 @@ func GetErrorLogsFromRedisWithFilter(nodeID string, source string, levelFilter s
 			continue
 		}
 
+		if plugin != "" {
+			pluginName, _ := entry.Details["plugin"].(string)
+			if pluginName == "" {
+				pluginName, _ = entry.Details["name"].(string)
+			}
+			if entry.Source != "plugin" || pluginName != plugin {
+				continue
+			}
+		}
+
 		// Level filter: "error" means only ERROR/FATAL (Error Logs API). "all" means no filter (Agent Tools Logs).
 		if strings.TrimSpace(strings.ToLower(levelFilter)) != "all" {
 			level := strings.ToUpper(strings.TrimSpace(entry.Level))
@@ -236,16 +246,11 @@ func GetErrorLogsFromRedisWithFilter(nodeID string, source string, levelFilter s
 	})
 
 	// Apply pagination
-	start := offset
-	end := offset + limit
-	if start >= len(filteredEntries) {
+	if offset >= totalCount {
 		return []ErrorLogEntry{}, totalCount, nil
 	}
-	if end > len(filteredEntries) {
-		end = len(filteredEntries)
-	}
-
-	return filteredEntries[start:end], totalCount, nil
+	end := offset + min(limit, totalCount-offset)
+	return filteredEntries[offset:end], totalCount, nil
 }
 
 // getErrorLogsFromKey retrieves error logs from a specific Redis key

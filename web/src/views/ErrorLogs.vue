@@ -37,7 +37,7 @@
         <!-- Source Filter -->
         <div>
           <label for="errors-source" class="block text-sm font-medium text-gray-700 mb-1">Source</label>
-          <select id="errors-source" v-model="filters.source" @change="applyFilters" class="filter-select">
+          <select id="errors-source" v-model="filters.source" @change="handleSourceChange" class="filter-select">
             <option value="all">All Sources</option>
             <option value="hub">Hub</option>
             <option value="plugin">Plugin</option>
@@ -62,6 +62,7 @@
         <div>
           <label for="errors-timeRange" class="block text-sm font-medium text-gray-700 mb-1">Time Range</label>
           <select id="errors-timeRange" v-model="filters.timeRange" @change="handleTimeRangeChange" class="filter-select">
+            <option v-if="filters.statsDate" value="stats-date">{{ filters.statsDate === 'today' ? 'Today' : filters.statsDate }}</option>
             <option value="1h">Last Hour</option>
             <option value="6h">Last 6 Hours</option>
             <option value="12h">Last 12 Hours</option>
@@ -83,6 +84,11 @@
             class="filter-input w-full"
           >
         </div>
+      </div>
+
+      <div v-if="filters.plugin" class="plugin-filter">
+        <span>Plugin <strong>{{ filters.plugin }}</strong></span>
+        <button type="button" aria-label="Clear plugin filter" @click="clearPluginFilter">×</button>
       </div>
 
       <!-- Custom Date Range (shown when custom is selected) -->
@@ -235,13 +241,16 @@
 
 <script setup>
 import LogRecordButton from '../components/LogRecordButton.vue'
-import { ref, shallowRef, reactive, onMounted, inject, computed } from 'vue'
+import { ref, shallowRef, reactive, onMounted, inject, computed, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { hubApi } from '@/api'
 import { debounce } from '../utils/performance'
 import { useDataCacheStore } from '../stores/dataCache'
 
 // Inject global message service
 const $message = inject('$message')
+const route = useRoute()
+const router = useRouter()
 
 // Reactive state
 const loading = ref(false)
@@ -263,6 +272,8 @@ const filters = reactive({
   nodeId: 'all',
   timeRange: '1h',
   keyword: '',
+  plugin: '',
+  statsDate: '',
   startDate: '',
   endDate: ''
 })
@@ -366,7 +377,7 @@ function getRelativeRangeDates() {
 }
 
 function handleTimeRangeChange() {
-  if (filters.timeRange !== 'custom') {
+  if (filters.timeRange !== 'custom' && filters.timeRange !== 'stats-date') {
     const { startTime, endTime } = getRelativeRangeDates()
     filters.startDate = toLocalISOString(startTime)
     filters.endDate = toLocalISOString(endTime)
@@ -377,6 +388,8 @@ function handleTimeRangeChange() {
 
 const getTimeRangeParams = () => {
   const params = {}
+
+  if (filters.timeRange === 'stats-date') return { date: filters.statsDate }
 
   // For preset ranges, always calculate relative to "now" at request time.
   // This prevents stale windows after long page sessions or manual refreshes.
@@ -407,14 +420,16 @@ const buildApiParams = () => {
   if (filters.source !== 'all') params.source = filters.source
   if (filters.nodeId !== 'all') params.node_id = filters.nodeId
   if (filters.keyword) params.keyword = filters.keyword
+  if (filters.plugin) params.plugin = filters.plugin
 
   Object.assign(params, getTimeRangeParams())
 
   return params
 }
 
-// API functions
+let requestVersion = 0
 const fetchErrorLogs = async () => {
+  const version = ++requestVersion
   loading.value = true
   error.value = null
 
@@ -424,6 +439,7 @@ const fetchErrorLogs = async () => {
     // Use unified error logs endpoint - always call /error-logs
     // The backend will handle cluster aggregation automatically
     const response = await hubApi.getErrorLogs(params)
+    if (version !== requestVersion) return
     
     logs.value = (response.logs || []).map(enrichErrorLog)
     totalCount.value = response.total_count || 0
@@ -432,6 +448,7 @@ const fetchErrorLogs = async () => {
     // This prevents the dropdown from losing options when filtering
 
   } catch (err) {
+    if (version !== requestVersion) return
     error.value = err.message
     
     // Check if this is a follower node access error
@@ -441,7 +458,7 @@ const fetchErrorLogs = async () => {
     
     $message?.error?.('Failed to fetch error logs: ' + err.message)
   } finally {
-    loading.value = false
+    if (version === requestVersion) loading.value = false
   }
 }
 
@@ -499,6 +516,20 @@ const applyFilters = async () => {
   currentPage.value = 1
   expandedLogs.value.clear()
   await fetchErrorLogs()
+}
+
+function handleSourceChange() {
+  const source = filters.source === 'all' ? undefined : filters.source
+  const plugin = source === 'plugin' ? route.query.plugin : undefined
+  if (source === route.query.source && plugin === route.query.plugin) {
+    applyFilters()
+    return
+  }
+  router.replace({ query: { ...route.query, source, plugin } })
+}
+
+function clearPluginFilter() {
+  router.replace({ query: { ...route.query, plugin: undefined } })
 }
 
 const debouncedSearch = debounce(() => {
@@ -573,18 +604,59 @@ const exportLogs = () => {
   URL.revokeObjectURL(url)
 }
 
-// Lifecycle
+watch(
+  [() => route.query.source, () => route.query.plugin, () => route.query.date],
+  ([source, plugin, date], previous) => {
+    if (!previous.length || source !== previous[0]) {
+      filters.source = ['hub', 'plugin', 'agent'].includes(source) ? source : 'all'
+    }
+    filters.plugin = filters.source === 'plugin' && typeof plugin === 'string' ? plugin : ''
+    if (!previous.length || date !== previous[2]) {
+      filters.statsDate = typeof date === 'string' && (date === 'today' || /^\d{4}-\d{2}-\d{2}$/.test(date)) ? date : ''
+      filters.timeRange = filters.statsDate ? 'stats-date' : '1h'
+      setDefaultTimeRange()
+    }
+    applyFilters()
+  },
+  { immediate: true }
+)
+
 onMounted(async () => {
-  setDefaultTimeRange()
   try {
     clusterInfo.value = await dataCache.fetchClusterInfo()
   } catch {}
   await fetchAvailableNodes()
-  await fetchErrorLogs()
 })
 </script>
 
 <style scoped>
+.plugin-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 2px 5px 2px 9px;
+  border: 1px solid var(--workspace-line);
+  border-radius: 6px;
+  color: var(--workspace-muted);
+  background: var(--workspace-subtle);
+  font-size: .78rem;
+  overflow-wrap: anywhere;
+}
+
+.plugin-filter strong { color: var(--workspace-ink); font-weight: 650; }
+
+.plugin-filter button {
+  display: grid;
+  width: 24px;
+  min-height: 24px;
+  place-items: center;
+  border-radius: 4px;
+  font-size: 1rem;
+}
+
+.plugin-filter button:hover { background: var(--workspace-line); }
+
 .filter-select {
   background: var(--workspace-surface);
   @apply block w-full px-3 py-2 border border-slate-300 rounded-lg text-sm;
