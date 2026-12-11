@@ -188,7 +188,8 @@ func (a *Agent) runWorker(stop <-chan struct{}, upstream <-chan map[string]inter
 
 func (a *Agent) processAndForward(stop <-chan struct{}, msg map[string]interface{}) {
 	if msg == nil {
-		logger.Error("Agent received nil message, skipping", "agent", a.Id)
+		logger.Error("Agent received nil message, skipping", "agent", a.Id,
+			"project_id", a.ProjectID, "project_node_sequence", a.ProjectNodeSequence)
 		return
 	}
 
@@ -246,6 +247,9 @@ func (a *Agent) processAndForward(stop <-chan struct{}, msg map[string]interface
 		Error:               errStr,
 	}); err != nil {
 		logger.Warn("Unable to persist agent run", "agent", a.Id, "run_id", runID, "error", err)
+	} else if errStr != "" && a.testPipeline == nil {
+		logger.Error("Agent run failed", "agent", a.Id, "run_id", runID, "error", errStr,
+			"project_id", a.ProjectID, "project_node_sequence", a.ProjectNodeSequence)
 	}
 
 	if a.sampler != nil {

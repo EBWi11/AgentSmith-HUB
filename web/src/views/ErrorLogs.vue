@@ -40,6 +40,7 @@
           <label for="errors-source" class="block text-sm font-medium text-gray-700 mb-1">Source</label>
           <select id="errors-source" v-model="filters.source" @change="handleSourceChange" class="filter-select">
             <option value="all">All Sources</option>
+              <option value="other">All except Plugin</option>
             <option value="hub">Hub</option>
             <option value="plugin">Plugin</option>
             <option value="agent">Agent Tools</option>
@@ -105,6 +106,11 @@
       <div v-if="filters.runId" class="plugin-filter">
         <span>Run <strong>{{ filters.runId }}</strong></span>
         <button type="button" aria-label="Clear run filter" @click="clearRunFilter">×</button>
+      </div>
+
+      <div v-if="filters.project" class="plugin-filter">
+        <span>Project <strong>{{ filters.project }}</strong></span>
+        <button type="button" aria-label="Clear project filter" @click="clearProjectFilter">×</button>
       </div>
 
       <!-- Custom Date Range (shown when custom is selected) -->
@@ -260,6 +266,7 @@ const filters = reactive({
   timeRange: '1h',
   keyword: '',
   plugin: '',
+  project: '',
   statsDate: '',
   startDate: '',
   endDate: ''
@@ -336,7 +343,7 @@ function enrichErrorLog(log) {
       ['Agent', details?.agent],
       ['Tool', details?.tool],
       ['Duration', details?.duration_ms != null ? details.duration_ms + ' ms' : null],
-      ['Project', details?.project],
+      ['Project', details?.project_id ?? details?.project],
       ['Project node sequence', details?.project_node_sequence],
       ['Ruleset', details?.ruleset],
       ['Rule', rule]
@@ -435,6 +442,7 @@ const buildApiParams = () => {
   if (filters.nodeId !== 'all') params.node_id = filters.nodeId
   if (filters.keyword) params.keyword = filters.keyword
   if (filters.plugin) params.plugin = filters.plugin
+  if (filters.project) params.project = filters.project
   if (filters.runId) params.run_id = filters.runId
 
   Object.assign(params, getTimeRangeParams())
@@ -519,6 +527,10 @@ function clearRunFilter() {
   router.replace({ query: { ...route.query, run_id: undefined } })
 }
 
+function clearProjectFilter() {
+  router.replace({ query: { ...route.query, project: undefined } })
+}
+
 const debouncedSearch = debounce(() => {
   applyFilters()
 }, 500)
@@ -558,12 +570,13 @@ const exportLogs = () => {
 }
 
 watch(
-  [() => route.query.source, () => route.query.plugin, () => route.query.date, () => route.query.run_id, () => route.query.level],
-  ([source, plugin, date, runId, level], previous) => {
+  [() => route.query.source, () => route.query.plugin, () => route.query.date, () => route.query.run_id, () => route.query.level, () => route.query.project],
+  ([source, plugin, date, runId, level, project], previous) => {
     if (!previous.length || source !== previous[0]) {
-      filters.source = ['hub', 'plugin', 'agent'].includes(source) ? source : 'all'
+      filters.source = ['hub', 'plugin', 'agent', 'other'].includes(source) ? source : 'all'
     }
     filters.plugin = filters.source === 'plugin' && typeof plugin === 'string' ? plugin : ''
+    filters.project = typeof project === 'string' ? project : ''
     filters.runId = filters.source === 'agent' && typeof runId === 'string' ? runId : ''
     if (!previous.length || level !== previous[4]) {
       filters.level = ['warn', 'all'].includes(level) ? level : 'error'

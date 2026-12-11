@@ -279,7 +279,8 @@ func (in *Input) parseWithGrok(data map[string]interface{}) map[string]interface
 func (in *Input) SetStatus(status common.Status, err error) {
 	if err != nil {
 		in.Err = err
-		logger.Error("Input status changed with error", "input", in.Id, "status", status, "error", err)
+		logger.Error("Input status changed with error", "input", in.Id, "status", status, "error", err,
+			"project_node_sequence", in.ProjectNodeSequence)
 	}
 	in.Status = status
 	t := time.Now()

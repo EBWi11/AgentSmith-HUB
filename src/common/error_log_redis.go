@@ -25,6 +25,17 @@ type ErrorLogEntry struct {
 	Details   map[string]interface{} `json:"details,omitempty"`
 }
 
+type ErrorLogFilter struct {
+	NodeID, Source, Level, Keyword, Plugin, RunID, Project string
+	StartTime, EndTime                                     time.Time
+	Limit, Offset                                          int
+}
+
+type ErrorLogSummary struct {
+	OtherFailures   int            `json:"other_failures"`
+	ProjectFailures map[string]int `json:"project_failures"`
+}
+
 const (
 	errorLogPrefix     = "cluster:error_logs:"
 	agentToolLogPrefix = "cluster:agent_tool_logs:"
@@ -59,7 +70,7 @@ func WriteErrorLogToRedis(entry ErrorLogEntry) error {
 func errorLogKeys(nodeID, source string) ([]string, error) {
 	keys := make([]string, 0)
 	for _, prefix := range []string{errorLogPrefix, agentToolLogPrefix} {
-		if prefix == agentToolLogPrefix && source != "" && source != "all" && source != "agent" {
+		if prefix == agentToolLogPrefix && source != "" && source != "all" && source != "other" && source != "agent" {
 			continue
 		}
 		if nodeID != "" && nodeID != "all" {
@@ -105,66 +116,111 @@ func GetErrorLogsFromRedis(nodeID string, limit, offset int) ([]ErrorLogEntry, e
 }
 
 // GetErrorLogsFromRedisWithFilter filters retained logs before applying pagination.
-func GetErrorLogsFromRedisWithFilter(nodeID, source, levelFilter string, startTime, endTime time.Time, keyword, plugin, runID string, limit, offset int) ([]ErrorLogEntry, int, error) {
-	if rdb == nil {
-		return nil, 0, fmt.Errorf("Redis client not initialized")
+func GetErrorLogsFromRedisWithFilter(filter ErrorLogFilter, projectsBySequence map[string][]string) ([]ErrorLogEntry, int, error) {
+	if filter.StartTime.IsZero() && filter.EndTime.IsZero() && filter.RunID == "" {
+		filter.EndTime = time.Now()
+		filter.StartTime = filter.EndTime.Add(-time.Hour)
 	}
-	if startTime.IsZero() && endTime.IsZero() && runID == "" {
-		endTime = time.Now()
-		startTime = endTime.Add(-time.Hour)
-	}
-
-	keys, err := errorLogKeys(nodeID, source)
+	filter.Keyword = strings.ToLower(strings.TrimSpace(filter.Keyword))
+	matches := make([]ErrorLogEntry, 0)
+	err := visitErrorLogs(filter, func(entry ErrorLogEntry) {
+		if filter.Project == "" || slices.Contains(entry.projectIDs(projectsBySequence), filter.Project) {
+			matches = append(matches, entry)
+		}
+	})
 	if err != nil {
 		return nil, 0, err
 	}
-	keyword = strings.ToLower(strings.TrimSpace(keyword))
-	matches := make([]ErrorLogEntry, 0)
-	for _, key := range keys {
-		entries, err := getErrorLogsFromKey(key, errorLogMaxEntries, 0)
-		if err != nil {
-			return nil, 0, err
-		}
-		for _, entry := range entries {
-			if source != "" && source != "all" && source != entry.Source {
-				continue
-			}
-			if !startTime.IsZero() && entry.Timestamp.Before(startTime) ||
-				!endTime.IsZero() && entry.Timestamp.After(endTime) {
-				continue
-			}
-			if !matchesLogLevel(entry.Level, levelFilter) {
-				continue
-			}
-			if plugin != "" {
-				name, _ := entry.Details["plugin"].(string)
-				if name == "" {
-					name, _ = entry.Details["name"].(string)
-				}
-				if entry.Source != "plugin" || name != plugin {
-					continue
-				}
-			}
-			entryRunID, _ := entry.Details["run_id"].(string)
-			if runID != "" && (entry.Source != "agent" || entryRunID != runID) {
-				continue
-			}
-			if keyword != "" && !entry.matchesKeyword(keyword) {
-				continue
-			}
-			matches = append(matches, entry)
-		}
-	}
-
 	sort.SliceStable(matches, func(i, j int) bool {
 		return matches[i].Timestamp.After(matches[j].Timestamp)
 	})
 	total := len(matches)
-	offset = max(offset, 0)
-	if offset >= total || limit <= 0 {
+	offset := max(filter.Offset, 0)
+	if offset >= total || filter.Limit <= 0 {
 		return []ErrorLogEntry{}, total, nil
 	}
-	return matches[offset : offset+min(limit, total-offset)], total, nil
+	return matches[offset : offset+min(filter.Limit, total-offset)], total, nil
+}
+
+// SummarizeErrorLogs counts the same retained error records that can be opened in the log view.
+func SummarizeErrorLogs(nodeID string, start, end time.Time, projectsBySequence map[string][]string) (ErrorLogSummary, error) {
+	summary := ErrorLogSummary{ProjectFailures: make(map[string]int)}
+	err := visitErrorLogs(ErrorLogFilter{NodeID: nodeID, StartTime: start, EndTime: end}, func(entry ErrorLogEntry) {
+		if entry.Source != "plugin" {
+			summary.OtherFailures++
+		}
+		for _, project := range entry.projectIDs(projectsBySequence) {
+			summary.ProjectFailures[project]++
+		}
+	})
+	return summary, err
+}
+
+func (entry ErrorLogEntry) projectIDs(projectsBySequence map[string][]string) []string {
+	if project, _ := entry.Details["project_id"].(string); project != "" {
+		return []string{project}
+	}
+	// Legacy SLS logs use "project" for the remote destination.
+	if project, _ := entry.Details["project"].(string); project != "" && entry.Details["logstore"] == nil {
+		return []string{project}
+	}
+	sequence, _ := entry.Details["project_node_sequence"].(string)
+	return projectsBySequence[sequence]
+}
+
+func visitErrorLogs(filter ErrorLogFilter, visit func(ErrorLogEntry)) error {
+	if rdb == nil {
+		return fmt.Errorf("Redis client not initialized")
+	}
+	keys, err := errorLogKeys(filter.NodeID, filter.Source)
+	if err != nil {
+		return err
+	}
+	for _, key := range keys {
+		entries, err := getErrorLogsFromKey(key, errorLogMaxEntries, 0)
+		if err != nil {
+			return err
+		}
+		for _, entry := range entries {
+			switch filter.Source {
+			case "", "all":
+			case "other":
+				if entry.Source == "plugin" {
+					continue
+				}
+			default:
+				if filter.Source != entry.Source {
+					continue
+				}
+			}
+			if !filter.StartTime.IsZero() && entry.Timestamp.Before(filter.StartTime) ||
+				!filter.EndTime.IsZero() && entry.Timestamp.After(filter.EndTime) {
+				continue
+			}
+			if !matchesLogLevel(entry.Level, filter.Level) {
+				continue
+			}
+			if filter.Plugin != "" {
+				name, _ := entry.Details["plugin"].(string)
+				if name == "" {
+					name, _ = entry.Details["name"].(string)
+				}
+				if entry.Source != "plugin" || name != filter.Plugin {
+					continue
+				}
+			}
+			entryRunID, _ := entry.Details["run_id"].(string)
+			if filter.RunID != "" && (entry.Source != "agent" || entryRunID != filter.RunID) {
+				continue
+			}
+			if filter.Keyword != "" && !entry.matchesKeyword(filter.Keyword) {
+				continue
+			}
+			visit(entry)
+		}
+	}
+
+	return nil
 }
 
 func matchesLogLevel(level, filter string) bool {

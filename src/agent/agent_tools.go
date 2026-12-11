@@ -7,6 +7,11 @@ import (
 	"fmt"
 )
 
+// PluginToolCount returns the number of plugin tools resolved for the agent.
+func (a *Agent) PluginToolCount() int {
+	return len(a.toolDefs)
+}
+
 func buildPluginToolDefinitions(toolsConfig interface{}) []ToolDefinition {
 	var defs []ToolDefinition
 

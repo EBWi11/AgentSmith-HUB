@@ -2049,7 +2049,8 @@ func newRuleset(path, raw, id, pns string, testing bool) (*Ruleset, error) {
 func (r *Ruleset) SetStatus(status common.Status, err error) {
 	if err != nil {
 		r.Err = err
-		logger.Error("Ruleset status changed with error", "ruleset", r.RulesetID, "status", status, "error", err)
+		logger.Error("Ruleset status changed with error", "ruleset", r.RulesetID, "status", status, "error", err,
+			"project_node_sequence", r.ProjectNodeSequence)
 	}
 	r.Status = status
 	t := time.Now()

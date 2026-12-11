@@ -166,6 +166,7 @@ func ServerStart(listener string) error {
 
 	// Error log endpoints - REQUIRE AUTH
 	auth.GET("/error-logs", getErrorLogs)
+	auth.GET("/error-logs/summary", getErrorLogSummary)
 	auth.GET("/error-logs/nodes", getErrorLogNodes)
 	auth.GET("/cluster-error-logs", getClusterErrorLogs)
 

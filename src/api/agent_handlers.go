@@ -62,6 +62,8 @@ func getAgents(c echo.Context) error {
 			"daily_call_count":     dailyCalls,
 			"daily_avg_latency_ms": dailyAvgMs,
 			"skills":               a.Config.Skills,
+			"tool_count":           a.PluginToolCount(),
+			"concurrency":          max(1, a.Config.Concurrency),
 		}
 
 		if a.Status == common.StatusError && a.Err != nil {

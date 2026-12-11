@@ -399,7 +399,8 @@ func newOutput(path, raw, id string, testing bool) (*Output, error) {
 func (out *Output) SetStatus(status common.Status, err error) {
 	if err != nil {
 		out.Err = err
-		logger.Error("Output status changed with error", "output", out.Id, "status", status, "error", err)
+		logger.Error("Output status changed with error", "output", out.Id, "status", status, "error", err,
+			"project_node_sequence", out.ProjectNodeSequence)
 	}
 	out.Status = status
 	t := time.Now()

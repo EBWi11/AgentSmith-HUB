@@ -37,6 +37,8 @@ export const useDataCacheStore = defineStore('dataCache', {
     
     // Plugin statistics cache - Store as Map with LRU mechanism
     pluginStats: new Map(),
+
+    errorLogSummary: { data: null, timestamp: 0, loading: false },
     
     // Available plugins cache (moved from Vuex)
     availablePlugins: {
@@ -477,6 +479,10 @@ export const useDataCacheStore = defineStore('dataCache', {
       return requestPromise
     },
     
+    async fetchErrorLogSummary() {
+      return this.fetchWithCache('errorLogSummary', () => hubApi.getErrorLogSummary(), 60000)
+    },
+
     // Get cluster information
     async fetchClusterInfo(forceRefresh = false) {
       return this.fetchWithCache(
@@ -749,6 +755,7 @@ export const useDataCacheStore = defineStore('dataCache', {
       // Clear other cache
       this.clearCache('systemMetrics')
       this.clearCache('messageStats')
+      this.clearCache('errorLogSummary')
       this.clearCache('clusterInfo')
       this.clearCache('clusterProjectStates')
       this.clearCache('pendingChanges')
@@ -1095,4 +1102,4 @@ export const useDataCacheStore = defineStore('dataCache', {
       }
     }
   }
-}) 
+})

@@ -3,6 +3,7 @@ package api
 import (
 	"AgentSmith-HUB/common"
 	"AgentSmith-HUB/logger"
+	"AgentSmith-HUB/project"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -29,20 +30,6 @@ type ErrorLogEntry struct {
 	File        string                 `json:"file,omitempty"`
 	Function    string                 `json:"function,omitempty"`
 	Details     map[string]interface{} `json:"details,omitempty"`
-}
-
-// ErrorLogFilter represents filter parameters for error logs
-type ErrorLogFilter struct {
-	Source      string    `json:"source"`     // "hub", "plugin", "agent", or "all"
-	LevelFilter string    `json:"level"`      // "error" = only ERROR/FATAL (default); "all" = all levels
-	NodeID      string    `json:"node_id"`    // specific node or "all"
-	StartTime   time.Time `json:"start_time"` // start time filter
-	EndTime     time.Time `json:"end_time"`   // end time filter
-	Keyword     string    `json:"keyword"`    // keyword search
-	Plugin      string    `json:"plugin"`     // exact plugin identifier
-	RunID       string    `json:"run_id"`
-	Limit       int       `json:"limit"`  // limit number of results
-	Offset      int       `json:"offset"` // pagination offset
 }
 
 // ErrorLogResponse represents the response for error log queries
@@ -99,20 +86,12 @@ func parseRFC3339Time(raw string) (time.Time, bool) {
 }
 
 // getUnifiedErrorLogs gets retained structured logs from Redis.
-func getUnifiedErrorLogs(filter ErrorLogFilter) ([]ErrorLogEntry, int, error) {
-	// Use the new common package function with server-side filtering
-	logs, totalCount, err := common.GetErrorLogsFromRedisWithFilter(
-		filter.NodeID,
-		filter.Source,
-		filter.LevelFilter,
-		filter.StartTime,
-		filter.EndTime,
-		filter.Keyword,
-		filter.Plugin,
-		filter.RunID,
-		filter.Limit,
-		filter.Offset,
-	)
+func getUnifiedErrorLogs(filter common.ErrorLogFilter) ([]ErrorLogEntry, int, error) {
+	var projectsBySequence map[string][]string
+	if filter.Project != "" {
+		projectsBySequence = logProjectsBySequence()
+	}
+	logs, totalCount, err := common.GetErrorLogsFromRedisWithFilter(filter, projectsBySequence)
 	if err != nil {
 		return nil, 0, fmt.Errorf("failed to get error logs from Redis: %w", err)
 	}
@@ -156,7 +135,7 @@ func getUnifiedErrorLogs(filter ErrorLogFilter) ([]ErrorLogEntry, int, error) {
 
 // getErrorLogs handles GET /error-logs - unified endpoint for all nodes
 func getErrorLogs(c echo.Context) error {
-	var filter ErrorLogFilter
+	var filter common.ErrorLogFilter
 
 	// Parse query parameters
 	filter.Source = c.QueryParam("source")
@@ -164,7 +143,8 @@ func getErrorLogs(c echo.Context) error {
 	filter.Keyword = c.QueryParam("keyword")
 	filter.Plugin = c.QueryParam("plugin")
 	filter.RunID = c.QueryParam("run_id")
-	filter.LevelFilter = strings.ToLower(strings.TrimSpace(c.QueryParam("level")))
+	filter.Project = c.QueryParam("project")
+	filter.Level = strings.ToLower(strings.TrimSpace(c.QueryParam("level")))
 
 	// Parse time filters
 	if startTime := c.QueryParam("start_time"); startTime != "" {
@@ -179,22 +159,12 @@ func getErrorLogs(c echo.Context) error {
 	}
 
 	if filter.StartTime.IsZero() && filter.EndTime.IsZero() {
-		// Plugin statistics use the server's local calendar date.
-		date := c.QueryParam("date")
-		now := time.Now()
-		if date == "today" {
-			date = now.Format("2006-01-02")
-		}
-		if date != "" {
-			start, err := time.ParseInLocation("2006-01-02", date, now.Location())
+		if date := c.QueryParam("date"); date != "" {
+			start, end, err := logDayRange(date)
 			if err != nil {
 				return c.JSON(http.StatusBadRequest, map[string]string{"error": "date must use YYYY-MM-DD format"})
 			}
-			filter.StartTime = start
-			filter.EndTime = start.AddDate(0, 0, 1).Add(-time.Nanosecond)
-		} else if filter.RunID == "" {
-			filter.StartTime = now.Add(-time.Hour)
-			filter.EndTime = now
+			filter.StartTime, filter.EndTime = start, end
 		}
 	}
 
@@ -216,6 +186,51 @@ func getErrorLogs(c echo.Context) error {
 	}
 
 	return c.JSON(http.StatusOK, response)
+}
+
+// Use the server's calendar day, as the plugin statistics do.
+func logDayRange(date string) (start, end time.Time, err error) {
+	now := time.Now()
+	if date == "" || date == "today" {
+		date = now.Format(time.DateOnly)
+	}
+	start, err = time.ParseInLocation(time.DateOnly, date, now.Location())
+	return start, start.AddDate(0, 0, 1).Add(-time.Nanosecond), err
+}
+
+func logProjectsBySequence() map[string][]string {
+	projectsBySequence := make(map[string][]string)
+	project.ForEachProject(func(id string, p *project.Project) bool {
+		if p == nil || p.Testing {
+			return true
+		}
+		sequences := make(map[string]struct{})
+		for _, node := range p.BackUpFlowNodes {
+			sequences[node.FromPNS] = struct{}{}
+			sequences[node.ToPNS] = struct{}{}
+		}
+		delete(sequences, "")
+		for sequence := range sequences {
+			projectsBySequence[sequence] = append(projectsBySequence[sequence], id)
+		}
+		return true
+	})
+	return projectsBySequence
+}
+
+func getErrorLogSummary(c echo.Context) error {
+	start, end, err := logDayRange(c.QueryParam("date"))
+	if err != nil {
+		return c.JSON(http.StatusBadRequest, map[string]string{"error": "date must use YYYY-MM-DD format"})
+	}
+	summary, err := common.SummarizeErrorLogs(c.QueryParam("node_id"), start, end, logProjectsBySequence())
+	if err != nil {
+		return c.JSON(http.StatusInternalServerError, map[string]string{"error": "Failed to summarize error logs"})
+	}
+	return c.JSON(http.StatusOK, struct {
+		Date string `json:"date"`
+		common.ErrorLogSummary
+	}{start.Format(time.DateOnly), summary})
 }
 
 func logPagination(c echo.Context) (limit, offset int) {

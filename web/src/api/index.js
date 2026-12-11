@@ -1293,6 +1293,11 @@ export const hubApi = {
   },
 
   // Error log endpoints
+  async getErrorLogSummary() {
+    const response = await api.get('/error-logs/summary');
+    return response.data;
+  },
+
   async getErrorLogs(params = {}) {
     try {
       const response = await api.get('/error-logs', { params });

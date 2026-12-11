@@ -48,7 +48,25 @@
           <div :class="{ 'traffic-warning': pluginStats.totalFailure > 0 }">
             <dt>Plugin failures</dt>
             <dd :title="lastUpdated ? pluginStats.totalFailure.toLocaleString() : undefined">
-              {{ lastUpdated ? formatNumber(pluginStats.totalFailure) : '—' }}
+              <RouterLink
+                v-if="lastUpdated && pluginStats.totalFailure > 0"
+                class="metric-link"
+                :to="pluginErrorLogs()"
+                :aria-label="`${pluginStats.totalFailure.toLocaleString()} plugin failures. View error logs.`"
+              >{{ formatNumber(pluginStats.totalFailure) }}</RouterLink>
+              <template v-else>{{ lastUpdated ? '0' : '—' }}</template>
+            </dd>
+          </div>
+          <div :class="{ 'traffic-warning': failureSummary?.other_failures > 0 }">
+            <dt title="Recorded errors from HUB and Agent tools">Other failures</dt>
+            <dd :title="failureSummary?.other_failures.toLocaleString()">
+              <RouterLink
+                v-if="failureSummary"
+                class="metric-link"
+                :to="failureLogs({ source: 'other' })"
+                :aria-label="`${failureSummary.other_failures.toLocaleString()} other failures. View error logs.`"
+              >{{ formatNumber(failureSummary.other_failures) }}</RouterLink>
+              <template v-else>—</template>
             </dd>
           </div>
         </dl>
@@ -68,7 +86,7 @@
             <colgroup>
               <col class="project-column">
               <col class="status-column">
-              <col span="2">
+              <col span="3">
               <col class="components-column">
             </colgroup>
             <thead>
@@ -77,11 +95,12 @@
                 <th scope="col" class="project-status-cell">Status</th>
                 <th scope="col" class="numeric">In today</th>
                 <th scope="col" class="numeric">Out today</th>
+                <th scope="col" class="numeric" title="Recorded project errors today">Failed</th>
                 <th scope="col" class="numeric project-components-cell">Components</th>
               </tr>
             </thead>
             <tbody>
-              <tr v-for="{ project, traffic } in projectRows" :key="project.id">
+              <tr v-for="{ project, traffic, failures } in projectRows" :key="project.id">
                 <th scope="row">
                   <RouterLink class="row-link" :title="project.id" :to="{ name: 'ProjectDetail', params: { id: project.id } }">
                     {{ project.id }}
@@ -100,6 +119,16 @@
                 </td>
                 <td class="numeric" :title="hasMessageData ? traffic.output.toLocaleString() : undefined">
                   {{ hasMessageData ? formatMessagesPerDay(traffic.output) : '—' }}
+                </td>
+                <td class="numeric">
+                  <RouterLink
+                    v-if="failures > 0"
+                    class="failed-value"
+                    :to="failureLogs({ project: project.id })"
+                    :aria-label="`${failures.toLocaleString()} failures for ${project.id}. View error logs.`"
+                    :title="failures.toLocaleString()"
+                  >{{ formatNumber(failures) }}</RouterLink>
+                  <span v-else>{{ failures ?? '—' }}</span>
                 </td>
                 <td class="numeric project-components-cell">{{ project.components ?? '—' }}</td>
               </tr>
@@ -244,6 +273,12 @@
                     <span class="status-badge" :data-status="agent.status">{{ agent.status || 'Unknown' }}</span>
                     <span v-if="agent.model" :title="agent.model">{{ agent.model }}</span>
                     <span v-if="agent.skills?.length">{{ agent.skills.length }} {{ agent.skills.length === 1 ? 'skill' : 'skills' }}</span>
+                    <span v-if="agent.tool_count != null" class="agent-setting" title="Enabled plugin tools">
+                      {{ agent.tool_count }} {{ agent.tool_count === 1 ? 'tool' : 'tools' }}
+                    </span>
+                    <span v-if="agent.concurrency != null" class="agent-setting" title="Configured concurrent events per Agent node">
+                      Concurrency {{ agent.concurrency }}
+                    </span>
                   </div>
                 </th>
                 <td class="numeric">{{ formatNumber(agent.daily_call_count || 0) }}</td>
@@ -289,6 +324,7 @@ const systemData = ref({})
 const pendingChanges = ref([])
 const localChanges = ref([])
 const pluginStatsData = ref({})
+const failureSummary = ref(null)
 const agentList = ref([])
 const lastUpdated = ref('')
 const projectsLoaded = ref(false)
@@ -403,10 +439,15 @@ const orderedProjects = computed(() =>
 )
 
 const projectTraffic = computed(() => messageData.value.data?.project_breakdown ?? messageData.value.project_breakdown ?? {})
+const projectFailures = computed(() => new Map(Object.entries(failureSummary.value?.project_failures ?? {})))
 
 const projectRows = computed(() => {
   const visibleProjects = showAllProjects.value ? orderedProjects.value : orderedProjects.value.slice(0, overviewRowLimit)
-  return visibleProjects.map(project => ({ project, traffic: getProjectMessageStats(project.id) }))
+  return visibleProjects.map(project => ({
+    project,
+    traffic: getProjectMessageStats(project.id),
+    failures: failureSummary.value ? (projectFailures.value.get(project.id) ?? 0) : null
+  }))
 })
 
 // Hub total statistics (all projects, not just running) - uses aggregated cluster data
@@ -713,24 +754,33 @@ function pluginErrorLogs(plugin) {
   }
 }
 
+function failureLogs(filters) {
+  return {
+    name: 'ErrorLogs',
+    query: { date: failureSummary.value.date, ...filters }
+  }
+}
+
 // Fast refresh for stats and numbers only - now uses caching
 async function refreshStats() {
   try {
     loading.stats = true
     
-    const [messages, plugins, agents, system, current, projects] = await Promise.all([
+    const [messages, plugins, agents, system, current, projects, summary] = await Promise.all([
       dataCache.fetchMessageStats(),
       dataCache.fetchPluginStats(),
       llmAvailable.value ? dataCache.fetchComponents('agents') : [],
       clusterInfo.value.status === 'leader' ? dataCache.fetchSystemMetrics() : null,
       hubApi.getCurrentSystemMetrics().catch(() => null),
-      dataCache.fetchComponents('projects').catch(() => null)
+      dataCache.fetchComponents('projects').catch(() => null),
+      dataCache.fetchErrorLogSummary().catch(() => null)
     ])
 
     if (Array.isArray(projects) && projectsLoaded.value) updateProjectList(projects)
     trafficRefreshFailed.value = !messages || Object.keys(messages).length === 0
     if (!trafficRefreshFailed.value) messageData.value = messages
     pluginStatsData.value = plugins || {}
+    if (summary?.project_failures) failureSummary.value = summary
     agentList.value = agents || []
 
     // The cluster endpoint wraps per-node metrics. Older responses may provide
@@ -995,6 +1045,8 @@ onUnmounted(() => {
   font-variant-numeric: tabular-nums;
 }
 
+.traffic-metrics { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+
 .traffic-metrics > div + div {
   border-inline-start: 1px solid rgb(216 231 255 / 23%);
   padding-inline-start: 20px;
@@ -1016,6 +1068,15 @@ onUnmounted(() => {
 .traffic-warning dd {
   color: #ffca91;
 }
+
+.metric-link {
+  color: inherit;
+  text-decoration: underline;
+  text-decoration-color: rgb(255 255 255 / 42%);
+  text-underline-offset: .14em;
+}
+
+.metric-link:hover { text-decoration-color: currentColor; }
 
 .dashboard-grid {
   display: grid;
@@ -1058,9 +1119,9 @@ onUnmounted(() => {
   table-layout: fixed;
 }
 
-.project-column { width: 35%; }
-.status-column { width: 23%; }
-.components-column { width: 19%; }
+.project-column { width: 31%; }
+.status-column { width: 17%; }
+.components-column { width: 16%; }
 
 .plugin-table :is(th, td):first-child { width: 62%; }
 .agent-table :is(th, td):first-child { width: 58%; }
@@ -1211,6 +1272,8 @@ onUnmounted(() => {
   overflow-wrap: anywhere;
 }
 
+.agent-setting { white-space: nowrap; }
+
 .failed-value {
   color: #a42b41;
   font-weight: 650;
@@ -1243,10 +1306,10 @@ onUnmounted(() => {
   .operations-column { grid-template-columns: minmax(0, 1fr); }
   .traffic-panel { padding: 14px; }
   .traffic-header { align-items: baseline; margin-bottom: 12px; }
-  .traffic-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .traffic-metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
   .traffic-metrics > div + div { padding-inline-start: 12px; }
-  .traffic-metrics > div:nth-child(3) { border: 0; padding-inline-start: 0; }
-  .project-table .project-column { width: 52%; }
+  .traffic-metrics > div:nth-child(4) { border: 0; padding-inline-start: 0; }
+  .project-table .project-column { width: 43%; }
   .project-table :is(.project-status-cell, .project-components-cell, .status-column, .components-column) { display: none; }
   .mobile-project-status { display: block; margin-top: 4px; }
   .workspace-table :is(th, td) { padding-inline: 6px; }
