@@ -1,9 +1,12 @@
 import * as monaco from 'monaco-editor/esm/vs/editor/editor.api';
 import 'monaco-editor/esm/vs/language/json/monaco.contribution';
-import 'monaco-editor/esm/vs/basic-languages/xml/xml.contribution';
+import { configureEditorLanguages } from './editor/languageConfig';
 import 'monaco-editor/esm/vs/editor/contrib/suggest/browser/suggestController.js';
 import 'monaco-editor/esm/vs/editor/contrib/snippet/browser/snippetController2.js';
 import 'monaco-editor/esm/vs/editor/contrib/find/browser/findController.js';
+import 'monaco-editor/esm/vs/editor/contrib/comment/browser/comment.js';
+import 'monaco-editor/esm/vs/editor/contrib/contextmenu/browser/contextmenu.js';
+import 'monaco-editor/esm/vs/editor/contrib/parameterHints/browser/parameterHints.js';
 import editorWorker from 'monaco-editor/esm/vs/editor/editor.worker?worker';
 import jsonWorker from 'monaco-editor/esm/vs/language/json/json.worker?worker';
 
@@ -17,29 +20,17 @@ self.MonacoEnvironment = {
   }
 };
 
-// 注册YAML语言
-monaco.languages.register({ id: 'yaml' });
-monaco.languages.setMonarchTokensProvider('yaml', {
-  tokenizer: {
-    root: [
-      [/^[\t ]*[A-Za-z_\-0-9]+:/, 'keyword'],
-      [/^[\t ]*-/, 'keyword'],
-      [/".*?"/, 'string'],
-      [/'.*?'/, 'string'],
-      [/\d+/, 'number'],
-      [/\btrue\b|\bfalse\b|\bnull\b/, 'keyword'],
-      [/#.*$/, 'comment'],
-    ]
-  }
-});
-
-// 注册GO语言
-monaco.languages.register({ id: 'go' });
+// HUB supplies its own YAML and Ruleset XML tokenizers and completions.
+monaco.languages.register({ id: 'yaml', extensions: ['.yaml', '.yml'] });
+monaco.languages.register({ id: 'xml', extensions: ['.xml'] });
+monaco.languages.register({ id: 'go', extensions: ['.go'] });
 monaco.languages.setMonarchTokensProvider('go', {
   tokenizer: {
     root: [
       [/\/\/.*$/, 'comment'],
       [/\/\*/, 'comment', '@comment'],
+      [/`/, 'string', '@rawString'],
+      [/[{}()[\]]/, '@brackets'],
       [/"(?:\\.|[^"\\])*"/, 'string'],
       [/'(?:\\.|[^'\\])*'/, 'string'],
       [/\b(?:func|package|import|const|var|type|struct|interface|map|chan|go|defer|if|else|switch|case|for|range|return|break|continue|fallthrough|select|default)\b/, 'keyword'],
@@ -48,6 +39,10 @@ monaco.languages.setMonarchTokensProvider('go', {
       [/\d+/, 'number'],
       [/[A-Z][a-zA-Z0-9_]*/, 'type.identifier'],
       [/[a-z][a-zA-Z0-9_]*/, 'identifier'],
+    ],
+    rawString: [
+      [/[^`]+/, 'string'],
+      [/`/, 'string', '@pop'],
     ],
     comment: [
       [/[^/*]+/, 'comment'],
@@ -58,19 +53,6 @@ monaco.languages.setMonarchTokensProvider('go', {
   }
 });
 
-// 注册XML语言的额外功能
-monaco.languages.setLanguageConfiguration('xml', {
-  autoClosingPairs: [
-    { open: '<', close: '>' },
-    { open: '"', close: '"' },
-    { open: "'", close: "'" }
-  ],
-  brackets: [
-    ['<', '>']
-  ],
-  comments: {
-    blockComment: ['<!--', '-->']
-  }
-});
+configureEditorLanguages(monaco.languages);
 
-export default monaco; 
+export default monaco;

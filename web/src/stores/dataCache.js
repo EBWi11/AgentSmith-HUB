@@ -863,9 +863,11 @@ export const useDataCacheStore = defineStore('dataCache', {
       // Create a Promise for the fetcher and store it in the map to deduplicate
       const requestPromise = (async () => {
         // Create cache entry if not exists
-        let cacheEntry = this.rulesetFields.get(rulesetId) || { data: { fieldKeys: [], sampleCount: 0 }, timestamp: 0, loading: false }
+        if (!this.rulesetFields.has(rulesetId)) {
+          this.rulesetFields.set(rulesetId, { data: { fieldKeys: [], sampleCount: 0 }, timestamp: 0, loading: false })
+        }
+        const cacheEntry = this.rulesetFields.get(rulesetId)
         cacheEntry.loading = true
-        this.rulesetFields.set(rulesetId, cacheEntry)
         
         try {
           const data = await hubApi.getRulesetFields(rulesetId)
