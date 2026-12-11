@@ -105,7 +105,7 @@ func TestPluginChangeIncludesProjectsUsingAgentTools(t *testing.T) {
 		}},
 	})
 
-	agentIDs := getAgentsUsingPlugin(pluginID, true)
+	agentIDs := GetAgentsUsingPlugin(pluginID)
 	affected := getProjectsUsingAgents(agentIDs, func(string, *Project) bool { return true })
 	if len(affected) != 1 || affected[0] != projectID {
 		t.Fatalf("expected project %q to be affected, got %v", projectID, affected)

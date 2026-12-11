@@ -5,6 +5,8 @@ import (
 	"AgentSmith-HUB/common"
 	"AgentSmith-HUB/project"
 	"net/http"
+	"slices"
+	"sort"
 	"strings"
 
 	"github.com/labstack/echo/v4"
@@ -21,131 +23,66 @@ func getFeatures(c echo.Context) error {
 	})
 }
 
-// GetComponentUsage returns usage information for a component
+type componentUsage struct {
+	Type                string        `json:"type"`
+	ID                  string        `json:"id"`
+	Name                string        `json:"name"`
+	Status              common.Status `json:"status"`
+	ProjectNodeSequence string        `json:"project_node_sequence"`
+}
+
+// GetComponentUsage returns references in applied projects across all runtime states.
 func GetComponentUsage(c echo.Context) error {
 	componentType := c.Param("type")
 	id := c.Param("id")
 
-	usage := make([]map[string]interface{}, 0)
-
-	// Enhanced implementation - check usage based on component type and ProjectNodeSequence
-	// This ensures we only show projects that are actually using specific component instances
-	switch componentType {
-	case "rulesets":
-		// Check which projects use this ruleset (need to iterate through ProjectNodeSequence keys)
-		project.ForEachProject(func(projectID string, p *project.Project) bool {
-			for pns, rulesetComponent := range p.Rulesets {
-				if rulesetComponent.RulesetID == id {
-					usage = append(usage, map[string]interface{}{
-						"type":                  "project",
-						"id":                    p.Id,
-						"name":                  p.Id,
-						"status":                p.Status,
-						"project_node_sequence": pns, // Use the actual ProjectNodeSequence key
-					})
-				}
-			}
-			return true
-		})
-	case "inputs":
-		// Check which projects use this input (need to iterate through ProjectNodeSequence keys)
-		project.ForEachProject(func(projectID string, p *project.Project) bool {
-			for pns, inputComponent := range p.Inputs {
-				if inputComponent.Id == id {
-					usage = append(usage, map[string]interface{}{
-						"type":                  "project",
-						"id":                    p.Id,
-						"name":                  p.Id,
-						"status":                p.Status,
-						"project_node_sequence": pns, // Use the actual ProjectNodeSequence key
-					})
-				}
-			}
-			return true
-		})
-	case "outputs":
-		// Check which projects use this output (need to iterate through ProjectNodeSequence keys)
-		project.ForEachProject(func(projectID string, p *project.Project) bool {
-			for pns, outputComponent := range p.Outputs {
-				if outputComponent.Id == id {
-					usage = append(usage, map[string]interface{}{
-						"type":                  "project",
-						"id":                    p.Id,
-						"name":                  p.Id,
-						"status":                p.Status,
-						"project_node_sequence": pns, // Use the actual ProjectNodeSequence key
-					})
-				}
-			}
-			return true
-		})
-	case "agents":
-		// Check which projects use this agent (need to iterate through ProjectNodeSequence keys)
-		project.ForEachProject(func(projectID string, p *project.Project) bool {
-			for pns, agentComponent := range p.GetProjectAgents() {
-				if agentComponent != nil && agentComponent.Id == id {
-					usage = append(usage, map[string]interface{}{
-						"type":                  "project",
-						"id":                    p.Id,
-						"name":                  p.Id,
-						"status":                p.Status,
-						"project_node_sequence": pns,
-					})
-				}
-			}
-			return true
-		})
-	case "skills":
-		// Skill usage: find agents that reference this skill, then find projects that use those agents.
-		// We also include the precise ProjectNodeSequence of the agent node within each project.
-		affectedAgentIDs := make(map[string]struct{})
+	componentKinds := map[string]string{
+		"inputs": "INPUT", "outputs": "OUTPUT", "rulesets": "RULESET", "agents": "AGENT", "skills": "AGENT",
+	}
+	kind := componentKinds[componentType]
+	componentIDs := map[string]bool{id: true}
+	if componentType == "skills" {
+		componentIDs = make(map[string]bool)
 		project.ForEachAgent(func(agentID string, a *agent.Agent) bool {
-			if a != nil && a.Config != nil {
-				for _, sid := range a.Config.Skills {
-					if sid == id {
-						affectedAgentIDs[agentID] = struct{}{}
-						break
-					}
+			if a != nil && a.Config != nil && slices.Contains(a.Config.Skills, id) {
+				componentIDs[agentID] = true
+			}
+			return true
+		})
+	}
+
+	usage := make([]componentUsage, 0)
+	if kind != "" && len(componentIDs) > 0 {
+		project.ForEachProject(func(projectID string, p *project.Project) bool {
+			sequences := make(map[string]struct{})
+			forEachConfiguredComponent(p, func(nodeType, nodeID, pns string) {
+				if nodeType == kind && componentIDs[nodeID] {
+					sequences[pns] = struct{}{}
+				}
+			})
+			if len(sequences) > 0 {
+				status := p.GetStatus()
+				for pns := range sequences {
+					usage = append(usage, componentUsage{
+						Type: "project", ID: projectID, Name: projectID,
+						Status: status, ProjectNodeSequence: pns,
+					})
 				}
 			}
 			return true
 		})
-
-		if len(affectedAgentIDs) > 0 {
-			project.ForEachProject(func(projectID string, p *project.Project) bool {
-				for _, node := range p.FlowNodes {
-					if node.FromType == "AGENT" {
-						if _, ok := affectedAgentIDs[node.FromID]; ok {
-							usage = append(usage, map[string]interface{}{
-								"type":                  "project",
-								"id":                    p.Id,
-								"name":                  p.Id,
-								"status":                p.Status,
-								"project_node_sequence": node.FromPNS,
-							})
-						}
-					}
-					if node.ToType == "AGENT" {
-						if _, ok := affectedAgentIDs[node.ToID]; ok {
-							usage = append(usage, map[string]interface{}{
-								"type":                  "project",
-								"id":                    p.Id,
-								"name":                  p.Id,
-								"status":                p.Status,
-								"project_node_sequence": node.ToPNS,
-							})
-						}
-					}
-				}
-				return true
-			})
-		}
+		sort.Slice(usage, func(i, j int) bool {
+			if usage[i].ID != usage[j].ID {
+				return usage[i].ID < usage[j].ID
+			}
+			return usage[i].ProjectNodeSequence < usage[j].ProjectNodeSequence
+		})
 	}
 
 	return c.JSON(http.StatusOK, map[string]interface{}{
 		"component_type": componentType,
 		"component_id":   id,
 		"usage":          usage,
-		"note":           "Usage shows actual project-specific component instances, not shared component IDs",
+		"note":           "Usage shows configured project nodes, including stopped projects",
 	})
 }

@@ -7,6 +7,7 @@
       :aria-labelledby="titleId"
       :data-tone="tone"
       @cancel.prevent="$emit('close')"
+      @keydown="$emit('keydown', $event)"
     >
       <div class="dialog-frame">
         <header class="dialog-heading">
@@ -34,7 +35,7 @@ defineProps({
   size: { type: String, default: 'md' },
   tone: { type: String, default: 'default' }
 })
-defineEmits(['close'])
+defineEmits(['close', 'keydown'])
 
 const dialog = ref(null)
 const titleId = useId()

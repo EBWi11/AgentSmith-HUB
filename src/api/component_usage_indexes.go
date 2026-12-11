@@ -5,13 +5,23 @@ import (
 	"AgentSmith-HUB/project"
 	"AgentSmith-HUB/rules_engine"
 	"sort"
-	"strings"
 )
 
 type projectUsageIndex struct {
 	rulesets map[string][]string
 	inputs   map[string][]string
 	outputs  map[string][]string
+}
+
+// forEachConfiguredComponent visits endpoints of the applied graph without inspecting runtime instances.
+func forEachConfiguredComponent(p *project.Project, visit func(kind, id, pns string)) {
+	if p == nil || p.Testing {
+		return
+	}
+	for _, node := range p.BackUpFlowNodes {
+		visit(node.FromType, node.FromID, node.FromPNS)
+		visit(node.ToType, node.ToID, node.ToPNS)
+	}
 }
 
 func buildProjectUsageIndex() projectUsageIndex {
@@ -21,22 +31,17 @@ func buildProjectUsageIndex() projectUsageIndex {
 		outputs:  make(map[string][]string),
 	}
 
-	project.ForEachProject(func(projectID string, proj *project.Project) bool {
-		for _, rulesetComponent := range proj.Rulesets {
-			if rulesetComponent != nil && rulesetComponent.RulesetID != "" {
-				index.rulesets[rulesetComponent.RulesetID] = appendUniqueUsage(index.rulesets[rulesetComponent.RulesetID], proj.Id)
+	project.ForEachProject(func(projectID string, p *project.Project) bool {
+		forEachConfiguredComponent(p, func(kind, id, _ string) {
+			switch kind {
+			case "INPUT":
+				index.inputs[id] = appendUsageID(index.inputs[id], projectID)
+			case "OUTPUT":
+				index.outputs[id] = appendUsageID(index.outputs[id], projectID)
+			case "RULESET":
+				index.rulesets[id] = appendUsageID(index.rulesets[id], projectID)
 			}
-		}
-		for _, inputComponent := range proj.Inputs {
-			if inputComponent != nil && inputComponent.Id != "" {
-				index.inputs[inputComponent.Id] = appendUniqueUsage(index.inputs[inputComponent.Id], proj.Id)
-			}
-		}
-		for _, outputComponent := range proj.Outputs {
-			if outputComponent != nil && outputComponent.Id != "" {
-				index.outputs[outputComponent.Id] = appendUniqueUsage(index.outputs[outputComponent.Id], proj.Id)
-			}
-		}
+		})
 		return true
 	})
 
@@ -46,104 +51,78 @@ func buildProjectUsageIndex() projectUsageIndex {
 	return index
 }
 
-func buildPluginUsageIndex(includeUsage bool) map[string][]string {
-	if !includeUsage {
-		return map[string][]string{}
+// Each project or ruleset's references are visited together.
+func appendUsageID(ids []string, id string) []string {
+	if len(ids) == 0 || ids[len(ids)-1] != id {
+		return append(ids, id)
 	}
+	return ids
+}
 
+func buildPluginUsageIndex(includeUsage bool) map[string][]string {
 	index := make(map[string][]string)
-	knownPlugins := getKnownPluginNames()
+	if !includeUsage {
+		return index
+	}
 	project.ForEachRuleset(func(rulesetID string, r *rules_engine.Ruleset) bool {
-		for pluginName := range collectRulesetPluginUsage(r, knownPlugins) {
-			index[pluginName] = appendUniqueUsage(index[pluginName], r.RulesetID)
-		}
+		forEachRulesetPluginCall(r, func(name, _, _ string) {
+			index[name] = appendUsageID(index[name], rulesetID)
+		})
 		return true
 	})
 	sortUsageIndex(index)
 	return index
 }
 
-func collectRulesetPluginUsage(r *rules_engine.Ruleset, knownPlugins map[string]struct{}) map[string]struct{} {
-	usedPlugins := make(map[string]struct{})
+// forEachRulesetPluginCall inspects the same resolved operators used at runtime.
+func forEachRulesetPluginCall(r *rules_engine.Ruleset, visit func(name, kind, ruleID string)) {
 	if r == nil {
-		return usedPlugins
+		return
 	}
-
 	for _, rule := range r.Rules {
-		for _, checklist := range rule.ChecklistMap {
-			for _, node := range checklist.CheckNodes {
-				recordPluginValue(usedPlugins, knownPlugins, node.Value)
+		record := func(p *plugin.Plugin, kind string) {
+			if p != nil {
+				visit(p.Name, kind, rule.ID)
+			}
+		}
+		checks := func(nodes []rules_engine.CheckNodes) {
+			for _, node := range nodes {
+				record(node.Plugin, "checknode")
 			}
 		}
 		for _, node := range rule.CheckMap {
-			recordPluginValue(usedPlugins, knownPlugins, node.Value)
+			record(node.Plugin, "checknode")
 		}
-		for _, appendElem := range rule.AppendsMap {
-			recordPluginValue(usedPlugins, knownPlugins, appendElem.Value)
+		for _, checklist := range rule.ChecklistMap {
+			checks(checklist.CheckNodes)
 		}
-		for _, pluginElem := range rule.PluginMap {
-			recordPluginValue(usedPlugins, knownPlugins, pluginElem.Value)
+		for _, iterator := range rule.IteratorMap {
+			checks(iterator.CheckNodes)
+			for _, checklist := range iterator.Checklists {
+				checks(checklist.CheckNodes)
+			}
 		}
-	}
-
-	return usedPlugins
-}
-
-func recordPluginValue(usedPlugins map[string]struct{}, knownPlugins map[string]struct{}, value string) {
-	if value == "" {
-		return
-	}
-	for _, pluginName := range extractPluginNamesFromValue(value, knownPlugins) {
-		usedPlugins[pluginName] = struct{}{}
-	}
-}
-
-func extractPluginNamesFromValue(value string, knownPlugins map[string]struct{}) []string {
-	names := make([]string, 0)
-	segments := strings.Split(value, "(")
-	for i := 0; i < len(segments)-1; i++ {
-		candidate := strings.TrimSpace(segments[i])
-		if candidate == "" {
-			continue
+		for _, sequence := range rule.SequenceMap {
+			for _, event := range sequence.Events {
+				checks(event.CheckNodes)
+				for _, checklist := range event.Checklists {
+					checks(checklist.CheckNodes)
+				}
+				for _, op := range event.Appends {
+					record(op.Plugin, "append")
+				}
+			}
 		}
-		lastToken := strings.Fields(candidate)
-		if len(lastToken) == 0 {
-			continue
+		for _, op := range rule.AppendsMap {
+			record(op.Plugin, "append")
 		}
-		name := strings.TrimSpace(lastToken[len(lastToken)-1])
-		name = strings.Trim(name, `"'`)
-		if name == "" {
-			continue
+		for _, op := range rule.ModifyMap {
+			record(op.Plugin, "modify")
 		}
-		if strings.ContainsAny(name, " \t\n\r<>=,") {
-			continue
-		}
-		if _, exists := knownPlugins[name]; !exists {
-			continue
-		}
-		names = appendUniqueUsage(names, name)
-	}
-	return names
-}
-
-func getKnownPluginNames() map[string]struct{} {
-	names := make(map[string]struct{})
-	for name := range plugin.GetAllPlugins() {
-		names[name] = struct{}{}
-	}
-	for name := range plugin.GetAllPluginsNew() {
-		names[name] = struct{}{}
-	}
-	return names
-}
-
-func appendUniqueUsage(values []string, value string) []string {
-	for _, existing := range values {
-		if existing == value {
-			return values
+		for _, op := range rule.PluginMap {
+			record(op.Plugin, "condition")
 		}
 	}
-	return append(values, value)
 }
 
 func sortUsageIndex(index map[string][]string) {

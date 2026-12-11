@@ -279,6 +279,13 @@
                                 </svg>
                                 Copy Name
                               </a>
+                              <a href="#" class="flex items-center px-4 py-2 text-sm text-gray-700 hover:bg-gray-100"
+                                 @click.prevent.stop="openPluginUsageModal(item)">
+                                <svg class="w-4 h-4 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                                </svg>
+                                View Usage
+                              </a>
                             </div>
                           </WorkspaceMenu>
                         </div>
@@ -555,6 +562,13 @@
                               </svg>
                               Copy Name
                             </a>
+                            <a href="#" class="flex items-center px-4 py-2 text-sm text-gray-700 hover:bg-gray-100"
+                               @click.prevent.stop="openUsageModal(type, item)">
+                              <svg class="w-4 h-4 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2" />
+                              </svg>
+                              View Usage
+                            </a>
                             <!-- Move to folder submenu -->
                             <div v-if="getMoveTargetFolders(item.folder).length > 0" class="border-t border-gray-100 my-1"></div>
                             <div v-if="getMoveTargetFolders(item.folder).length > 0" class="px-4 py-1 text-xs text-gray-500 font-medium">Move to...</div>
@@ -653,6 +667,13 @@
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 5H6a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2v-1M8 5a2 2 0 002 2h2a2 2 0 002-2M8 5a2 2 0 012-2h2a2 2 0 012 2m0 0h2a2 2 0 012 2v3m2 4H10m0 0l3-3m-3 3l3 3"></path>
                           </svg>
                           Copy Name
+                        </a>
+                        <a href="#" class="flex items-center px-4 py-2 text-sm text-gray-700 hover:bg-gray-100"
+                           @click.prevent.stop="openUsageModal(type, item)">
+                          <svg class="w-4 h-4 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2" />
+                          </svg>
+                          View Usage
                         </a>
                         <!-- Move to folder submenu -->
                         <div v-if="getMoveTargetFolders('').length > 0" class="border-t border-gray-100 my-1"></div>
@@ -886,8 +907,8 @@
                         View Sample Data
                       </a>
                       
-                      <!-- View Usage option for inputs, outputs, rulesets, agents, and skills (only for saved components) -->
-                      <a v-if="(type === 'inputs' || type === 'outputs' || type === 'rulesets' || type === 'agents' || type === 'skills') && !item.hasTemp" href="#" class="flex items-center px-4 py-2 text-sm text-gray-700 hover:bg-gray-100" 
+                      <!-- View Usage for project components -->
+                      <a v-if="['inputs', 'outputs', 'agents', 'skills'].includes(type)" href="#" class="flex items-center px-4 py-2 text-sm text-gray-700 hover:bg-gray-100"
                          @click.prevent.stop="openUsageModal(type, item)">
                         <svg class="w-4 h-4 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2" />
@@ -1390,15 +1411,15 @@
         </div>
 
         <div class="mb-3">
-          <div class="text-sm text-gray-600 mb-1">Projects using this component:</div>
+          <div class="text-sm text-gray-600 mb-1">Projects referencing this component</div>
           <div v-if="usageProjects.length === 0" class="text-gray-500 italic">
-            No projects are using this component
+            No applied projects reference this component
           </div>
           <div v-else class="mt-2 space-y-2">
-            <div v-for="project in usageProjects" :key="project.id"
-                 class="p-2 border rounded-md flex items-center justify-between cursor-pointer hover:bg-gray-50 transition-colors"
-                 @click="navigateToProject(project.id)">
-              <div class="flex items-center">
+            <button v-for="project in usageProjects" :key="project.id" type="button"
+                    class="w-full p-2 border rounded-md flex items-center justify-between text-left hover:bg-gray-50 transition-colors"
+                    @click="navigateToProject(project.id)">
+              <span class="flex items-center">
                 <span class="w-2 h-2 rounded-full mr-2"
                       :class="{
                         'bg-green-500': project.status === 'running',
@@ -1408,8 +1429,8 @@
                         'bg-red-500': project.status === 'error'
                       }"></span>
                 <span>{{ project.id }}</span>
-              </div>
-              <div>
+              </span>
+              <span>
                 <span class="text-xs px-2 py-0.5 rounded-full"
                       :class="{
                         'bg-green-100 text-green-800': project.status === 'running',
@@ -1420,8 +1441,8 @@
                       }">
                   {{ project.status }}
                 </span>
-              </div>
-            </div>
+              </span>
+            </button>
           </div>
         </div>
       </div>
@@ -1430,60 +1451,13 @@
       </template>
     </WorkspaceDialog>
 
-    <!-- Sample Data Modal -->
-    <WorkspaceDialog v-if="showSampleDataModal" size="xl" @close="closeSampleDataModal">
-      <template #title>Sample Data - {{ sampleDataComponentType.toUpperCase() }} ({{ sampleDataComponentId }})</template>
-      <div class="space-y-3">
-        <div v-if="sampleDataLoading" class="flex justify-center items-center py-8">
-          <div class="animate-spin rounded-full h-8 w-8 border-b-2 border-primary"></div>
-        </div>
-        <div v-else-if="sampleDataError" class="bg-red-50 border-l-4 border-red-500 p-4 mb-4">
-          <div class="flex">
-            <div class="flex-shrink-0">
-              <svg class="h-5 w-5 text-red-500" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
-              </svg>
-            </div>
-            <div class="ml-3">
-              <p class="text-sm text-red-700">{{ sampleDataError }}</p>
-            </div>
-          </div>
-        </div>
-        <div v-else-if="!sampleData || Object.keys(sampleData).length === 0" class="text-center text-gray-500 py-8">
-          No sample data available
-        </div>
-        <div v-else>
-          <!-- Simplified structure with less nesting -->
-          <div v-for="(samples, projectNodeSequence) in sampleData" :key="projectNodeSequence" class="mb-6">
-            <div class="mb-2 flex items-center justify-between">
-              <h4 class="text-sm font-medium text-gray-700">Project Node Sequence: {{ projectNodeSequence }}</h4>
-              <span class="text-xs bg-blue-100 text-blue-800 px-2 py-1 rounded-full">{{ samples.length }} samples</span>
-            </div>
+    <SampleDataDialog
+      v-if="sampleTarget"
+      :type="sampleTarget.type"
+      :component-id="sampleTarget.id"
+      @close="closeSampleDataModal"
+    />
 
-            <div v-for="(sample, index) in samples.slice(0, 5)" :key="index" class="mb-3">
-              <div class="text-xs text-gray-500 mb-1 flex justify-between">
-                <span>Sample {{ index + 1 }}</span>
-                <span v-if="sample.timestamp">{{ new Date(sample.timestamp).toLocaleString('en-US', {
-                  year: 'numeric',
-                  month: '2-digit',
-                  day: '2-digit',
-                  hour: '2-digit',
-                  minute: '2-digit',
-                  second: '2-digit',
-                  hour12: false
-                }) }}</span>
-              </div>
-              <JsonViewer :value="sample.data || sample" height="auto" />
-            </div>
-
-            <div v-if="samples.length > 5" class="text-center text-xs text-gray-500 mb-4">
-              ... and {{ samples.length - 5 }} more samples
-            </div>
-          </div>
-        </div>
-      </div>
-    </WorkspaceDialog>
-    
     <!-- Cluster Status Modal -->
     <WorkspaceDialog v-if="showClusterStatusModal" size="lg" @close="closeClusterStatusModal">
       <template #title>Cluster Project Status - {{ selectedProjectForCluster?.name || selectedProjectForCluster?.id }}</template>
@@ -1689,14 +1663,18 @@
             <!-- Summary -->
             <div class="bg-gray-50 rounded-lg p-4">
               <h4 class="font-medium text-gray-900 mb-2">Usage Summary</h4>
-              <div class="grid grid-cols-3 gap-4 text-sm">
+              <div class="grid grid-cols-2 sm:grid-cols-4 gap-4 text-sm">
                 <div>
-                  <span class="text-gray-500">Total Usage:</span>
+                  <span class="text-gray-500">Rule call sites</span>
                   <span class="ml-2 font-semibold">{{ pluginUsageData.total_usage || 0 }}</span>
                 </div>
                 <div>
                   <span class="text-gray-500">Used in Rulesets:</span>
                   <span class="ml-2 font-semibold">{{ pluginUsageData.used_by_rulesets ? pluginUsageData.used_by_rulesets.length : 0 }}</span>
+                </div>
+                <div>
+                  <span class="text-gray-500">Agents with access</span>
+                  <span class="ml-2 font-semibold">{{ pluginUsageData.used_by_agents?.length ?? 0 }}</span>
                 </div>
                 <div>
                   <span class="text-gray-500">Used in Projects:</span>
@@ -1740,6 +1718,18 @@
               </div>
             </div>
 
+            <div v-if="pluginUsageData.used_by_agents?.length">
+              <h4 class="font-medium text-gray-900 mb-2">Agents with access to this plugin</h4>
+              <div class="flex flex-wrap gap-2">
+                <RouterLink v-for="agent in pluginUsageData.used_by_agents" :key="agent"
+                            :to="{ name: 'AgentDetail', params: { id: agent } }"
+                            class="text-sm rounded border px-2 py-1 text-blue-700 hover:underline"
+                            @click="closePluginUsageModal">
+                  {{ agent }}
+                </RouterLink>
+              </div>
+            </div>
+
             <!-- Projects using this plugin -->
             <div v-if="pluginUsageData.used_by_projects && pluginUsageData.used_by_projects.length > 0">
               <h4 class="font-medium text-gray-900 mb-2">Projects Using This Plugin</h4>
@@ -1758,9 +1748,13 @@
                               }"></span>
                         <span class="ml-1 text-xs text-gray-600">{{ project.project_status }}</span>
                       </div>
-                      <div class="text-sm text-gray-600">
-                        <span class="font-medium">Through Rulesets:</span>
+                      <div v-if="project.ruleset_ids?.length" class="text-sm text-gray-600">
+                        <span class="font-medium">Via rulesets</span>
                         <span class="ml-1">{{ project.ruleset_ids.join(', ') }}</span>
+                      </div>
+                      <div v-if="project.agent_ids?.length" class="text-sm text-gray-600">
+                        <span class="font-medium">Via agents</span>
+                        <span class="ml-1">{{ project.agent_ids.join(', ') }}</span>
                       </div>
                     </div>
                     <button @click="navigateToProject(project.project_id)"
@@ -1774,13 +1768,14 @@
 
             <!-- No usage message -->
             <div v-if="(!pluginUsageData.used_by_rulesets || pluginUsageData.used_by_rulesets.length === 0) &&
+                       !pluginUsageData.used_by_agents?.length &&
                        (!pluginUsageData.used_by_projects || pluginUsageData.used_by_projects.length === 0)"
                  class="text-center py-8 text-gray-500">
               <svg class="w-12 h-12 mx-auto mb-4 text-gray-300" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
               </svg>
               <p class="text-lg font-medium text-gray-900 mb-2">No Usage Found</p>
-              <p class="text-gray-500">This plugin is not currently being used by any rulesets or projects.</p>
+              <p class="text-gray-500">No applied rulesets, agents, or projects reference this plugin.</p>
             </div>
           </div>
         </div>
@@ -1794,6 +1789,7 @@
 
 <script setup>
 import WorkspaceDialog from '../WorkspaceDialog.vue'
+import SampleDataDialog from '../SampleDataDialog.vue'
 import WorkspaceMenu from '../WorkspaceMenu.vue'
 import { ref, reactive, onMounted, onBeforeUnmount, inject, nextTick, watch, computed } from 'vue'
 import { hubApi } from '@/api'
@@ -1978,13 +1974,7 @@ const projectOperationItem = ref(null)
 const lastSidebarOperation = ref(0)
 const projectOperationType = ref('') // 'start', 'stop', 'restart'
 
-// Sample Data Modal states
-const showSampleDataModal = ref(false)
-const sampleDataComponentType = ref('')
-const sampleDataComponentId = ref('')
-const sampleDataLoading = ref(false)
-const sampleDataError = ref(null)
-const sampleData = ref({})
+const sampleTarget = ref(null)
 
 // Cluster Status Modal states
 const showClusterStatusModal = ref(false)
@@ -3596,6 +3586,7 @@ const usageError = ref(null)
 const usageComponentType = ref('')
 const usageComponentId = ref('')
 const usageProjects = ref([])
+let usageRequest = 0
 
 // Variables related to plugin usage
 const showPluginUsageModal = ref(false)
@@ -3603,6 +3594,7 @@ const pluginUsageLoading = ref(false)
 const pluginUsageError = ref(null)
 const pluginUsageData = ref(null)
 const selectedPluginForUsage = ref(null)
+let pluginUsageRequest = 0
 
 // Add the "View Usage" option to the three-point menu
 function openUsageModal(type, item) {
@@ -3635,42 +3627,41 @@ function openPluginUsageModal(item) {
   fetchPluginUsage(item.id || item.name)
 }
 
-// Close the usage mode box
 function closeUsageModal() {
+  usageRequest++
   showUsageModal.value = false
   activeModal.value = null
-  
 }
 
-// Obtain component usage status
 async function fetchComponentUsage(type, id) {
+  const request = ++usageRequest
   try {
     const result = await hubApi.getComponentUsage(type, id)
-    usageProjects.value = result.usage || []
+    if (request !== usageRequest) return
+    usageProjects.value = [...new Map((result.usage || []).map(project => [project.id, project])).values()]
   } catch (error) {
-    usageError.value = error.message || 'Failed to fetch component usage'
+    if (request === usageRequest) usageError.value = error.message || 'Failed to fetch component usage'
   } finally {
-    usageLoading.value = false
+    if (request === usageRequest) usageLoading.value = false
   }
 }
 
-// Fetch plugin usage data
 async function fetchPluginUsage(pluginId) {
+  const request = ++pluginUsageRequest
   try {
     const result = await hubApi.getPluginUsage(pluginId)
-    pluginUsageData.value = result.usage || {}
+    if (request === pluginUsageRequest) pluginUsageData.value = result.usage || {}
   } catch (error) {
-    pluginUsageError.value = error.message || 'Failed to fetch plugin usage'
+    if (request === pluginUsageRequest) pluginUsageError.value = error.message || 'Failed to fetch plugin usage'
   } finally {
-    pluginUsageLoading.value = false
+    if (request === pluginUsageRequest) pluginUsageLoading.value = false
   }
 }
 
-// Close plugin usage modal
 function closePluginUsageModal() {
+  pluginUsageRequest++
   showPluginUsageModal.value = false
   activeModal.value = null
-  
 }
 
 // Jump to the project details page
@@ -3714,82 +3705,15 @@ function toggleMenu(type, item, forceOpen = false) {
   if (open) openItemMenu.value = { type, id: item.id || item.name }
 }
 
-// Open sample data modal
 function openSampleDataModal(type, item) {
   closeAllMenus()
-  const componentType = type.slice(0, -1)
-
-  sampleDataComponentType.value = componentType
-  sampleDataComponentId.value = item.id || item.name
-  sampleDataLoading.value = true
-  sampleDataError.value = null
-  sampleData.value = {}
-  showSampleDataModal.value = true
+  sampleTarget.value = { type: type.slice(0, -1), id: item.id || item.name }
   activeModal.value = 'sampleData'
-  
-  
-  // Fetch sample data
-  fetchSampleData(componentType, item.id || item.name)
 }
 
-// Close sample data modal
 function closeSampleDataModal() {
-  showSampleDataModal.value = false
-  sampleDataComponentType.value = ''
-  sampleDataComponentId.value = ''
-  sampleDataLoading.value = false
-  sampleDataError.value = null
-  sampleData.value = {}
+  sampleTarget.value = null
   activeModal.value = null
-  
-}
-
-// Fetch sample data
-async function fetchSampleData(componentType, id) {
-  try {
-    // Get all sample data for this component type and ID across all projects
-    // Ensure we don't duplicate the component type prefix
-    const projectNodeSequence = id.startsWith(`${componentType}.`) ? id : `${componentType}.${id}`;
-    const response = await hubApi.getSamplerData(componentType, projectNodeSequence)
-    
-    if (response && response[componentType]) {
-      // Filter the sample data to only show sequences that belong to this component
-      // For a component, we should only show sequences that END with this component,
-      // not sequences that pass through this component and continue to other components
-      const filteredData = {}
-      
-      Object.keys(response[componentType]).forEach(projectNodeSequence => {
-        // ProjectNodeSequence format: "INPUT.api_sec.RULESET.test" or "RULESET.test"
-        // Split the sequence directly by '.'
-        const sequenceComponents = projectNodeSequence.split('.')
-        
-        // Check if this sequence contains our target component
-        // Sequence format: component1.id1.component2.id2.component3.id3...
-        // We need to check if the sequence contains our component type and id
-        if (sequenceComponents.length >= 2 && sequenceComponents.length % 2 === 0) {
-          // Look for our component type and id in the sequence
-          for (let i = 0; i < sequenceComponents.length - 1; i += 2) {
-            const currentComponentType = sequenceComponents[i].toLowerCase()
-            const currentComponentId = sequenceComponents[i + 1]
-            
-            // Check if this component matches our target
-            if (currentComponentType === componentType && currentComponentId === id) {
-              filteredData[projectNodeSequence] = response[componentType][projectNodeSequence]
-              break
-            }
-          }
-        }
-      })
-      
-      sampleData.value = filteredData
-    } else {
-      sampleData.value = {}
-    }
-  } catch (error) {
-    sampleDataError.value = error.message || 'Failed to fetch sample data'
-  } finally {
-    sampleDataLoading.value = false
-  }
 }
 
 function shouldShowConnectCheck(type, item) {

@@ -126,6 +126,7 @@ type Project struct {
 	Status          common.Status `json:"status"`
 	StatusChangedAt *time.Time    `json:"status_changed_at,omitempty"`
 	Err             error         `json:"-"`
+	statusMu        sync.RWMutex
 
 	Testing            bool `json:"testing"`
 	loadTestComponent  func(kind, id string) (string, error)
@@ -134,7 +135,8 @@ type Project struct {
 
 	Config *ProjectConfig `json:"config"`
 
-	FlowNodes       []FlowNode
+	FlowNodes []FlowNode
+	// BackUpFlowNodes holds the applied graph and its PNS values. Runtime operations leave it unchanged.
 	BackUpFlowNodes []FlowNode
 
 	// Components - these are now treated as temporary caches during initialization/running

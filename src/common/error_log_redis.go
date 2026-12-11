@@ -3,9 +3,12 @@ package common
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/redis/go-redis/v9"
 )
 
 // ErrorLogEntry represents an error log entry for Redis storage
@@ -22,235 +25,187 @@ type ErrorLogEntry struct {
 	Details   map[string]interface{} `json:"details,omitempty"`
 }
 
-// WriteErrorLogToRedis writes an error log entry to Redis
+const (
+	errorLogPrefix     = "cluster:error_logs:"
+	agentToolLogPrefix = "cluster:agent_tool_logs:"
+	errorLogMaxEntries = 10000
+	errorLogTTL        = 14 * 24 * time.Hour
+)
+
 func WriteErrorLogToRedis(entry ErrorLogEntry) error {
 	if rdb == nil {
 		return fmt.Errorf("Redis client not initialized")
 	}
-
-	// Convert entry to JSON
-	jsonData, err := json.Marshal(entry)
+	data, err := json.Marshal(entry)
 	if err != nil {
-		return fmt.Errorf("failed to marshal error log entry: %w", err)
+		return fmt.Errorf("failed to marshal log entry: %w", err)
 	}
 
-	// Use Redis key pattern: cluster:error_logs:{nodeID}
-	key := fmt.Sprintf("cluster:error_logs:%s", entry.NodeID)
-
-	// Use LPUSH to add to the front of the list (newest first)
-	// Keep only the last 10000 entries per node
-	if err := RedisLPush(key, string(jsonData), 10000); err != nil {
-		return fmt.Errorf("failed to push error log to Redis: %w", err)
+	prefix := errorLogPrefix
+	if entry.Source == "agent" {
+		prefix = agentToolLogPrefix
 	}
-
-	// Set TTL for the key to 7 days (7 * 24 * 60 * 60 = 604800 seconds)
-	if err := RedisExpire(key, 14*24*60*60); err != nil {
-		// Don't fail if TTL setting fails, just log it
+	key := prefix + entry.NodeID
+	_, err = rdb.Pipelined(ctx, func(pipe redis.Pipeliner) error {
+		pipe.LPush(ctx, key, data)
+		pipe.LTrim(ctx, key, 0, errorLogMaxEntries-1)
+		pipe.Expire(ctx, key, errorLogTTL)
 		return nil
-	}
-
-	return nil
+	})
+	return err
 }
 
-// GetErrorLogsFromRedis retrieves error logs from Redis for all nodes or a specific node
-func GetErrorLogsFromRedis(nodeID string, limit int, offset int) ([]ErrorLogEntry, error) {
-	if rdb == nil {
-		return nil, fmt.Errorf("Redis client not initialized")
-	}
-
-	var allEntries []ErrorLogEntry
-
-	if nodeID == "" || nodeID == "all" {
-		// Get logs from all nodes
-		pattern := "cluster:error_logs:*"
-		keys, err := RedisKeys(pattern)
-		if err != nil {
-			return nil, fmt.Errorf("failed to get error log keys: %w", err)
+// Include legacy agent tool records from the shared log list.
+func errorLogKeys(nodeID, source string) ([]string, error) {
+	keys := make([]string, 0)
+	for _, prefix := range []string{errorLogPrefix, agentToolLogPrefix} {
+		if prefix == agentToolLogPrefix && source != "" && source != "all" && source != "agent" {
+			continue
 		}
-
-		// Collect entries from all nodes with their timestamps for sorting
-		type timestampedEntry struct {
-			entry     ErrorLogEntry
-			timestamp int64
+		if nodeID != "" && nodeID != "all" {
+			keys = append(keys, prefix+nodeID)
+			continue
 		}
-		var timestampedEntries []timestampedEntry
-
-		for _, key := range keys {
-			entries, err := getErrorLogsFromKey(key, -1, 0) // Get all entries from each node
-			if err != nil {
-				continue // Skip this node if error
-			}
-			for _, entry := range entries {
-				timestampedEntries = append(timestampedEntries, timestampedEntry{
-					entry:     entry,
-					timestamp: entry.Timestamp.Unix(),
-				})
-			}
-		}
-
-		// totalCount = len(timestampedEntries) // Not needed for simple pagination
-
-		// Use efficient sorting algorithm (merge sort via sort.Slice)
-		sort.Slice(timestampedEntries, func(i, j int) bool {
-			return timestampedEntries[i].timestamp > timestampedEntries[j].timestamp // newest first
-		})
-
-		// Apply pagination efficiently
-		start := offset
-		end := offset + limit
-		if start >= len(timestampedEntries) {
-			return []ErrorLogEntry{}, nil
-		}
-		if end > len(timestampedEntries) {
-			end = len(timestampedEntries)
-		}
-
-		// Extract entries from paginated slice
-		for i := start; i < end; i++ {
-			allEntries = append(allEntries, timestampedEntries[i].entry)
-		}
-	} else {
-		// Get logs from specific node with direct pagination
-		key := fmt.Sprintf("cluster:error_logs:%s", nodeID)
-		entries, err := getErrorLogsFromKey(key, limit, offset)
+		found, err := RedisKeys(prefix + "*")
 		if err != nil {
 			return nil, err
 		}
-		allEntries = entries
+		keys = append(keys, found...)
 	}
-
-	return allEntries, nil
+	slices.Sort(keys)
+	return slices.Compact(keys), nil
 }
 
-// GetErrorLogsFromRedisWithFilter retrieves error logs with server-side filtering.
-// levelFilter: "error" = only ERROR/FATAL (default for Error Logs); "all" = all levels (for Agent Tools Logs).
-func GetErrorLogsFromRedisWithFilter(nodeID string, source string, levelFilter string, startTime, endTime time.Time, keyword, plugin string, limit int, offset int) ([]ErrorLogEntry, int, error) {
+// GetErrorLogsFromRedis retrieves retained logs without filtering.
+func GetErrorLogsFromRedis(nodeID string, limit, offset int) ([]ErrorLogEntry, error) {
+	if rdb == nil {
+		return nil, fmt.Errorf("Redis client not initialized")
+	}
+	keys, err := errorLogKeys(nodeID, "")
+	if err != nil {
+		return nil, err
+	}
+	logs := make([]ErrorLogEntry, 0)
+	for _, key := range keys {
+		entries, err := getErrorLogsFromKey(key, errorLogMaxEntries, 0)
+		if err != nil {
+			return nil, err
+		}
+		logs = append(logs, entries...)
+	}
+	sort.SliceStable(logs, func(i, j int) bool { return logs[i].Timestamp.After(logs[j].Timestamp) })
+	offset = max(offset, 0)
+	if offset >= len(logs) {
+		return []ErrorLogEntry{}, nil
+	}
+	if limit <= 0 {
+		return logs[offset:], nil
+	}
+	return logs[offset : offset+min(limit, len(logs)-offset)], nil
+}
+
+// GetErrorLogsFromRedisWithFilter filters retained logs before applying pagination.
+func GetErrorLogsFromRedisWithFilter(nodeID, source, levelFilter string, startTime, endTime time.Time, keyword, plugin, runID string, limit, offset int) ([]ErrorLogEntry, int, error) {
 	if rdb == nil {
 		return nil, 0, fmt.Errorf("Redis client not initialized")
 	}
-
-	// Set reasonable limits to prevent memory spikes
-	const maxNodesToProcess = 50
-	const maxEntriesPerNode = 500
-	const maxTotalEntries = 2000
-
-	// Default last 1 hour window if both zero
-	if startTime.IsZero() && endTime.IsZero() {
+	if startTime.IsZero() && endTime.IsZero() && runID == "" {
 		endTime = time.Now()
-		startTime = endTime.Add(-1 * time.Hour)
+		startTime = endTime.Add(-time.Hour)
 	}
 
-	var allEntries []ErrorLogEntry
-	var filteredEntries []ErrorLogEntry
-
-	if nodeID == "" || nodeID == "all" {
-		// Get logs from all nodes with limited entries per node
-		pattern := "cluster:error_logs:*"
-		keys, err := RedisKeys(pattern)
-		if err != nil {
-			return nil, 0, fmt.Errorf("failed to get error log keys: %w", err)
-		}
-
-		// Limit number of nodes to process
-		if len(keys) > maxNodesToProcess {
-			keys = keys[:maxNodesToProcess]
-		}
-
-		// Pre-allocate slice with estimated capacity
-		estimatedCapacity := len(keys) * maxEntriesPerNode
-		if estimatedCapacity > maxTotalEntries {
-			estimatedCapacity = maxTotalEntries
-		}
-		allEntries = make([]ErrorLogEntry, 0, estimatedCapacity)
-
-		for _, key := range keys {
-			// Get limited entries from each node instead of all entries
-			entries, err := getErrorLogsFromKey(key, maxEntriesPerNode, 0)
-			if err != nil {
-				continue // Skip this node if error
-			}
-			allEntries = append(allEntries, entries...)
-
-			// Stop if we've collected enough entries
-			if len(allEntries) >= maxTotalEntries {
-				break
-			}
-		}
-	} else {
-		// Get logs from specific node with limit
-		key := fmt.Sprintf("cluster:error_logs:%s", nodeID)
-		entries, err := getErrorLogsFromKey(key, maxTotalEntries, 0)
+	keys, err := errorLogKeys(nodeID, source)
+	if err != nil {
+		return nil, 0, err
+	}
+	keyword = strings.ToLower(strings.TrimSpace(keyword))
+	matches := make([]ErrorLogEntry, 0)
+	for _, key := range keys {
+		entries, err := getErrorLogsFromKey(key, errorLogMaxEntries, 0)
 		if err != nil {
 			return nil, 0, err
 		}
-		allEntries = entries
+		for _, entry := range entries {
+			if source != "" && source != "all" && source != entry.Source {
+				continue
+			}
+			if !startTime.IsZero() && entry.Timestamp.Before(startTime) ||
+				!endTime.IsZero() && entry.Timestamp.After(endTime) {
+				continue
+			}
+			if !matchesLogLevel(entry.Level, levelFilter) {
+				continue
+			}
+			if plugin != "" {
+				name, _ := entry.Details["plugin"].(string)
+				if name == "" {
+					name, _ = entry.Details["name"].(string)
+				}
+				if entry.Source != "plugin" || name != plugin {
+					continue
+				}
+			}
+			entryRunID, _ := entry.Details["run_id"].(string)
+			if runID != "" && (entry.Source != "agent" || entryRunID != runID) {
+				continue
+			}
+			if keyword != "" && !entry.matchesKeyword(keyword) {
+				continue
+			}
+			matches = append(matches, entry)
+		}
 	}
 
-	// Pre-allocate filtered slice with estimated capacity
-	filteredEntries = make([]ErrorLogEntry, 0, len(allEntries))
-
-	// Apply filters
-	for _, entry := range allEntries {
-		// Source filter
-		if source != "" && source != "all" && source != entry.Source {
-			continue
-		}
-
-		if plugin != "" {
-			pluginName, _ := entry.Details["plugin"].(string)
-			if pluginName == "" {
-				pluginName, _ = entry.Details["name"].(string)
-			}
-			if entry.Source != "plugin" || pluginName != plugin {
-				continue
-			}
-		}
-
-		// Level filter: "error" means only ERROR/FATAL (Error Logs API). "all" means no filter (Agent Tools Logs).
-		if strings.TrimSpace(strings.ToLower(levelFilter)) != "all" {
-			level := strings.ToUpper(strings.TrimSpace(entry.Level))
-			if level != "ERROR" && level != "FATAL" {
-				continue
-			}
-		}
-
-		// Time range filter
-		if !startTime.IsZero() && entry.Timestamp.Before(startTime) {
-			continue
-		}
-		if !endTime.IsZero() && entry.Timestamp.After(endTime) {
-			continue
-		}
-
-		// Keyword filter
-		if keyword != "" {
-			keywordLower := strings.ToLower(keyword)
-			messageMatch := strings.Contains(strings.ToLower(entry.Message), keywordLower)
-			functionMatch := strings.Contains(strings.ToLower(entry.Function), keywordLower)
-			fileMatch := strings.Contains(strings.ToLower(entry.File), keywordLower)
-			errorMatch := strings.Contains(strings.ToLower(entry.Error), keywordLower)
-
-			if !messageMatch && !functionMatch && !fileMatch && !errorMatch {
-				continue
-			}
-		}
-
-		filteredEntries = append(filteredEntries, entry)
-	}
-
-	totalCount := len(filteredEntries)
-
-	// Sort by timestamp (newest first) using efficient algorithm
-	sort.Slice(filteredEntries, func(i, j int) bool {
-		return filteredEntries[i].Timestamp.After(filteredEntries[j].Timestamp)
+	sort.SliceStable(matches, func(i, j int) bool {
+		return matches[i].Timestamp.After(matches[j].Timestamp)
 	})
-
-	// Apply pagination
-	if offset >= totalCount {
-		return []ErrorLogEntry{}, totalCount, nil
+	total := len(matches)
+	offset = max(offset, 0)
+	if offset >= total || limit <= 0 {
+		return []ErrorLogEntry{}, total, nil
 	}
-	end := offset + min(limit, totalCount-offset)
-	return filteredEntries[offset:end], totalCount, nil
+	return matches[offset : offset+min(limit, total-offset)], total, nil
+}
+
+func matchesLogLevel(level, filter string) bool {
+	if filter == "all" {
+		return true
+	}
+	level = strings.ToUpper(strings.TrimSpace(level))
+	if level == "ERROR" || level == "FATAL" || strings.HasPrefix(level, "ERROR+") {
+		return true
+	}
+	return filter == "warn" && (level == "WARN" || level == "WARNING" || strings.HasPrefix(level, "WARN+"))
+}
+
+func (entry ErrorLogEntry) matchesKeyword(keyword string) bool {
+	for _, value := range []string{entry.Message, entry.Function, entry.File, entry.Error, entry.Source, entry.NodeID} {
+		if strings.Contains(strings.ToLower(value), keyword) {
+			return true
+		}
+	}
+	details, err := json.Marshal(entry.Details)
+	return err == nil && strings.Contains(strings.ToLower(string(details)), keyword)
+}
+
+// GetErrorLogNodeIDs returns nodes with retained structured logs, including departed nodes.
+func GetErrorLogNodeIDs() ([]string, error) {
+	if rdb == nil {
+		return nil, fmt.Errorf("Redis client not initialized")
+	}
+	keys, err := errorLogKeys("", "")
+	if err != nil {
+		return nil, err
+	}
+	nodes := make([]string, 0, len(keys))
+	for _, key := range keys {
+		node := strings.TrimPrefix(strings.TrimPrefix(key, errorLogPrefix), agentToolLogPrefix)
+		if node != "" {
+			nodes = append(nodes, node)
+		}
+	}
+	slices.Sort(nodes)
+	return slices.Compact(nodes), nil
 }
 
 // getErrorLogsFromKey retrieves error logs from a specific Redis key
@@ -298,7 +253,7 @@ func GetErrorLogStats() (map[string]int, error) {
 
 	for _, key := range keys {
 		// Extract node ID from key
-		nodeID := key[len("cluster:error_logs:"):]
+		nodeID := strings.TrimPrefix(strings.TrimPrefix(key, errorLogPrefix), agentToolLogPrefix)
 
 		// Get list length
 		length, err := rdb.LLen(ctx, key).Result()
@@ -306,7 +261,7 @@ func GetErrorLogStats() (map[string]int, error) {
 			continue
 		}
 
-		stats[nodeID] = int(length)
+		stats[nodeID] += int(length)
 	}
 
 	return stats, nil

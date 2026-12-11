@@ -500,96 +500,44 @@ func jsonError(msg string) string {
 	return string(data)
 }
 
-func (a *Agent) executeFunctionCall(call ToolCall) string {
-	toolLogger := logger.GetAgentLogger()
+func (a *Agent) executeFunctionCall(call ToolCall, runID string) (string, error) {
 	name := call.Function.Name
 	rawArgs := call.Function.Arguments
 	args := parseJSONArgs(rawArgs)
-
-	if strings.HasPrefix(name, "skill__") {
-		trimmed := strings.TrimPrefix(name, "skill__")
-		parts := strings.SplitN(trimmed, "__", 2)
-		if len(parts) == 2 {
-			skillID := parts[0]
-			funcName := parts[1]
-			if sk, ok := a.skills[skillID]; ok {
-				start := time.Now()
-				toolLogger.Info("Agent tool call start",
-					"agent", a.Id,
-					"project_node_sequence", a.ProjectNodeSequence,
-					"kind", "skill",
-					"skill", skillID,
-					"function", funcName,
-					"tool_call_id", call.ID,
-					"args", truncateForLog(rawArgs),
-				)
-
-				result, err := sk.Execute(funcName, args)
-				if err != nil {
-					toolLogger.Error("Skill execution failed",
-						"agent", a.Id,
-						"project_node_sequence", a.ProjectNodeSequence,
-						"skill", skillID,
-						"function", funcName,
-						"tool_call_id", call.ID,
-						"error", err,
-						"duration_ms", time.Since(start).Milliseconds(),
-					)
-					return jsonError(err.Error())
-				}
-				toolLogger.Info("Agent tool call success",
-					"agent", a.Id,
-					"project_node_sequence", a.ProjectNodeSequence,
-					"kind", "skill",
-					"skill", skillID,
-					"function", funcName,
-					"tool_call_id", call.ID,
-					"duration_ms", time.Since(start).Milliseconds(),
-					"result", truncateForLog(result),
-				)
-				return result
-			}
+	kind := toolKindFromName(name)
+	log := logger.GetAgentLogger().With(
+		"agent", a.Id, "project", a.ProjectID, "project_node_sequence", a.ProjectNodeSequence,
+		"run_id", runID, "kind", kind, "tool", name, "tool_call_id", call.ID,
+		"args", truncateForLog(rawArgs),
+	)
+	start := time.Now()
+	var result string
+	var err error
+	switch kind {
+	case "skill":
+		skillID, funcName, ok := strings.Cut(strings.TrimPrefix(name, "skill__"), "__")
+		log = log.With("skill", skillID, "function", funcName)
+		log.Info("Agent tool call start")
+		if sk := a.skills[skillID]; ok && sk != nil {
+			result, err = sk.Execute(funcName, args)
+		} else {
+			err = fmt.Errorf("skill not found")
 		}
-		return jsonError("skill not found")
-	}
-
-	if strings.HasPrefix(name, "tool_") {
+	case "plugin":
 		pluginName := strings.TrimPrefix(name, "tool_")
-		start := time.Now()
-		toolLogger.Info("Agent tool call start",
-			"agent", a.Id,
-			"project_node_sequence", a.ProjectNodeSequence,
-			"kind", "plugin",
-			"plugin", pluginName,
-			"tool_call_id", call.ID,
-			"args", truncateForLog(rawArgs),
-		)
-
-		result, err := executePlugin(pluginName, args)
-		if err != nil {
-			toolLogger.Error("Tool execution failed",
-				"agent", a.Id,
-				"project_node_sequence", a.ProjectNodeSequence,
-				"plugin", pluginName,
-				"tool_call_id", call.ID,
-				"error", err,
-				"duration_ms", time.Since(start).Milliseconds(),
-			)
-			return jsonError(err.Error())
-		}
-		toolLogger.Info("Agent tool call success",
-			"agent", a.Id,
-			"project_node_sequence", a.ProjectNodeSequence,
-			"kind", "plugin",
-			"plugin", pluginName,
-			"tool_call_id", call.ID,
-			"duration_ms", time.Since(start).Milliseconds(),
-			"result", truncateForLog(result),
-		)
-		return result
+		log = log.With("plugin", pluginName)
+		log.Info("Agent tool call start")
+		result, err = executePlugin(pluginName, args)
+	default:
+		err = fmt.Errorf("unknown function")
 	}
-
-	return jsonError("unknown function")
+	durationMS := time.Since(start).Milliseconds()
+	if err != nil {
+		log.Error("Agent tool call failed", "error", err, "duration_ms", durationMS)
+		return jsonError(err.Error()), err
+	}
+	log.Info("Agent tool call success", "duration_ms", durationMS, "result", truncateForLog(result))
+	return result, nil
 }
 
 const maxToolLogPayloadLen = 2048

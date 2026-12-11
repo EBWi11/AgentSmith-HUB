@@ -1,7 +1,8 @@
 <template>
   <div class="agent-trace-viewer min-w-0">
+    <LogPayload v-if="steps.length === 0 && rawTrace" label="Raw trace" :value="rawTrace" />
     <div
-      v-if="steps.length === 0"
+      v-else-if="steps.length === 0"
       class="text-sm text-gray-500 py-2"
     >
       No trace data (e.g. timed out before any LLM call).
@@ -38,6 +39,9 @@
               <span v-if="formatStepTimestamp(step.at)" class="text-[10px] text-gray-500 tabular-nums">
                 {{ formatStepTimestamp(step.at) }}
               </span>
+              <span v-if="Number.isFinite(step.duration_ms)" class="text-xs text-gray-600 tabular-nums">
+                {{ step.duration_ms.toLocaleString(undefined, { maximumFractionDigits: 2 }) }} ms
+              </span>
               <span
                 class="text-xs px-2 py-0.5 rounded-full font-medium"
                 :class="kindBadgeClass(step)"
@@ -56,12 +60,11 @@
               <span v-if="stepKind(step) === 'llm' && step.output_tool_calls?.length" class="text-xs text-gray-500">
                 {{ step.output_tool_calls.length }} planned tool(s)
               </span>
-              <span v-if="stepKind(step) === 'llm' && step.error" class="text-xs text-red-600 truncate max-w-[min(100%,20rem)]">
-                {{ step.error }}
-              </span>
+              <span v-if="step.error" class="workspace-badge" data-tone="error">Failed</span>
             </summary>
 
             <div class="px-3 py-3 space-y-3 border-l-4 border-gray-300 ml-3 mr-2 mb-2 bg-gray-50/60 rounded-r-md">
+              <LogPayload v-if="step.error" label="Step error" :value="step.error" />
               <!-- LLM: INPUT / OUTPUT sections (collapsible, default open) -->
               <template v-if="stepKind(step) === 'llm'">
                 <details class="trace-section rounded-md border border-slate-200 bg-white shadow-sm" open>
@@ -73,8 +76,7 @@
                       v-if="llmInputMetaByStepIndex[i]?.mode === 'placeholder'"
                       class="text-xs text-slate-600 leading-relaxed"
                     >
-                      The LLM request is stored as <span class="font-mono font-semibold bg-slate-100 px-1 rounded">[omitted]</span> in logs (to reduce size and avoid duplication).
-                      Full JSON is shown in <strong>Input</strong>.
+                      Model request messages were omitted from the stored trace. The inbound event is available under <strong>Input event</strong>.
                     </p>
                     <p
                       v-else-if="llmInputMetaByStepIndex[i]?.hint"
@@ -117,7 +119,7 @@
                       v-if="hasText(step.output_content)"
                       class="text-xs text-gray-800 whitespace-pre-wrap break-words font-mono leading-relaxed max-h-[20rem] overflow-y-auto bg-blue-50/30 rounded p-2 border border-blue-100"
                     >{{ formatJsonBlock(step.output_content) }}</pre>
-                    <p v-else class="text-xs text-gray-500 px-1">No assistant text (tool-only response).</p>
+                    <p v-else-if="!step.error" class="text-xs text-gray-500 px-1">No assistant text recorded.</p>
                     <div v-if="step.output_tool_calls && step.output_tool_calls.length" class="space-y-1">
                       <div class="text-[10px] font-semibold text-gray-500 uppercase px-1">Planned tool calls</div>
                       <div
@@ -208,6 +210,7 @@
 
 <script setup>
 import { computed } from 'vue'
+import LogPayload from './LogPayload.vue'
 
 const props = defineProps({
   /** JSON string or already-parsed array from API */
@@ -232,6 +235,12 @@ const steps = computed(() => {
   } catch {
     return []
   }
+})
+
+const rawTrace = computed(() => {
+  if (typeof props.trace !== 'string') return ''
+  const value = props.trace.trim()
+  return value === '[]' || value === 'null' ? '' : value
 })
 
 /** Stable compare for OpenAI-style chat messages in trace input arrays. */

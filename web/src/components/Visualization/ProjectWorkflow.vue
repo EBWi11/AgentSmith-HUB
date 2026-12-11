@@ -45,47 +45,13 @@
       </button>
     </WorkspaceMenu>
 
-    <!-- Sample data modal -->
-    <WorkspaceDialog v-if="showSampleModal" size="lg" @close="closeSampleModal">
-      <template #title>Sample Data - {{ selectedNode?.data.nodeType }} ({{ selectedNode?.data.nodeName }})</template>
-      <div class="space-y-3">
-        <div v-if="loadingSamples" class="flex justify-center items-center py-8">
-          <div class="animate-spin rounded-full h-8 w-8 border-b-2 border-primary"></div>
-        </div>
-        <div v-else-if="!sampleDataGrouped || Object.keys(sampleDataGrouped).length === 0" class="text-center text-gray-500 py-8">
-          No sample data available
-        </div>
-        <div v-else>
-          <!-- Simplified structure with less nesting -->
-          <div v-for="(samples, projectNodeSequence) in sampleDataGrouped" :key="projectNodeSequence" class="mb-6">
-            <div class="mb-2 flex items-center justify-between">
-              <h4 class="text-sm font-medium text-gray-700">Project Node Sequence: {{ projectNodeSequence }}</h4>
-              <span class="text-xs bg-blue-100 text-blue-800 px-2 py-1 rounded-full">{{ samples.length }} samples</span>
-            </div>
-
-            <div v-for="(sample, index) in samples.slice(0, 5)" :key="index" class="mb-3">
-              <div class="text-xs text-gray-500 mb-1 flex justify-between">
-                <span>Sample {{ index + 1 }}</span>
-                <span v-if="sample.timestamp">{{ new Date(sample.timestamp).toLocaleString('en-US', {
-                  year: 'numeric',
-                  month: '2-digit',
-                  day: '2-digit',
-                  hour: '2-digit',
-                  minute: '2-digit',
-                  second: '2-digit',
-                  hour12: false
-                }) }}</span>
-              </div>
-              <JsonViewer :value="sample.data || sample" height="auto" />
-            </div>
-
-            <div v-if="samples.length > 5" class="text-center text-xs text-gray-500 mb-4">
-              ... and {{ samples.length - 5 }} more samples
-            </div>
-          </div>
-        </div>
-      </div>
-    </WorkspaceDialog>
+    <SampleDataDialog
+      v-if="sampleTarget"
+      :type="sampleTarget.type"
+      :component-id="sampleTarget.id"
+      :sequences="sampleTarget.sequences"
+      @close="sampleTarget = null"
+    />
 
     <!-- Agent system_prompt tooltip -->
     <div v-if="agentTooltip.visible" class="agent-tooltip" :style="{ top: agentTooltip.y + 'px', left: agentTooltip.x + 'px' }">
@@ -96,9 +62,9 @@
 </template>
 
 <script setup>
-import WorkspaceDialog from '../WorkspaceDialog.vue'
+import SampleDataDialog from '../SampleDataDialog.vue'
 import WorkspaceMenu from '../WorkspaceMenu.vue'
-import { ref, watch, onMounted, onUnmounted, computed } from 'vue';
+import { ref, watch, onMounted, onUnmounted } from 'vue';
 import { VueFlow } from '@vue-flow/core';
 import { Background } from '@vue-flow/background';
 import { Controls } from '@vue-flow/controls';
@@ -106,7 +72,6 @@ import { useRouter } from 'vue-router';
 import dagre from 'dagre';
 import yaml from 'js-yaml';
 import CustomNode from './CustomNode.vue';
-import JsonViewer from '../JsonViewer.vue';
 import { hubApi } from '../../api';
 import { useDataCacheStore } from '../../stores/dataCache';
 import { parseProjectGraph } from '../../utils/projectGraph';
@@ -153,15 +118,7 @@ const showContextMenu = ref(false);
 const contextMenuPoint = ref(null);
 const selectedNode = ref(null);
 
-// Sample data related
-const showSampleModal = ref(false);
-const loadingSamples = ref(false);
-const sampleDataRaw = ref({});
-
-// Computed property to group sample data by ProjectNodeSequence
-const sampleDataGrouped = computed(() => {
-  return sampleDataRaw.value;
-});
+const sampleTarget = ref(null);
 
 // VueFlow node click handler (keeping compatibility)
 function onNodeClick(event, node) {
@@ -324,108 +281,13 @@ onUnmounted(() => {
   delayedRefreshTimers.clear();
 });
 
-// View sample data
-async function viewSampleData() {
+function viewSampleData() {
   showContextMenu.value = false;
-  showSampleModal.value = true;
-  loadingSamples.value = true;
-  
-  try {
-    const nodeType = selectedNode.value.data.nodeType.toLowerCase();
-    const componentId = selectedNode.value.data.componentId;
-    const projectNodeSequences = selectedNode.value.data.projectNodeSequences || [];
-    
-    // If we have project node sequences for this component in the current project, use them
-    // Otherwise fall back to the simple construction (for components not yet processed with message data)
-    let allSampleData = {};
-    
-    if (projectNodeSequences.length > 0) {
-      // Use the actual project node sequences for this component in the current project
-      for (const projectNodeSequence of projectNodeSequences) {
-        try {
-          const response = await hubApi.getSamplerData(nodeType, projectNodeSequence);
-          
-          if (response && response[nodeType]) {
-            // Filter and merge sample data from all project node sequences
-            Object.keys(response[nodeType]).forEach(seqKey => {
-              // ProjectNodeSequence format: "INPUT.api_sec.RULESET.test" or "RULESET.test"
-              // Split the sequence directly by '.'
-              const sequenceComponents = seqKey.split('.')
-              
-              // Check if this sequence contains our target component
-              // Sequence format: component1.id1.component2.id2.component3.id3...
-              // We need to check if the sequence contains our component type and id
-              if (sequenceComponents.length >= 2 && sequenceComponents.length % 2 === 0) {
-                // Look for our component type and id in the sequence
-                for (let i = 0; i < sequenceComponents.length - 1; i += 2) {
-                  const currentComponentType = sequenceComponents[i].toLowerCase()
-                  const currentComponentId = sequenceComponents[i + 1]
-                  
-                  // Check if this component matches our target
-                  if (currentComponentType === nodeType && currentComponentId === componentId) {
-                    allSampleData[seqKey] = response[nodeType][seqKey]
-                    break
-                  }
-                }
-              }
-            })
-          }
-        } catch (error) {
-          console.warn(`Failed to fetch sample data for ${projectNodeSequence}:`, error);
-        }
-      }
-    } else {
-      // Fallback to simple construction if project node sequences are not available
-      // This might happen if messageData hasn't been loaded yet
-      // Ensure we don't duplicate the component type prefix
-      const projectNodeSequence = componentId.startsWith(`${nodeType}.`) ? componentId : `${nodeType}.${componentId}`;
-      const response = await hubApi.getSamplerData(nodeType, projectNodeSequence)
-      
-      if (response && response[nodeType]) {
-        // Filter the sample data to only show sequences that belong to this component
-        const filteredData = {}
-        
-        Object.keys(response[nodeType]).forEach(projectNodeSequence => {
-          // ProjectNodeSequence format: "INPUT.api_sec.RULESET.test" or "RULESET.test"
-          // Split the sequence directly by '.'
-          const sequenceComponents = projectNodeSequence.split('.')
-          
-          // Check if this sequence contains our target component
-          // Sequence format: component1.id1.component2.id2.component3.id3...
-          // We need to check if the sequence contains our component type and id
-          if (sequenceComponents.length >= 2 && sequenceComponents.length % 2 === 0) {
-            // Look for our component type and id in the sequence
-            for (let i = 0; i < sequenceComponents.length - 1; i += 2) {
-              const currentComponentType = sequenceComponents[i].toLowerCase()
-              const currentComponentId = sequenceComponents[i + 1]
-              
-              // Check if this component matches our target
-              if (currentComponentType === nodeType && currentComponentId === componentId) {
-                filteredData[projectNodeSequence] = response[nodeType][projectNodeSequence]
-                break
-              }
-            }
-          }
-        })
-        
-        allSampleData = filteredData
-      }
-    }
-    
-    // Store the grouped sample data
-    sampleDataRaw.value = allSampleData;
-  } catch (error) {
-    console.error('Failed to fetch sample data:', error);
-    sampleDataRaw.value = {};
-  } finally {
-    loadingSamples.value = false;
-  }
-}
-
-// Close sample data modal
-function closeSampleModal() {
-  showSampleModal.value = false;
-  sampleDataRaw.value = {};
+  const node = selectedNode.value?.data;
+  if (!node) return;
+  const type = node.nodeType.toLowerCase();
+  const id = node.componentId;
+  sampleTarget.value = { type, id, sequences: componentSequences.value[type]?.[id] || [] };
 }
 
 // Fetch system_prompt for all AGENT nodes

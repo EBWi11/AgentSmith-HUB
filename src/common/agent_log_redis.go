@@ -17,6 +17,8 @@ type AgentLogEntry struct {
 	ProjectID           string    `json:"project_id,omitempty"`
 	ProjectNodeSequence string    `json:"project_node_sequence,omitempty"`
 	IsTest              bool      `json:"is_test,omitempty"`
+	DurationMS          *float64  `json:"duration_ms,omitempty"`
+	Delivery            string    `json:"delivery,omitempty"`
 
 	// RawInput and RawOutput are JSON-encoded snapshots of the message
 	// before and after agent processing.
@@ -34,7 +36,7 @@ type AgentLogEntry struct {
 
 const (
 	agentLogKeyPrefix     = "hub:agent_logs:"
-	agentLogMaxEntries    = 5000
+	AgentLogMaxEntries    = 5000
 	agentLogRetentionDays = 7
 )
 
@@ -128,7 +130,7 @@ func FindAgentLogByID(agentID, logID string) (*AgentLogEntry, error) {
 	}
 
 	key := agentLogKeyPrefix + agentID
-	rawEntries, err := RedisLRange(key, 0, int64(agentLogMaxEntries-1))
+	rawEntries, err := RedisLRange(key, 0, int64(AgentLogMaxEntries-1))
 	if err != nil {
 		return nil, err
 	}
@@ -164,7 +166,7 @@ func WriteAgentLogToRedis(entry AgentLogEntry) error {
 
 	key := fmt.Sprintf("%s%s", agentLogKeyPrefix, entry.AgentID)
 
-	if err := RedisLPush(key, string(data), agentLogMaxEntries); err != nil {
+	if err := RedisLPush(key, string(data), AgentLogMaxEntries); err != nil {
 		return fmt.Errorf("failed to push agent log to Redis: %w", err)
 	}
 

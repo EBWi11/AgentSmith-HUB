@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -16,15 +17,18 @@ import (
 
 // ErrorLogEntry represents a single error log entry
 type ErrorLogEntry struct {
-	Timestamp   time.Time `json:"timestamp"`
-	Level       string    `json:"level"`
-	Message     string    `json:"message"`
-	Source      string    `json:"source"`       // "hub" or "plugin"
-	NodeID      string    `json:"node_id"`      // cluster node identifier
-	NodeAddress string    `json:"node_address"` // cluster node address
-	Context     string    `json:"context"`      // additional context from log
-	Error       string    `json:"error"`        // error details
-	Line        int       `json:"line"`         // line number in log file
+	Timestamp   time.Time              `json:"timestamp"`
+	Level       string                 `json:"level"`
+	Message     string                 `json:"message"`
+	Source      string                 `json:"source"`       // "hub" or "plugin"
+	NodeID      string                 `json:"node_id"`      // cluster node identifier
+	NodeAddress string                 `json:"node_address"` // cluster node address
+	Context     string                 `json:"context"`      // additional context from log
+	Error       string                 `json:"error"`        // error details
+	Line        int                    `json:"line"`         // line number in log source
+	File        string                 `json:"file,omitempty"`
+	Function    string                 `json:"function,omitempty"`
+	Details     map[string]interface{} `json:"details,omitempty"`
 }
 
 // ErrorLogFilter represents filter parameters for error logs
@@ -36,8 +40,9 @@ type ErrorLogFilter struct {
 	EndTime     time.Time `json:"end_time"`   // end time filter
 	Keyword     string    `json:"keyword"`    // keyword search
 	Plugin      string    `json:"plugin"`     // exact plugin identifier
-	Limit       int       `json:"limit"`      // limit number of results
-	Offset      int       `json:"offset"`     // pagination offset
+	RunID       string    `json:"run_id"`
+	Limit       int       `json:"limit"`  // limit number of results
+	Offset      int       `json:"offset"` // pagination offset
 }
 
 // ErrorLogResponse represents the response for error log queries
@@ -56,27 +61,15 @@ type ClusterErrorLogResponse struct {
 
 // AgentLogAPIEntry represents one agent log entry for the frontend.
 type AgentLogAPIEntry struct {
-	Timestamp           time.Time                `json:"timestamp"`
-	NodeID              string                   `json:"node_id"`
-	AgentID             string                   `json:"agent_id"`
-	ID                  string                   `json:"id"`
-	ProjectID           string                   `json:"project_id,omitempty"`
-	ProjectNodeSequence string                   `json:"project_node_sequence,omitempty"`
-	IsTest              bool                     `json:"is_test,omitempty"`
-	RawInput            string                   `json:"raw_input,omitempty"`
-	RawOutput           string                   `json:"raw_output,omitempty"`
-	Trace               string                   `json:"trace,omitempty"`
-	Error               string                   `json:"error,omitempty"`
-	Comments            []common.AgentLogComment `json:"comments,omitempty"`
+	common.AgentLogEntry
+	Comments []common.AgentLogComment `json:"comments,omitempty"`
 }
 
-// AgentLogAPIResponse is the response payload for /agent-logs.
 type AgentLogAPIResponse struct {
 	Logs       []AgentLogAPIEntry `json:"logs"`
 	TotalCount int                `json:"total_count"`
+	HasMore    bool               `json:"has_more"`
 }
-
-const commonAgentLogMaxFetch = 5000
 
 // AgentLogCommentRequest is the payload for creating a new comment.
 type AgentLogCommentRequest struct {
@@ -105,7 +98,7 @@ func parseRFC3339Time(raw string) (time.Time, bool) {
 	return time.Time{}, false
 }
 
-// getUnifiedErrorLogs gets error logs from Redis for all nodes (leader only)
+// getUnifiedErrorLogs gets retained structured logs from Redis.
 func getUnifiedErrorLogs(filter ErrorLogFilter) ([]ErrorLogEntry, int, error) {
 	// Use the new common package function with server-side filtering
 	logs, totalCount, err := common.GetErrorLogsFromRedisWithFilter(
@@ -116,6 +109,7 @@ func getUnifiedErrorLogs(filter ErrorLogFilter) ([]ErrorLogEntry, int, error) {
 		filter.EndTime,
 		filter.Keyword,
 		filter.Plugin,
+		filter.RunID,
 		filter.Limit,
 		filter.Offset,
 	)
@@ -124,7 +118,7 @@ func getUnifiedErrorLogs(filter ErrorLogFilter) ([]ErrorLogEntry, int, error) {
 	}
 
 	// Convert common.ErrorLogEntry to api.ErrorLogEntry
-	var apiLogs []ErrorLogEntry
+	apiLogs := make([]ErrorLogEntry, 0, len(logs))
 	for _, log := range logs {
 		apiLog := ErrorLogEntry{
 			Timestamp:   log.Timestamp,
@@ -135,6 +129,9 @@ func getUnifiedErrorLogs(filter ErrorLogFilter) ([]ErrorLogEntry, int, error) {
 			NodeAddress: log.NodeID, // Use NodeID as address for now
 			Error:       log.Error,  // Include error details
 			Line:        log.Line,
+			File:        log.File,
+			Function:    log.Function,
+			Details:     log.Details,
 		}
 
 		// Build context JSON from details; include error message so Raw Context shows it
@@ -166,11 +163,8 @@ func getErrorLogs(c echo.Context) error {
 	filter.NodeID = c.QueryParam("node_id")
 	filter.Keyword = c.QueryParam("keyword")
 	filter.Plugin = c.QueryParam("plugin")
-	// level: "error" = only ERROR/FATAL (default for Error Logs); "all" = all levels (for Agent Tools Logs)
-	filter.LevelFilter = c.QueryParam("level")
-	if filter.LevelFilter == "" {
-		filter.LevelFilter = "error"
-	}
+	filter.RunID = c.QueryParam("run_id")
+	filter.LevelFilter = strings.ToLower(strings.TrimSpace(c.QueryParam("level")))
 
 	// Parse time filters
 	if startTime := c.QueryParam("start_time"); startTime != "" {
@@ -198,28 +192,13 @@ func getErrorLogs(c echo.Context) error {
 			}
 			filter.StartTime = start
 			filter.EndTime = start.AddDate(0, 0, 1).Add(-time.Nanosecond)
-		} else {
+		} else if filter.RunID == "" {
 			filter.StartTime = now.Add(-time.Hour)
 			filter.EndTime = now
 		}
 	}
 
-	// Parse pagination
-	if limit := c.QueryParam("limit"); limit != "" {
-		if parsed, err := strconv.Atoi(limit); err == nil && parsed > 0 {
-			filter.Limit = parsed
-		} else {
-			filter.Limit = 100 // Default limit
-		}
-	} else {
-		filter.Limit = 100
-	}
-
-	if offset := c.QueryParam("offset"); offset != "" {
-		if parsed, err := strconv.Atoi(offset); err == nil && parsed >= 0 {
-			filter.Offset = parsed
-		}
-	}
+	filter.Limit, filter.Offset = logPagination(c)
 
 	// All nodes can access unified logs from Redis
 	logs, totalCount, err := getUnifiedErrorLogs(filter)
@@ -239,137 +218,100 @@ func getErrorLogs(c echo.Context) error {
 	return c.JSON(http.StatusOK, response)
 }
 
-// getAgentLogs handles GET /agent-logs - returns recent agent logs stored in Redis.
-// Supports optional filtering by node_id, agent, and project.
+func logPagination(c echo.Context) (limit, offset int) {
+	limit, _ = strconv.Atoi(c.QueryParam("limit"))
+	if limit <= 0 {
+		limit = 100
+	}
+	offset, _ = strconv.Atoi(c.QueryParam("offset"))
+	return min(limit, 500), max(offset, 0)
+}
+
+// getAgentLogs returns retained runs filtered before pagination.
 func getAgentLogs(c echo.Context) error {
-	agentID := c.QueryParam("agent")
-	project := c.QueryParam("project")
+	if common.GetRedisClient() == nil {
+		return c.JSON(http.StatusServiceUnavailable, map[string]string{"error": "Agent logs are unavailable"})
+	}
+	agentID := strings.TrimSpace(c.QueryParam("agent"))
+	project := strings.TrimSpace(c.QueryParam("project"))
 	nodeID := c.QueryParam("node_id")
-	var startTime, endTime time.Time
+	runID := c.QueryParam("id")
+	status := c.QueryParam("status")
+	keyword := strings.ToLower(strings.TrimSpace(c.QueryParam("keyword")))
+	startTime, _ := parseRFC3339Time(c.QueryParam("start_time"))
+	endTime, _ := parseRFC3339Time(c.QueryParam("end_time"))
+	limit, offset := logPagination(c)
 
-	// Parse optional time filters (RFC3339), same contract as /error-logs.
-	if raw := c.QueryParam("start_time"); raw != "" {
-		if parsed, ok := parseRFC3339Time(raw); ok {
-			startTime = parsed
-		}
-	}
-	if raw := c.QueryParam("end_time"); raw != "" {
-		if parsed, ok := parseRFC3339Time(raw); ok {
-			endTime = parsed
-		}
-	}
-
-	// Pagination params (simple, list-per-agent; frontend can aggregate if needed)
-	limit := 100
-	offset := 0
-	if l := c.QueryParam("limit"); l != "" {
-		if parsed, err := strconv.Atoi(l); err == nil && parsed > 0 {
-			limit = parsed
-		}
-	}
-	if o := c.QueryParam("offset"); o != "" {
-		if parsed, err := strconv.Atoi(o); err == nil && parsed >= 0 {
-			offset = parsed
-		}
-	}
-
-	var rawEntries []string
-	if agentID != "" {
-		key := fmt.Sprintf("%s%s", "hub:agent_logs:", agentID)
-		entries, err := common.RedisLRange(key, 0, int64(commonAgentLogMaxFetch-1))
+	const prefix = "hub:agent_logs:"
+	keys := []string{prefix + agentID}
+	if agentID == "" {
+		var err error
+		keys, err = common.RedisKeys(prefix + "*")
 		if err != nil {
-			logger.Error("Failed to read agent logs from Redis", "error", err, "agent", agentID)
-			return c.JSON(http.StatusInternalServerError, map[string]string{
-				"error": "Failed to read agent logs: " + err.Error(),
-			})
+			return c.JSON(http.StatusInternalServerError, map[string]string{"error": "Failed to list agent logs"})
 		}
-		rawEntries = entries
-	} else {
-		// aggregate from all agents when filter is not specified
-		keys, err := common.RedisKeys("hub:agent_logs:*")
+		slices.Sort(keys)
+		keys = slices.Compact(keys)
+	}
+
+	matches := make([]common.AgentLogEntry, 0)
+	for _, key := range keys {
+		entries, err := common.RedisLRange(key, 0, common.AgentLogMaxEntries-1)
 		if err != nil {
-			return c.JSON(http.StatusInternalServerError, map[string]string{
-				"error": "Failed to list agent log keys: " + err.Error(),
-			})
+			return c.JSON(http.StatusInternalServerError, map[string]string{"error": "Failed to read agent logs"})
 		}
-		for _, key := range keys {
-			entries, err := common.RedisLRange(key, 0, int64(commonAgentLogMaxFetch-1))
-			if err != nil {
+		for _, raw := range entries {
+			var entry common.AgentLogEntry
+			if err := json.Unmarshal([]byte(raw), &entry); err != nil {
 				continue
 			}
-			rawEntries = append(rawEntries, entries...)
-		}
-	}
-
-	var logs []AgentLogAPIEntry
-	for _, raw := range rawEntries {
-		var entry common.AgentLogEntry
-		if err := json.Unmarshal([]byte(raw), &entry); err != nil {
-			continue
-		}
-		// node_id filter
-		if nodeID != "" && nodeID != "all" && entry.NodeID != nodeID {
-			continue
-		}
-		// time range filter
-		if !startTime.IsZero() && entry.Timestamp.Before(startTime) {
-			continue
-		}
-		if !endTime.IsZero() && entry.Timestamp.After(endTime) {
-			continue
-		}
-		// project filter: match by prefix or exact PNS string
-		if project != "" {
-			if entry.ProjectID != "" {
-				if !strings.Contains(entry.ProjectID, project) {
-					continue
-				}
-			} else if entry.ProjectNodeSequence != "" {
-				if !strings.Contains(entry.ProjectNodeSequence, project) {
-					continue
-				}
-			} else {
+			if entry.AgentID == "" {
+				entry.AgentID = strings.TrimPrefix(key, prefix)
+			}
+			if nodeID != "" && nodeID != "all" && entry.NodeID != nodeID || runID != "" && entry.ID != runID {
 				continue
 			}
+			if !startTime.IsZero() && entry.Timestamp.Before(startTime) ||
+				!endTime.IsZero() && entry.Timestamp.After(endTime) {
+				continue
+			}
+			if project != "" && !strings.Contains(entry.ProjectID, project) && !strings.Contains(entry.ProjectNodeSequence, project) {
+				continue
+			}
+			if status == "failed" && entry.Error == "" || status == "completed" && entry.Error != "" {
+				continue
+			}
+			if keyword != "" && !agentLogMatches(entry, keyword) {
+				continue
+			}
+			matches = append(matches, entry)
 		}
-
-		comments, _ := common.GetAgentLogComments(entry.ID, 50)
-
-		logs = append(logs, AgentLogAPIEntry{
-			Timestamp:           entry.Timestamp,
-			NodeID:              entry.NodeID,
-			AgentID:             entry.AgentID,
-			ID:                  entry.ID,
-			ProjectID:           entry.ProjectID,
-			ProjectNodeSequence: entry.ProjectNodeSequence,
-			IsTest:              entry.IsTest,
-			RawInput:            entry.RawInput,
-			RawOutput:           entry.RawOutput,
-			Trace:               entry.Trace,
-			Error:               entry.Error,
-			Comments:            comments,
-		})
 	}
 
-	sort.Slice(logs, func(i, j int) bool {
-		return logs[i].Timestamp.After(logs[j].Timestamp)
+	sort.SliceStable(matches, func(i, j int) bool {
+		return matches[i].Timestamp.After(matches[j].Timestamp)
 	})
-	total := len(logs)
-	if offset >= total {
-		logs = []AgentLogAPIEntry{}
-	} else {
-		end := offset + limit
-		if end > total {
-			end = total
+	total := len(matches)
+	resp := AgentLogAPIResponse{Logs: []AgentLogAPIEntry{}, TotalCount: total, HasMore: limit < total-offset}
+	if offset < total {
+		for _, entry := range matches[offset : offset+min(limit, total-offset)] {
+			comments, _ := common.GetAgentLogComments(entry.ID, 100)
+			resp.Logs = append(resp.Logs, AgentLogAPIEntry{AgentLogEntry: entry, Comments: comments})
 		}
-		logs = logs[offset:end]
-	}
-
-	resp := AgentLogAPIResponse{
-		Logs:       logs,
-		TotalCount: total,
 	}
 	return c.JSON(http.StatusOK, resp)
+}
+
+func agentLogMatches(entry common.AgentLogEntry, keyword string) bool {
+	for _, value := range []string{
+		entry.ID, entry.AgentID, entry.ProjectID, entry.ProjectNodeSequence, entry.NodeID,
+		entry.Error, entry.RawInput, entry.RawOutput, entry.Trace,
+	} {
+		if strings.Contains(strings.ToLower(value), keyword) {
+			return true
+		}
+	}
+	return false
 }
 
 // postAgentLogComment handles POST /agent-logs/:agentId/:logId/comments.
@@ -440,7 +382,6 @@ func postAgentLogComment(c echo.Context) error {
 
 // getErrorLogNodes handles GET /error-logs/nodes - returns all nodes that have error logs
 func getErrorLogNodes(c echo.Context) error {
-	// Get all known nodes from Redis (tracked by leader heartbeat)
 	nodes, err := common.GetKnownNodes()
 	if err != nil {
 		logger.Error("Failed to get known nodes", "error", err)
@@ -448,6 +389,14 @@ func getErrorLogNodes(c echo.Context) error {
 			"error": "Failed to retrieve known nodes: " + err.Error(),
 		})
 	}
+
+	logNodes, err := common.GetErrorLogNodeIDs()
+	if err != nil {
+		return c.JSON(http.StatusInternalServerError, map[string]string{"error": "Failed to list retained log nodes"})
+	}
+	nodes = append(append([]string{}, nodes...), logNodes...)
+	slices.Sort(nodes)
+	nodes = slices.Compact(nodes)
 
 	response := map[string]interface{}{
 		"nodes": nodes,

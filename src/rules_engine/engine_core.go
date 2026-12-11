@@ -20,42 +20,10 @@ import (
 const HitRuleIdFieldName = "_hub_hit_rule_id"
 const HitFieldsFieldName = "_hub_hit_fields"
 
-// parseProjectInfoFromPNS parses project information from ProjectNodeSequence
-// Format: "INPUT.api_sec.RULESET.test.OUTPUT.print_demo" -> project: "api_sec", ruleset: "test"
-// Also handles test mode: "TEST.INPUT.api_sec.RULESET.test.OUTPUT.print_demo"
-func parseProjectInfoFromPNS(pns string) (projectID, rulesetID string) {
-	if pns == "" {
-		return "", ""
-	}
-
-	parts := strings.Split(pns, ".")
-	if len(parts) < 4 {
-		return "", ""
-	}
-
-	// Handle test mode prefix
-	startIndex := 0
-	if len(parts) > 0 && strings.ToUpper(parts[0]) == "TEST" {
-		startIndex = 1
-	}
-
-	// Find INPUT type and extract project ID
-	for i := startIndex; i < len(parts)-1; i++ {
-		if strings.ToUpper(parts[i]) == "INPUT" {
-			projectID = parts[i+1]
-			break
-		}
-	}
-
-	// Find RULESET type and extract ruleset ID
-	for i := startIndex; i < len(parts)-1; i++ {
-		if strings.ToUpper(parts[i]) == "RULESET" {
-			rulesetID = parts[i+1]
-			break
-		}
-	}
-
-	return projectID, rulesetID
+func (r *Ruleset) logPluginFailure(message, pluginName string, attrs ...any) {
+	logger.PluginErrorWithContext(message, append([]any{
+		"plugin", pluginName, "ruleset", r.RulesetID, "project_node_sequence", r.ProjectNodeSequence,
+	}, attrs...)...)
 }
 
 // SIMD statistics variables
@@ -1521,7 +1489,7 @@ func (r *Ruleset) executeSequence(rule *Rule, operationID int, data map[string]i
 
 	// Apply per-event append side effects for sequence context ("_@...") once
 	// matched event definitions are finalized for this input event.
-	r.applySequenceEventAppends(&seq, selectedMatchedEventIDs, seqEvalData, state, ruleCache)
+	r.applySequenceEventAppends(rule.ID, &seq, selectedMatchedEventIDs, seqEvalData, state, ruleCache)
 
 	// Step 5: Extract event timestamp
 	eventTimestamp, hasEventTime := r.extractEventTimestamp(&seq, selectedMatchedEventIDs, data, ruleCache)
@@ -1639,7 +1607,7 @@ func buildSelectedMatchedEventIDs(seq Sequence, matchedStages []int, stageBindin
 	return ordered
 }
 
-func (r *Ruleset) applySequenceEventAppends(seq *Sequence, matchedEventIDs []string, data map[string]interface{}, state *SequenceState, ruleCache map[string]common.CheckCoreCache) {
+func (r *Ruleset) applySequenceEventAppends(ruleID string, seq *Sequence, matchedEventIDs []string, data map[string]interface{}, state *SequenceState, ruleCache map[string]common.CheckCoreCache) {
 	if state == nil {
 		return
 	}
@@ -1679,11 +1647,15 @@ func (r *Ruleset) applySequenceEventAppends(seq *Sequence, matchedEventIDs []str
 				boolResult, err := appendOp.Plugin.FuncEvalCheckNode(args...)
 				if err == nil {
 					setSequenceContextValue(state.Context, path, boolResult)
+				} else {
+					r.logPluginFailure("Sequence append plugin failed", appendOp.Plugin.Name, "rule_id", ruleID, "event_id", eventID, "field", appendOp.FieldName, "error", err)
 				}
 				continue
 			}
 			res, ok, err := appendOp.Plugin.FuncEvalOther(args...)
-			if err == nil && ok {
+			if err != nil {
+				r.logPluginFailure("Sequence append plugin failed", appendOp.Plugin.Name, "rule_id", ruleID, "event_id", eventID, "field", appendOp.FieldName, "error", err)
+			} else if ok {
 				setSequenceContextValue(state.Context, path, res)
 			}
 		}
@@ -2147,12 +2119,7 @@ func (r *Ruleset) executeAppend(rule *Rule, operationID int, memo *writeMemo, da
 			} else {
 				r.addRuntimeError(fmt.Sprintf("Append plugin %s failed in rule %s: %v", appendOp.Plugin.Name, rule.ID, err))
 				// Log error with full context to Redis (plugin executor only logs to local file)
-				projectID, rulesetID := parseProjectInfoFromPNS(r.ProjectNodeSequence)
-				logger.PluginErrorWithContext("Check-type plugin evaluation failed in append",
-					"plugin", appendOp.Plugin.Name,
-					"project", projectID,
-					"ruleset", rulesetID,
-					"ruleID", rule.ID,
+				r.logPluginFailure("Check-type plugin evaluation failed in append", appendOp.Plugin.Name, "rule_id", rule.ID,
 					"error", err)
 			}
 		} else {
@@ -2164,12 +2131,7 @@ func (r *Ruleset) executeAppend(rule *Rule, operationID int, memo *writeMemo, da
 						res = rmap
 					} else {
 						r.addRuntimeError(fmt.Sprintf("Append plugin %s in rule %s returned non-map result for _$ORIDATA", appendOp.Plugin.Name, rule.ID))
-						projectID, rulesetID := parseProjectInfoFromPNS(r.ProjectNodeSequence)
-						logger.PluginErrorWithContext("Plugin result is not a map",
-							"plugin", appendOp.Plugin.Name,
-							"project", projectID,
-							"ruleset", rulesetID,
-							"ruleID", rule.ID,
+						r.logPluginFailure("Plugin result is not a map", appendOp.Plugin.Name, "rule_id", rule.ID,
 							"result", res)
 						res = nil
 					}
@@ -2179,12 +2141,7 @@ func (r *Ruleset) executeAppend(rule *Rule, operationID int, memo *writeMemo, da
 			} else if err != nil {
 				r.addRuntimeError(fmt.Sprintf("Append plugin %s failed in rule %s: %v", appendOp.Plugin.Name, rule.ID, err))
 				// Log error with full context to Redis (plugin executor only logs to local file)
-				projectID, rulesetID := parseProjectInfoFromPNS(r.ProjectNodeSequence)
-				logger.PluginErrorWithContext("Interface-type plugin evaluation failed in append",
-					"plugin", appendOp.Plugin.Name,
-					"project", projectID,
-					"ruleset", rulesetID,
-					"ruleID", rule.ID,
+				r.logPluginFailure("Interface-type plugin evaluation failed in append", appendOp.Plugin.Name, "rule_id", rule.ID,
 					"error", err)
 			}
 		}
@@ -2220,12 +2177,7 @@ func (r *Ruleset) executeModify(rule *Rule, operationID int, memo *writeMemo, da
 		if err != nil {
 			r.addRuntimeError(fmt.Sprintf("Modify plugin %s failed in rule %s: %v", modifyOp.Plugin.Name, rule.ID, err))
 			// Log error with full context to Redis (plugin executor only logs to local file)
-			projectID, rulesetID := parseProjectInfoFromPNS(r.ProjectNodeSequence)
-			logger.PluginErrorWithContext("Check-type plugin evaluation failed in modify",
-				"plugin", modifyOp.Plugin.Name,
-				"project", projectID,
-				"ruleset", rulesetID,
-				"ruleID", rule.ID,
+			r.logPluginFailure("Check-type plugin evaluation failed in modify", modifyOp.Plugin.Name, "rule_id", rule.ID,
 				"error", err)
 			return
 		}
@@ -2234,12 +2186,7 @@ func (r *Ruleset) executeModify(rule *Rule, operationID int, memo *writeMemo, da
 			return
 		} else {
 			r.addRuntimeError(fmt.Sprintf("Modify plugin %s in rule %s requires a field when return type is bool", modifyOp.Plugin.Name, rule.ID))
-			projectID, rulesetID := parseProjectInfoFromPNS(r.ProjectNodeSequence)
-			logger.PluginErrorWithContext("Modify without field requires map result; got bool",
-				"plugin", modifyOp.Plugin.Name,
-				"project", projectID,
-				"ruleset", rulesetID,
-				"ruleID", rule.ID)
+			r.logPluginFailure("Modify without field requires map result; got bool", modifyOp.Plugin.Name, "rule_id", rule.ID)
 			return
 		}
 	}
@@ -2250,12 +2197,7 @@ func (r *Ruleset) executeModify(rule *Rule, operationID int, memo *writeMemo, da
 		if err != nil {
 			r.addRuntimeError(fmt.Sprintf("Modify plugin %s failed in rule %s: %v", modifyOp.Plugin.Name, rule.ID, err))
 			// Log error with full context to Redis (plugin executor only logs to local file)
-			projectID, rulesetID := parseProjectInfoFromPNS(r.ProjectNodeSequence)
-			logger.PluginErrorWithContext("Interface-type plugin evaluation failed in modify",
-				"plugin", modifyOp.Plugin.Name,
-				"project", projectID,
-				"ruleset", rulesetID,
-				"ruleID", rule.ID,
+			r.logPluginFailure("Interface-type plugin evaluation failed in modify", modifyOp.Plugin.Name, "rule_id", rule.ID,
 				"error", err)
 		}
 		return
@@ -2269,12 +2211,7 @@ func (r *Ruleset) executeModify(rule *Rule, operationID int, memo *writeMemo, da
 				return
 			} else {
 				r.addRuntimeError(fmt.Sprintf("Modify plugin %s in rule %s returned non-map result for _$ORIDATA", modifyOp.Plugin.Name, rule.ID))
-				projectID, rulesetID := parseProjectInfoFromPNS(r.ProjectNodeSequence)
-				logger.PluginErrorWithContext("Plugin result is not a map",
-					"plugin", modifyOp.Plugin.Name,
-					"project", projectID,
-					"ruleset", rulesetID,
-					"ruleID", rule.ID,
+				r.logPluginFailure("Plugin result is not a map", modifyOp.Plugin.Name, "rule_id", rule.ID,
 					"result", res)
 				return
 			}
@@ -2290,12 +2227,7 @@ func (r *Ruleset) executeModify(rule *Rule, operationID int, memo *writeMemo, da
 		return
 	} else {
 		r.addRuntimeError(fmt.Sprintf("Modify plugin %s in rule %s returned non-map result", modifyOp.Plugin.Name, rule.ID))
-		projectID, rulesetID := parseProjectInfoFromPNS(r.ProjectNodeSequence)
-		logger.PluginErrorWithContext("Modify without field expects map result to replace data",
-			"plugin", modifyOp.Plugin.Name,
-			"project", projectID,
-			"ruleset", rulesetID,
-			"ruleID", rule.ID,
+		r.logPluginFailure("Modify without field expects map result to replace data", modifyOp.Plugin.Name, "rule_id", rule.ID,
 			"result", res)
 		return
 	}
@@ -2332,12 +2264,7 @@ func (r *Ruleset) executePlugin(rule *Rule, operationID int, dataCopy map[string
 		if err != nil {
 			r.addRuntimeError(fmt.Sprintf("Plugin %s failed in rule %s: %v", pluginOp.Plugin.Name, rule.ID, err))
 			// Log error with full context to Redis (plugin executor only logs to local file)
-			projectID, rulesetID := parseProjectInfoFromPNS(r.ProjectNodeSequence)
-			logger.PluginErrorWithContext("Check-type plugin evaluation failed",
-				"plugin", pluginOp.Plugin.Name,
-				"project", projectID,
-				"ruleset", rulesetID,
-				"ruleID", rule.ID,
+			r.logPluginFailure("Check-type plugin evaluation failed", pluginOp.Plugin.Name, "rule_id", rule.ID,
 				"error", err)
 		}
 
@@ -2350,12 +2277,7 @@ func (r *Ruleset) executePlugin(rule *Rule, operationID int, dataCopy map[string
 		if err != nil {
 			r.addRuntimeError(fmt.Sprintf("Plugin %s failed in rule %s: %v", pluginOp.Plugin.Name, rule.ID, err))
 			// Log error with full context to Redis (plugin executor only logs to local file)
-			projectID, rulesetID := parseProjectInfoFromPNS(r.ProjectNodeSequence)
-			logger.PluginErrorWithContext("Interface-type plugin evaluation failed",
-				"plugin", pluginOp.Plugin.Name,
-				"project", projectID,
-				"ruleset", rulesetID,
-				"ruleID", rule.ID,
+			r.logPluginFailure("Interface-type plugin evaluation failed", pluginOp.Plugin.Name, "rule_id", rule.ID,
 				"error", err)
 		}
 
@@ -2635,6 +2557,7 @@ func checkNodeLogic(r *Ruleset, checkNode *CheckNodes, data map[string]interface
 		result, err := checkNode.Plugin.FuncEvalCheckNode(args...)
 		if err != nil {
 			r.addRuntimeError(fmt.Sprintf("Check plugin %s failed in rule node %s: %v", checkNode.Plugin.Name, checkNode.ID, err))
+			r.logPluginFailure("Check plugin failed", checkNode.Plugin.Name, "rule_id", checkNode.ruleID, "check_id", checkNode.ID, "field", checkNode.Field, "error", err)
 			return false
 		}
 

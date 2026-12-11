@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"time"
 
 	"gopkg.in/natefinch/lumberjack.v2"
@@ -416,24 +417,22 @@ func TestAccessLogger() error {
 }
 
 // Plugin-specific logging functions
-// PluginError logs plugin errors to local file only (does not write to Redis).
-// Uses Error level for proper visibility; Redis writes are handled exclusively
-// by PluginErrorWithContext which includes full project/ruleset/rule context.
+// PluginError records a plugin error with the attributes available at the call site.
 func PluginError(msg string, args ...any) {
 	pluginLog := GetPluginLogger()
-	pluginLog.Error(msg, args...)
+	logWithCaller(pluginLog.Error, msg, args...)
 }
 
 // PluginErrorWithContext logs plugin errors with full context to Redis
 // This should be called from rules engine with project/ruleset/rule information
 func PluginErrorWithContext(msg string, args ...any) {
 	pluginLog := GetPluginLogger()
-	pluginLog.Error(msg, args...) // Error level to write to Redis
+	logWithCaller(pluginLog.Error, msg, args...) // Error level to write to Redis
 }
 
 func PluginWarn(msg string, args ...any) {
 	pluginLog := GetPluginLogger()
-	pluginLog.Warn(msg, args...)
+	logWithCaller(pluginLog.Warn, msg, args...)
 }
 
 func Debug(msg string, args ...any) {
@@ -491,6 +490,13 @@ type RedisErrorLogHandler struct {
 	source      string // "hub" or "plugin"
 	nodeID      string
 	redisWriter func(entry RedisErrorLogEntry) error
+	attrs       []groupedLogAttr
+	groups      []string
+}
+
+type groupedLogAttr struct {
+	groups []string
+	attr   slog.Attr
 }
 
 // NewRedisErrorLogHandler creates a new Redis error log handler
@@ -508,91 +514,117 @@ func (h *RedisErrorLogHandler) Enabled(ctx context.Context, level slog.Level) bo
 	return h.fileHandler.Enabled(ctx, level)
 }
 
-// Handle implements slog.Handler
+// Handle implements slog.Handler.
 func (h *RedisErrorLogHandler) Handle(ctx context.Context, record slog.Record) error {
-	// Always write to file first
-	if err := h.fileHandler.Handle(ctx, record); err != nil {
-		return err
+	fileErr := h.fileHandler.Handle(ctx, record)
+	minLevel := slog.LevelWarn
+	if h.source == "agent" {
+		minLevel = slog.LevelInfo
+	}
+	if h.redisWriter == nil || record.Level < minLevel {
+		return fileErr
 	}
 
-		// For most sources, only write ERROR and FATAL levels to Redis.
-		// For agent tool-call logs, write INFO and above so that all calls are visible in Agent Tools UI.
-		shouldWrite := false
-		if h.source == "agent" {
-			shouldWrite = record.Level >= slog.LevelInfo
-		} else {
-			shouldWrite = record.Level >= slog.LevelError
-		}
+	entry := RedisErrorLogEntry{
+		Timestamp: record.Time,
+		Level:     record.Level.String(),
+		Message:   record.Message,
+		Source:    h.source,
+		NodeID:    h.nodeID,
+		Details:   make(map[string]interface{}),
+	}
+	if record.PC != 0 {
+		frame, _ := runtime.CallersFrames([]uintptr{record.PC}).Next()
+		entry.Function, entry.File, entry.Line = frame.Function, frame.File, frame.Line
+	}
 
-		if shouldWrite && h.redisWriter != nil {
-		entry := RedisErrorLogEntry{
-			Timestamp: record.Time,
-			Level:     record.Level.String(),
-			Message:   record.Message,
-			Source:    h.source,
-			NodeID:    h.nodeID,
-			Details:   make(map[string]interface{}),
+	for _, bound := range h.attrs {
+		entry.addAttr(bound.groups, bound.attr)
+	}
+	record.Attrs(func(attr slog.Attr) bool {
+		entry.addAttr(h.groups, attr)
+		return true
+	})
+	go func() {
+		if err := h.redisWriter(entry); err != nil {
+			fmt.Fprintf(os.Stderr, "Failed to write log to Redis: %v\n", err)
 		}
+	}()
+	return fileErr
+}
 
-		// Extract attributes
-		record.Attrs(func(attr slog.Attr) bool {
-			switch attr.Key {
-			case "source":
-				// Extract source information if available
-				if attr.Value.Kind() == slog.KindGroup {
-					attrs := attr.Value.Group()
-					for _, groupAttr := range attrs {
-						switch groupAttr.Key {
-						case "function":
-							entry.Function = groupAttr.Value.String()
-						case "file":
-							entry.File = groupAttr.Value.String()
-						case "line":
-							if line, ok := groupAttr.Value.Any().(int); ok {
-								entry.Line = line
-							}
-						}
+func (entry *RedisErrorLogEntry) addAttr(groups []string, attr slog.Attr) {
+	if attr.Equal(slog.Attr{}) {
+		return
+	}
+	attr.Value = attr.Value.Resolve()
+	if len(groups) == 0 {
+		switch {
+		case attr.Key == "error" && attr.Value.Kind() != slog.KindGroup:
+			entry.Error = attr.Value.String()
+			return
+		case attr.Key == "source" && attr.Value.Kind() == slog.KindGroup:
+			for _, field := range attr.Value.Group() {
+				switch field.Key {
+				case "function":
+					entry.Function = field.Value.String()
+				case "file":
+					entry.File = field.Value.String()
+				case "line":
+					if field.Value.Kind() == slog.KindInt64 {
+						entry.Line = int(field.Value.Int64())
 					}
 				}
-			case "error":
-				entry.Error = attr.Value.String()
-			default:
-				entry.Details[attr.Key] = attr.Value.Any()
 			}
-			return true
-		})
-
-		// Write to Redis asynchronously to avoid blocking
-		go func() {
-			if err := h.redisWriter(entry); err != nil {
-				// If Redis write fails, we don't want to crash the application
-				// Just log to stderr as fallback
-				fmt.Fprintf(os.Stderr, "Failed to write error log to Redis: %v\n", err)
-			}
-		}()
+			return
+		}
+	}
+	if attr.Value.Kind() == slog.KindGroup {
+		if attr.Key != "" {
+			groups = append(slices.Clone(groups), attr.Key)
+		}
+		for _, field := range attr.Value.Group() {
+			entry.addAttr(groups, field)
+		}
+		return
 	}
 
-	return nil
+	fields := entry.Details
+	for _, name := range groups {
+		child, _ := fields[name].(map[string]interface{})
+		if child == nil {
+			child = make(map[string]interface{})
+			fields[name] = child
+		}
+		fields = child
+	}
+	value := attr.Value.Any()
+	if err, ok := value.(error); ok {
+		value = err.Error()
+	}
+	fields[attr.Key] = value
 }
 
-// WithAttrs implements slog.Handler
+// WithAttrs implements slog.Handler.
 func (h *RedisErrorLogHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
-	return &RedisErrorLogHandler{
-		fileHandler: h.fileHandler.WithAttrs(attrs),
-		source:      h.source,
-		nodeID:      h.nodeID,
-		redisWriter: h.redisWriter,
+	next := *h
+	next.fileHandler = h.fileHandler.WithAttrs(slices.Clone(attrs))
+	next.attrs = slices.Clone(h.attrs)
+	for _, attr := range attrs {
+		next.attrs = append(next.attrs, groupedLogAttr{groups: h.groups, attr: attr})
 	}
+	return &next
 }
 
-// WithGroup implements slog.Handler
+// WithGroup implements slog.Handler.
 func (h *RedisErrorLogHandler) WithGroup(name string) slog.Handler {
-	return &RedisErrorLogHandler{
-		fileHandler: h.fileHandler.WithGroup(name),
-		source:      h.source,
-		nodeID:      h.nodeID,
-		redisWriter: h.redisWriter,
+	if name == "" {
+		return h
 	}
+	next := *h
+	next.fileHandler = h.fileHandler.WithGroup(name)
+	next.groups = append(slices.Clone(h.groups), name)
+	return &next
 }
 
 func init() {

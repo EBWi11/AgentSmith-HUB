@@ -3,7 +3,8 @@
     <div class="workspace-page-content log-page">
     <header class="workspace-page-heading">
       <h1 class="workspace-title">Agent Logs</h1>
-      <div class="flex items-center space-x-2">
+      <div class="flex flex-wrap items-center gap-2">
+        <RouterLink class="workspace-button" :to="{ name: 'ErrorLogs', query: { source: 'agent', level: 'all' } }">Tool events</RouterLink>
         <button
           @click="refreshLogs"
           :disabled="loading"
@@ -33,7 +34,7 @@
 
     <!-- Filters -->
     <div class="workspace-panel workspace-filters log-filters">
-      <div class="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-7 gap-4">
+      <div class="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-8 gap-4">
         <!-- Node Filter -->
         <div>
           <label for="agent-nodeId" class="block text-sm font-medium text-gray-700 mb-1">Node</label>
@@ -72,7 +73,8 @@
         <!-- Time Range Filter -->
         <div>
           <label for="agent-timeRange" class="block text-sm font-medium text-gray-700 mb-1">Time Range</label>
-          <select id="agent-timeRange" v-model="filters.timeRange" @change="handleTimeRangeChange" class="filter-select">
+          <select id="agent-timeRange" v-model="filters.timeRange" @change="handleTimeRangeChange" :disabled="!!filters.runId" class="filter-select">
+            <option v-if="filters.runId" value="run">Entire run</option>
             <option value="1h">Last Hour</option>
             <option value="6h">Last 6 Hours</option>
             <option value="12h">Last 12 Hours</option>
@@ -83,6 +85,15 @@
           </select>
         </div>
 
+        <div>
+          <label for="agent-status" class="block mb-1">Result</label>
+          <select id="agent-status" v-model="filters.status" @change="applyFilters" class="filter-select">
+            <option value="">All runs</option>
+            <option value="completed">Completed</option>
+            <option value="failed">Failed</option>
+          </select>
+        </div>
+
         <!-- Search -->
         <div class="lg:col-span-3 md:col-span-2">
           <label for="agent-keyword" class="block text-sm font-medium text-gray-700 mb-1">Search</label>
@@ -90,10 +101,15 @@
             id="agent-keyword" v-model="filters.keyword"
             @input="debouncedSearch"
             type="text" 
-            placeholder="Search input, output or error…"
+            placeholder="Search payloads, errors, or trace"
             class="filter-input w-full"
           >
         </div>
+      </div>
+
+      <div v-if="filters.runId" class="mt-3 flex flex-wrap items-center gap-2 text-sm">
+        <span>Run <strong class="break-all">{{ filters.runId }}</strong></span>
+        <button type="button" class="workspace-button" @click="clearRunFilter">Clear run filter</button>
       </div>
 
       <!-- Custom Date Range -->
@@ -134,7 +150,7 @@
       </div>
       
       <div v-else-if="!logs.length" class="workspace-empty">
-        No agent logs found
+        No retained runs match these filters
       </div>
       
       <div v-else class="log-list">
@@ -143,128 +159,69 @@
         </div>
         <div
           v-for="(log, index) in logs"
-          :key="`${log.node_id}-${log.timestamp}-${index}`"
+          :key="log._key"
           class="log-record"
         >
           <LogRecordButton :title="log._displayAgentId" :timestamp="log.timestamp" :time="log._formattedTimestamp"
                            :full-time="log.timestamp ? new Date(log.timestamp).toLocaleString() : ''"
-                           :expanded="expandedLogs.has(index)" @toggle="toggleLogDetail(index)">
+                           :expanded="expandedLogs.has(log._key)" @toggle="toggleLogDetail(log._key)">
             <template #description>
               <span v-if="log.error" class="log-row-note" data-tone="error" :title="log.error">{{ log.error }}</span>
-              <span v-else-if="log.is_test || log._hasMemoryCommitted" class="log-row-note">
-                {{ [log.is_test && 'Test run', log._hasMemoryCommitted && 'Memory committed'].filter(Boolean).join(' · ') }}
-              </span>
+              <span v-else-if="log._summary" class="log-row-note">{{ log._summary }}</span>
             </template>
             <template #context>
               <span>{{ log._displayProjectId || '—' }}</span>
               <small v-if="log.node_id">{{ log.node_id }}</small>
             </template>
             <template #result>
-              <span class="workspace-badge" :data-tone="log.error ? 'error' : log._hasLlmOutput ? 'success' : undefined">
-                {{ log.error ? 'Failed' : log._hasLlmOutput ? 'LLM output' : 'No LLM output' }}
+              <span class="workspace-badge" :data-tone="log.error ? 'error' : log.delivery === 'suppressed' ? 'warning' : log._hasLlmOutput ? 'success' : undefined">
+                {{ log.error ? 'Failed' : log.delivery === 'suppressed' ? 'Suppressed' : log._hasLlmOutput ? 'Completed' : 'No LLM output' }}
               </span>
             </template>
           </LogRecordButton>
 
-          <!-- Log Details: Input / Output / Trace (stacked) -->
-          <div v-if="expandedLogs.has(index)" class="log-row-detail space-y-4 min-w-0">
-            <!-- Top: Input -->
-            <details class="rounded-lg border border-gray-200 overflow-hidden min-w-0 log-io-section">
-              <summary
-                class="cursor-pointer list-none px-4 py-3 bg-gray-100 border-b border-gray-200 flex items-center justify-between gap-3
-                       [&::-webkit-details-marker]:hidden"
-              >
-                <div class="min-w-0">
-                  <h4 class="text-sm font-semibold text-gray-900">Input</h4>
-                  <p class="text-xs text-gray-500 mt-0.5">Raw event JSON (full inbound payload)</p>
-                  <p class="text-xs text-gray-500 mt-1 leading-relaxed">
-                    In the Trace below, LLM input is stored as <span class="font-mono bg-gray-200/80 px-1 rounded">[omitted]</span> (to avoid repeating full context).
-                    Full inbound payload is shown here.
-                  </p>
-                </div>
-                <svg class="log-io-section-chevron w-4 h-4 text-gray-500 shrink-0 transition-transform duration-200" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7" />
-                </svg>
-              </summary>
+          <div v-if="expandedLogs.has(log._key)" class="log-row-detail space-y-4 min-w-0">
+            <dl class="log-metadata">
+              <div v-for="field in log._metadata" :key="field.label">
+                <dt>{{ field.label }}</dt>
+                <dd>{{ field.value }}</dd>
+              </div>
+            </dl>
+            <RouterLink
+              v-if="log.id && log._hasToolEvents"
+              :to="{ name: 'ErrorLogs', query: { source: 'agent', level: 'all', run_id: log.id } }"
+              class="workspace-button"
+            >View tool events for this run</RouterLink>
+            <LogPayload v-if="log.error" label="Run error" :value="log.error" />
 
-              <div class="p-4 bg-white">
-                <template v-if="log.raw_input">
-                  <p
-                    v-if="log._isRawInputTruncated"
-                    class="text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-md px-3 py-2 mb-2"
-                  >
-                    This row contains a truncated JSON snapshot (older hub or oversized event). Upgrade / redeploy hub for larger agent log payloads, or export raw from upstream.
-                  </p>
-                  <JsonViewer
-                    v-if="log._parsedRawInput != null"
-                    :value="log._parsedRawInput"
-                    height="auto"
-                    expand-vertical
-                    class="min-w-0"
-                  />
-                  <div v-else class="bg-gray-50 border border-gray-200 rounded-md p-3 min-w-0">
-                    <pre class="text-sm text-gray-800 whitespace-pre-wrap break-words font-mono leading-relaxed">{{ log.raw_input }}</pre>
-                  </div>
-                </template>
-                <p v-else class="text-sm text-gray-500">No input payload recorded.</p>
+            <details class="log-io-section">
+              <summary>Input event</summary>
+              <div>
+                <p v-if="log._isRawInputTruncated" class="log-payload-note">The stored input snapshot was truncated.</p>
+                <LogPayload v-if="log.raw_input" label="Raw input" :value="log.raw_input" />
+                <p v-else class="log-payload-note">No input payload recorded.</p>
               </div>
             </details>
 
-            <!-- Middle: Output (LLM only) -->
-            <details class="rounded-lg border border-gray-200 overflow-hidden min-w-0 log-io-section" open>
-              <summary
-                class="cursor-pointer list-none px-4 py-3 bg-gray-100 border-b border-gray-200 flex items-center justify-between gap-3
-                       [&::-webkit-details-marker]:hidden"
-              >
-                <div class="min-w-0">
-                  <h4 class="text-sm font-semibold text-gray-900">Output</h4>
-                  <p class="text-xs text-gray-500 mt-0.5">LLM block only (not full forwarded message)</p>
-                </div>
-                <svg class="log-io-section-chevron w-4 h-4 text-gray-500 shrink-0 transition-transform duration-200" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7" />
-                </svg>
-              </summary>
-
-              <div class="p-4 bg-white">
-                <template v-if="log._hasLlmOutput">
-                  <p
-                    v-if="log._isRawOutputTruncated"
-                    class="text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-md px-3 py-2 mb-2"
-                  >
-                    Raw output was truncated when stored; the LLM block below may be incomplete or missing.
-                  </p>
-                  <JsonViewer
-                    :value="log._llmOutput"
-                    height="auto"
-                    expand-vertical
-                    class="min-w-0"
-                  />
-                </template>
-                <p v-else class="text-sm text-gray-500">No LLM output block for this run.</p>
+            <details class="log-io-section" open>
+              <summary>Output</summary>
+              <div class="space-y-3">
+                <p v-if="log._isRawOutputTruncated" class="log-payload-note">The stored output snapshot was truncated.</p>
+                <LogPayload v-if="log._hasLlmOutput" label="LLM result" :value="log._llmOutput" />
+                <details v-if="log.raw_output && log._hasLlmOutput" class="log-io-section">
+                  <summary>Full output event</summary>
+                  <div><LogPayload label="Raw output" :value="log.raw_output" /></div>
+                </details>
+                <LogPayload v-else-if="log.raw_output" label="Raw output" :value="log.raw_output" />
+                <p v-else class="log-payload-note">No output payload recorded.</p>
               </div>
             </details>
 
-            <!-- Bottom: Trace (collapsed by default) -->
-            <details class="log-trace-shell rounded-lg border border-gray-200 overflow-hidden min-w-0">
-              <summary
-                class="cursor-pointer list-none px-4 py-3 bg-gray-100 border-b border-gray-200 flex items-center justify-between gap-3 hover:bg-gray-200/80 select-none [&::-webkit-details-marker]:hidden"
-              >
-                <div>
-                  <h4 class="text-sm font-semibold text-gray-900">Trace</h4>
-                  <p class="text-xs text-gray-500 mt-0.5">Each LLM / tool step; LLM input is [omitted] (see Input above)</p>
-                </div>
-                <svg
-                  class="log-trace-shell-chevron w-4 h-4 text-gray-500 shrink-0 transition-transform duration-200"
-                  fill="none"
-                  stroke="currentColor"
-                  viewBox="0 0 24 24"
-                >
-                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7" />
-                </svg>
-              </summary>
-              <div class="p-4 bg-white border-t border-gray-100">
-                <AgentTraceViewer v-if="log.trace" :trace="log.trace" :default-open="false" />
-                <p v-else class="text-sm text-gray-500">No trace for this run (e.g. timeout, no LLM call reached). See Input above.</p>
+            <details class="log-io-section">
+              <summary>Execution trace</summary>
+              <div class="space-y-3">
+                <AgentTraceViewer v-if="log.trace" :trace="log.trace" />
+                <p v-else class="log-payload-note">No model or tool step recorded.</p>
               </div>
             </details>
 
@@ -334,7 +291,7 @@
                 </div>
                 Memory has been applied for this log from your feedback. Further comments are disabled.
               </div>
-              <div v-else class="rounded-xl border border-gray-200 bg-gradient-to-b from-gray-50 to-white p-4 shadow-sm">
+              <div v-else-if="log.id && log.agent_id" class="rounded-xl border border-gray-200 bg-gradient-to-b from-gray-50 to-white p-4 shadow-sm">
                 <label :for="'agent-log-comment-' + index" class="block text-xs font-medium text-gray-600 mb-1.5">Feedback</label>
                 <textarea
                   :id="'agent-log-comment-' + index"
@@ -405,15 +362,19 @@
 
 <script setup>
 import LogRecordButton from '../components/LogRecordButton.vue'
-import { ref, shallowRef, reactive, onMounted, inject, computed, defineAsyncComponent } from 'vue'
+import LogPayload from '../components/LogPayload.vue'
+import { useRoute, useRouter } from 'vue-router'
+import { downloadLogCSV } from '../utils/logs'
+import { ref, shallowRef, reactive, onMounted, inject, computed, defineAsyncComponent, watch } from 'vue'
 import { hubApi } from '@/api'
 import { debounce } from '../utils/performance'
 import { useDataCacheStore } from '../stores/dataCache'
 const AgentTraceViewer = defineAsyncComponent(() => import('../components/AgentTraceViewer.vue'))
-const JsonViewer = defineAsyncComponent(() => import('../components/JsonViewer.vue'))
 
 const $message = inject('$message')
 const dataCache = useDataCacheStore()
+const route = useRoute()
+const router = useRouter()
 
 const loading = ref(false)
 const error = ref(null)
@@ -425,6 +386,8 @@ const filters = reactive({
   nodeId: 'all',
   project: '',
   agent: '',
+  runId: '',
+  status: '',
   timeRange: '1h',
   startDate: '',
   endDate: '',
@@ -452,18 +415,13 @@ const totalPages = computed(() => {
   return Math.max(1, Math.ceil(totalCount.value / pageSize.value))
 })
 
-function setDefaultTimeRange() {
-  filters.timeRange = '1h'
-  filters.startDate = ''
-  filters.endDate = ''
-}
-
 function getTimeRangeParams() {
-  if (filters.timeRange === 'custom' && filters.startDate && filters.endDate) {
-    return {
-      start_time: new Date(filters.startDate).toISOString(),
-      end_time: new Date(filters.endDate).toISOString()
-    }
+  if (filters.runId) return {}
+  if (filters.timeRange === 'custom') {
+    const range = {}
+    if (filters.startDate) range.start_time = new Date(filters.startDate).toISOString()
+    if (filters.endDate) range.end_time = new Date(filters.endDate).toISOString()
+    return range
   }
 
   const end = new Date()
@@ -500,8 +458,6 @@ function getTimeRangeParams() {
 
 function buildApiParams() {
   const params = {
-    source: 'agent',
-    level: 'all',
     limit: pageSize.value,
     offset: (currentPage.value - 1) * pageSize.value
   }
@@ -521,11 +477,15 @@ function buildApiParams() {
     params.agent = filters.agent
   }
 
+  if (filters.status) params.status = filters.status
+  if (filters.runId) params.id = filters.runId
   Object.assign(params, getTimeRangeParams())
   return params
 }
 
+let requestVersion = 0
 const fetchLogs = async () => {
+  const version = ++requestVersion
   loading.value = true
   error.value = null
 
@@ -533,13 +493,20 @@ const fetchLogs = async () => {
     const params = buildApiParams()
     const response = await hubApi.getAgentLogs(params)
 
+    if (version !== requestVersion) return
     logs.value = (response.logs || []).map(enrichAgentLog)
     totalCount.value = response.total_count || 0
+    if (currentPage.value > totalPages.value) {
+      currentPage.value = totalPages.value
+      return fetchLogs()
+    }
+    if (filters.runId && logs.value.length) expandedLogs.value.add(logs.value[0]._key)
   } catch (err) {
+    if (version !== requestVersion) return
     error.value = err.message
     $message?.error?.('Failed to fetch agent logs: ' + err.message)
   } finally {
-    loading.value = false
+    if (version === requestVersion) loading.value = false
   }
 }
 
@@ -616,58 +583,16 @@ function isTruncatedPayload(s) {
   return TRUNCATED_AGENT_LOG_SUFFIX.test(String(s))
 }
 
-/** Parsed value for JsonViewer, or null if not valid JSON. */
-function parseForJsonViewer(raw) {
-  if (raw === null || raw === undefined || raw === '') return null
-  if (typeof raw === 'object') return raw
-  const text = String(raw)
-  const tryParse = (t) => {
-    try {
-      return JSON.parse(t)
-    } catch {
-      return null
-    }
-  }
-  let v = tryParse(text)
-  if (v !== null) return v
-  const stripped = stripAgentLogTruncationSuffix(text)
-  if (stripped !== text) {
-    v = tryParse(stripped)
-    if (v !== null) return v
-  }
-  return null
-}
-
-/**
- * Agent raw_output is the full forwarded message (original fields + llm block).
- * UI should show only the LLM portion here; Trace still holds tool/LLM steps.
- */
-function extractLlmOnlyFromRawOutput(log) {
-  const raw = log?.raw_output
-  if (raw === null || raw === undefined || raw === '') return null
-
-  let parsed
+function extractLlmOutput(raw, agentId) {
+  if (!raw) return null
   try {
-    parsed = typeof raw === 'object' ? raw : JSON.parse(stripAgentLogTruncationSuffix(String(raw)))
+    const parsed = typeof raw === 'object' ? raw : JSON.parse(stripAgentLogTruncationSuffix(raw))
+    const llm = parsed?.llm
+    if (llm && typeof llm === 'object' && !Array.isArray(llm) && agentId) return llm[agentId] ?? null
+    return llm ?? null
   } catch {
     return null
   }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
-
-  const llm = parsed.llm
-  if (llm === null || llm === undefined) return null
-  if (typeof llm !== 'object' || Array.isArray(llm)) return llm
-
-  const agentId = log?.agent_id || extractAgentFromContext(log)
-  if (agentId && Object.prototype.hasOwnProperty.call(llm, agentId)) {
-    return llm[agentId]
-  }
-  return llm
-}
-
-function hasLlmOutput(log) {
-  const v = extractLlmOnlyFromRawOutput(log)
-  return v !== null && v !== undefined
 }
 
 function hasLogMemoryCommitted(log) {
@@ -676,32 +601,10 @@ function hasLogMemoryCommitted(log) {
 }
 
 function exportLogs() {
-  if (logs.value.length === 0) return
-
-  const csvContent = [
-    ['Timestamp', 'Node', 'Agent', 'ProjectNode', 'Error', 'RawInput', 'RawOutput', 'Trace'].join(','),
-    ...logs.value.map(log => [
-      log.timestamp,
-      log.node_id || '',
-      `"${(log.agent_id || '').replace(/"/g, '""')}"`,
-      `"${(log.project_node_sequence || '').replace(/"/g, '""')}"`,
-      `"${(log.error || '').replace(/"/g, '""')}"`,
-      `"${(log.raw_input || '').replace(/"/g, '""')}"`,
-      `"${(log.raw_output || '').replace(/"/g, '""')}"`,
-      `"${(log.trace || '').replace(/"/g, '""')}"`
-    ].join(','))
-  ].join('\n')
-
-  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' })
-  const link = document.createElement('a')
-  const url = URL.createObjectURL(blob)
-  link.setAttribute('href', url)
-  link.setAttribute('download', `agent-logs-${new Date().toISOString().slice(0, 19)}.csv`)
-  link.style.visibility = 'hidden'
-  document.body.appendChild(link)
-  link.click()
-  document.body.removeChild(link)
-  URL.revokeObjectURL(url)
+  downloadLogCSV('agent-logs',
+    ['Timestamp', 'Node', 'Agent', 'Project', 'Project node sequence', 'Run ID', 'Duration ms', 'Delivery', 'Error', 'Raw input', 'Raw output', 'Trace'],
+    logs.value.map(log => [log.timestamp, log.node_id, log.agent_id, log.project_id, log.project_node_sequence,
+      log.id, log._durationMs, log.delivery, log.error, log.raw_input, log.raw_output, log.trace]))
 }
 
 async function submitFeedbackAndMemory(log) {
@@ -737,65 +640,31 @@ async function submitFeedbackAndMemory(log) {
   }
 }
 
-// Helpers to extract agent / project / tool from context JSON string (Details)
-function safeParseContext(log) {
-  if (!log.context) return {}
-  try {
-    return JSON.parse(log.context)
-  } catch {
-    return {}
-  }
-}
-
-function extractAgentFromContext(log) {
-  const ctx = safeParseContext(log)
-  return ctx.agent || ''
-}
-
-function extractProjectFromContext(log) {
-  const ctx = safeParseContext(log)
-  return ctx.project_node_sequence || ''
-}
-
-function extractProjectId(log) {
-  if (log?.project_id) return log.project_id
-  const ctx = safeParseContext(log)
-  return ctx.project || ''
-}
-
-function extractToolNameFromContext(log) {
-  const ctx = safeParseContext(log)
-  if (ctx.kind === 'plugin') {
-    return ctx.plugin || ''
-  }
-  if (ctx.kind === 'skill') {
-    if (ctx.skill && ctx.function) return `${ctx.skill}.${ctx.function}`
-    return ctx.skill || ctx.function || ''
-  }
-  return ''
-}
-
-function enrichAgentLog(log) {
-  const parsedContext = safeParseContext(log)
-  const displayAgentId = log.agent_id || parsedContext.agent || 'Unknown Agent'
-  const displayProjectId = log.project_id || parsedContext.project || ''
-  const parsedRawInput = parseForJsonViewer(log.raw_input)
-  const llmOutput = extractLlmOnlyFromRawOutput({
-    ...log,
-    context: Object.keys(parsedContext).length ? JSON.stringify(parsedContext) : log.context
-  })
-
+function enrichAgentLog(log, index) {
+  const llmOutput = extractLlmOutput(log.raw_output, log.agent_id)
+  const duration = log.duration_ms ?? llmOutput?.processing_time_ms
+  const durationLabel = Number.isFinite(duration) ? duration.toLocaleString(undefined, { maximumFractionDigits: 2 }) + ' ms' : ''
+  const committed = hasLogMemoryCommitted(log)
   return {
     ...log,
+    _key: log.id ? log.agent_id + ':' + log.id : log.node_id + ':' + log.timestamp + ':' + index,
     _formattedTimestamp: formatTimestamp(log.timestamp),
-    _displayAgentId: displayAgentId,
-    _displayProjectId: displayProjectId,
-    _parsedRawInput: parsedRawInput,
+    _displayAgentId: log.agent_id || 'Unknown agent',
+    _displayProjectId: log.project_id || log.project_node_sequence,
+    _summary: [durationLabel, log.is_test && 'Test run', committed && 'Memory committed'].filter(Boolean).join(' · '),
+    _durationMs: duration,
+    _hasToolEvents: log.duration_ms != null && /"type"\s*:\s*"tool"/.test(log.trace || ''),
     _isRawInputTruncated: isTruncatedPayload(log.raw_input),
     _llmOutput: llmOutput,
-    _hasLlmOutput: llmOutput !== null && llmOutput !== undefined,
-    _isRawOutputTruncated: Boolean(log.raw_output) && isTruncatedPayload(log.raw_output),
-    _hasMemoryCommitted: hasLogMemoryCommitted(log)
+    _hasLlmOutput: llmOutput !== null,
+    _isRawOutputTruncated: isTruncatedPayload(log.raw_output),
+    _hasMemoryCommitted: committed,
+    _metadata: [
+      ['Run ID', log.id], ['Timestamp', formatTimestamp(log.timestamp)], ['Agent', log.agent_id],
+      ['Project', log.project_id], ['Node', log.node_id], ['Project node sequence', log.project_node_sequence],
+      ['Duration', durationLabel],
+      ['Delivery', { pipeline: 'Pipeline output', suppressed: 'Suppressed by agent' }[log.delivery]]
+    ].filter(([, value]) => value).map(([label, value]) => ({label, value}))
   }
 }
 
@@ -807,13 +676,18 @@ function handleTimeRangeChange() {
   }
 }
 
-onMounted(async () => {
-  setDefaultTimeRange()
-  try {
-    await fetchAvailableNodes()
-  } catch {}
-  await fetchLogs()
-})
+function clearRunFilter() {
+  router.replace({ query: { ...route.query, id: undefined } })
+}
+
+watch([() => route.query.agent, () => route.query.id], ([agent, id], previous) => {
+  if (!previous.length || agent !== previous[0]) filters.agent = typeof agent === 'string' ? agent : ''
+  filters.runId = typeof id === 'string' ? id : ''
+  filters.timeRange = filters.runId ? 'run' : '1h'
+  applyFilters()
+}, { immediate: true })
+
+onMounted(fetchAvailableNodes)
 </script>
 
 <style scoped>
@@ -848,12 +722,19 @@ onMounted(async () => {
 }
 
 /* Trace panel: chevron reflects open state (Tailwind 3.3 has no group-open on <details>) */
-.log-trace-shell[open] > summary .log-trace-shell-chevron {
-  transform: rotate(180deg);
+.log-io-section {
+  min-width: 0;
+  border: 1px solid var(--workspace-line);
+  border-radius: 8px;
 }
-
-/* Input/Output panels: chevron reflects open state */
-.log-io-section[open] > summary .log-io-section-chevron {
-  transform: rotate(180deg);
+.log-io-section summary {
+  cursor: pointer;
+  padding: 8px 12px;
+  color: var(--workspace-ink);
+  background: var(--workspace-subtle);
+  font-size: .85rem;
+  font-weight: 650;
 }
+.log-io-section > div { padding: 10px 12px; }
+.log-payload-note { color: var(--workspace-muted); font-size: .8rem; }
 </style>

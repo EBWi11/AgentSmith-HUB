@@ -15,9 +15,10 @@ import (
 // type "llm" = one chat completion request/response (full input messages + model output).
 // type "tool" = one executed tool with arguments and result string.
 type AgentTraceStep struct {
-	Type  string `json:"type"` // "llm" | "tool"
-	Round int    `json:"round"`
-	At    string `json:"at,omitempty"` // RFC3339Nano timestamp
+	Type       string   `json:"type"` // "llm" | "tool"
+	Round      int      `json:"round"`
+	At         string   `json:"at,omitempty"` // RFC3339Nano timestamp
+	DurationMS *float64 `json:"duration_ms,omitempty"`
 
 	// --- type == "llm" ---
 	Model            string              `json:"model,omitempty"`
@@ -195,32 +196,33 @@ func (a *Agent) processAndForward(stop <-chan struct{}, msg map[string]interface
 	origJSON := formatMessageAsJSON(msg)
 
 	start := time.Now()
-	result, trace := a.processMessageWithTrace(msg, stop)
+	runID := common.NewUUID()
+	result, trace := a.processMessageWithTrace(msg, stop, runID)
 	elapsedNs := time.Since(start).Nanoseconds()
+	durationMS := float64(elapsedNs) / 1e6
 	atomic.AddUint64(&a.processTotal, 1)
 	atomic.AddUint64(&a.processLatencyNs, uint64(elapsedNs))
 	// Record per-agent daily statistics in Redis for cluster-wide aggregation.
 	_ = common.IncrementAgentDailyStats(a.Id, uint64(elapsedNs))
 
-	// Attach processing time to this agent's LLM block if present.
-	if topLlm, ok := result["llm"].(map[string]interface{}); ok {
-		if agentLlm, ok := topLlm[a.Id].(map[string]interface{}); ok {
-			agentLlm["processing_time_ms"] = float64(elapsedNs) / 1e6
-		}
-	}
-
-	// Build high-level error string (if any) for logging purposes.
 	var errStr string
-	if topLlm, ok := result["llm"].(map[string]interface{}); ok {
-		if agentLlm, ok := topLlm[a.Id].(map[string]interface{}); ok {
-			if v, ok := agentLlm["error"].(string); ok && v != "" {
-				errStr = v
-			}
+	var noForward, noOriginalData bool
+	if topLLM, ok := result["llm"].(map[string]interface{}); ok {
+		if agentLLM, ok := topLLM[a.Id].(map[string]interface{}); ok {
+			agentLLM["processing_time_ms"] = durationMS
+			errStr, _ = agentLLM["error"].(string)
+			noForward, _ = agentLLM["_no_forward"].(bool)
+			noOriginalData, _ = agentLLM["_no_oridata"].(bool)
 		}
 	}
+	if noOriginalData {
+		result = map[string]interface{}{"llm": result["llm"]}
+	}
+	delivery := "pipeline"
+	if noForward {
+		delivery = "suppressed"
+	}
 
-	// Serialize result and trace for logging.
-	outJSON := formatMessageAsJSON(result)
 	var traceJSON string
 	if len(trace) > 0 {
 		if data, err := json.Marshal(trace); err == nil {
@@ -228,49 +230,22 @@ func (a *Agent) processAndForward(stop <-chan struct{}, msg map[string]interface
 		}
 	}
 
-	// Persist per-message Agent log into Redis with 7-day TTL.
-	_ = common.WriteAgentLogToRedis(common.AgentLogEntry{
-		ID:                  fmt.Sprintf("%d", time.Now().UnixNano()),
+	if err := common.WriteAgentLogToRedis(common.AgentLogEntry{
+		ID:                  runID,
 		Timestamp:           time.Now(),
 		NodeID:              common.GetNodeID(),
 		AgentID:             a.Id,
 		ProjectID:           a.ProjectID,
 		ProjectNodeSequence: a.ProjectNodeSequence,
+		IsTest:              a.testPipeline != nil,
+		DurationMS:          &durationMS,
+		Delivery:            delivery,
 		RawInput:            origJSON,
-		RawOutput:           outJSON,
+		RawOutput:           formatMessageAsJSON(result),
 		Trace:               traceJSON,
 		Error:               errStr,
-	})
-
-	// Optional control tags from agent output:
-	// - _no_forward: do not send this message to any downstream components.
-	// - _no_oridata: strip original data, only keep the merged llm block.
-	//
-	// These flags are expected to be set in the JSON object that the LLM
-	// returns for this agent (i.e. inside msg["llm"][agentId]).
-	var noForward, noOriData bool
-	if topLlm, ok := result["llm"].(map[string]interface{}); ok {
-		if agentLlm, ok := topLlm[a.Id].(map[string]interface{}); ok {
-			if v, ok := agentLlm["_no_forward"].(bool); ok && v {
-				noForward = true
-			}
-			if v, ok := agentLlm["_no_oridata"].(bool); ok && v {
-				noOriData = true
-			}
-		}
-	}
-
-	// When _no_oridata is true, drop all original fields and only keep the
-	// aggregated LLM results block for downstream components.
-	if noOriData {
-		if llmVal, ok := result["llm"]; ok {
-			result = map[string]interface{}{
-				"llm": llmVal,
-			}
-		} else {
-			// No llm block; fall back to empty map to avoid leaking original data.
-			result = map[string]interface{}{}
-		}
+	}); err != nil {
+		logger.Warn("Unable to persist agent run", "agent", a.Id, "run_id", runID, "error", err)
 	}
 
 	if a.sampler != nil {
@@ -381,10 +356,10 @@ func (a *Agent) processMessage(msg map[string]interface{}) map[string]interface{
 // plus a full trace: every LLM call (input_messages + model output) and every tool
 // execution (arguments + result). The final JSON-only LLM round is included.
 func (a *Agent) ProcessMessageWithTrace(msg map[string]interface{}) (result map[string]interface{}, trace []AgentTraceStep) {
-	return a.processMessageWithTrace(msg, nil)
+	return a.processMessageWithTrace(msg, nil, "")
 }
 
-func (a *Agent) processMessageWithTrace(msg map[string]interface{}, stop <-chan struct{}) (result map[string]interface{}, trace []AgentTraceStep) {
+func (a *Agent) processMessageWithTrace(msg map[string]interface{}, stop <-chan struct{}, runID string) (result map[string]interface{}, trace []AgentTraceStep) {
 	// A fan-out can deliver this event to several nodes. The Agent owns its copy.
 	if msg != nil {
 		msg = common.MapDeepCopy(msg)
@@ -419,12 +394,15 @@ func (a *Agent) processMessageWithTrace(msg map[string]interface{}, stop <-chan 
 		}
 
 		inputSnap := cloneMessagesForTrace(conversation)
+		callStart := time.Now()
 		resp, err := callChatWithTools(
 			a.Config.Model, conversation, toolDefs,
 			a.Config.MaxTokens, a.Config.Temperature, a.Config.TokenLimitParam,
 			a.Config.ReasoningMode, a.Config.ReasoningBudgetTokens, ctx,
 		)
-		trace = append(trace, newLLMTraceStep(round+1, model, inputSnap, resp, err))
+		step := newLLMTraceStep(round+1, model, inputSnap, resp, err)
+		step.DurationMS = traceDurationMS(callStart)
+		trace = append(trace, step)
 		if err != nil {
 			return a.attachLlmError(msg, fmt.Sprintf("agent LLM call failed: %v", err)), trace
 		}
@@ -432,9 +410,10 @@ func (a *Agent) processMessageWithTrace(msg map[string]interface{}, stop <-chan 
 		if len(resp.ToolCalls) > 0 {
 			conversation = append(conversation, resp.AssistantMessage())
 			for _, call := range resp.ToolCalls {
-				toolResult := a.executeFunctionCall(call)
+				toolStart := time.Now()
+				toolResult, toolErr := a.executeFunctionCall(call, runID)
 				conversation = append(conversation, ToolResultMessage(call.ID, toolResult))
-				trace = append(trace, AgentTraceStep{
+				step := AgentTraceStep{
 					Type:       "tool",
 					Round:      round + 1,
 					At:         time.Now().UTC().Format(time.RFC3339Nano),
@@ -443,7 +422,12 @@ func (a *Agent) processMessageWithTrace(msg map[string]interface{}, stop <-chan 
 					ToolName:   call.Function.Name,
 					Arguments:  call.Function.Arguments,
 					Result:     toolResult,
-				})
+					DurationMS: traceDurationMS(toolStart),
+				}
+				if toolErr != nil {
+					step.Error = toolErr.Error()
+				}
+				trace = append(trace, step)
 			}
 			continue
 		}
@@ -456,6 +440,11 @@ func (a *Agent) processMessageWithTrace(msg map[string]interface{}, stop <-chan 
 	}
 
 	return a.attachLlmError(msg, "agent max ReAct rounds exceeded"), trace
+}
+
+func traceDurationMS(start time.Time) *float64 {
+	ms := float64(time.Since(start).Nanoseconds()) / 1e6
+	return &ms
 }
 
 func ensureLlmMap(msg map[string]interface{}) map[string]interface{} {

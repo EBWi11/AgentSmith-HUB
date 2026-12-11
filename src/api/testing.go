@@ -1081,9 +1081,8 @@ func connectCheck(c echo.Context) error {
 func getProjectComponents(c echo.Context) error {
 	id := c.Param("id")
 
-	// Try to get from existing running project first
+	// Use the applied graph when the project is loaded.
 	if existingProj, exists := project.GetProject(id); exists {
-		// Project is already loaded in memory, extract directly
 		result := extractComponentsFromProject(existingProj)
 		return c.JSON(http.StatusOK, map[string]interface{}{
 			"success":         true,
@@ -1156,13 +1155,13 @@ func extractComponentsFromProject(proj *project.Project) map[string]interface{} 
 		"agents":   {},
 	}
 
-	// Extract unique component names from FlowNodes
+	// Extract unique component names from the applied graph.
 	inputNames := make(map[string]bool)
 	outputNames := make(map[string]bool)
 	rulesetNames := make(map[string]bool)
 	agentNames := make(map[string]bool)
 
-	for _, node := range proj.FlowNodes {
+	for _, node := range proj.BackUpFlowNodes {
 		if node.FromType == "INPUT" {
 			inputNames[node.FromID] = true
 		}
@@ -1475,9 +1474,8 @@ func connectCheckWithConfig(c echo.Context, normalizedType, id string) error {
 func getProjectComponentSequences(c echo.Context) error {
 	id := c.Param("id")
 
-	// Try to get from existing running project first
+	// Use the applied graph when the project is loaded.
 	if existingProj, exists := project.GetProject(id); exists {
-		// Project is already loaded in memory, extract directly from FlowNodes
 		result := extractSequencesFromProject(existingProj)
 		return c.JSON(http.StatusOK, map[string]interface{}{
 			"success": true,
@@ -1543,7 +1541,7 @@ func extractSequencesFromProject(proj *project.Project) map[string]map[string][]
 	allSequences := make(map[string]map[string]map[string]bool) // componentType -> componentId -> set of sequences
 
 	// Process each FlowNode to extract PNS information
-	for _, node := range proj.FlowNodes {
+	for _, node := range proj.BackUpFlowNodes {
 		// Extract FROM component sequences
 		fromType := strings.ToLower(node.FromType)
 		fromId := node.FromID

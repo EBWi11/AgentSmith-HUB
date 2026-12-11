@@ -457,3 +457,17 @@
   padding: 14px 16px;
   border-top: 1px solid var(--workspace-line);
 }
+
+.log-metadata {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 185px), 1fr));
+  gap: 9px 16px;
+  padding: 10px 12px;
+  border: 1px solid var(--workspace-line);
+  border-radius: 8px;
+  background: var(--workspace-surface);
+  font-size: .8rem;
+}
+
+.log-metadata dt { color: var(--workspace-muted); font-size: .75rem; }
+.log-metadata dd { color: var(--workspace-ink); overflow-wrap: anywhere; }

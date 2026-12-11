@@ -18,7 +18,7 @@ import 'prismjs/themes/prism.css'
 
 const props = defineProps({
   value: {
-    type: [String, Object, Array],
+    type: [String, Object, Array, Number, Boolean, null],
     required: true
   },
   height: {
@@ -42,26 +42,19 @@ function escapeHtml(s) {
     .replace(/"/g, '&quot;')
 }
 
-// Format and highlight JSON using Prism
-const highlightedJson = computed(() => {
-  let jsonString = ''
-  
+const formatted = computed(() => {
   if (typeof props.value === 'string') {
     try {
-      // Try to parse and reformat
-      const parsed = JSON.parse(props.value)
-      jsonString = JSON.stringify(parsed, null, 2)
+      return { text: JSON.stringify(JSON.parse(props.value), null, 2), json: true }
     } catch {
-      // Not valid JSON: show escaped plain text (avoid v-html XSS)
-      return escapeHtml(props.value)
+      return { text: props.value, json: false }
     }
-  } else {
-    jsonString = JSON.stringify(props.value, null, 2)
   }
-  
-  // Use Prism to highlight the JSON
-  return Prism.highlight(jsonString, Prism.languages.json, 'json')
+  return { text: JSON.stringify(props.value, null, 2) ?? '', json: true }
 })
+const highlightedJson = computed(() => formatted.value.json
+  ? Prism.highlight(formatted.value.text, Prism.languages.json, 'json')
+  : escapeHtml(formatted.value.text))
 
 function handleKeydown(event) {
   const isSelectAll = (event.metaKey || event.ctrlKey) && String(event.key).toLowerCase() === 'a'
@@ -70,17 +63,23 @@ function handleKeydown(event) {
   // Keep Cmd/Ctrl+A scoped to current JSON block.
   event.preventDefault()
   event.stopPropagation()
+  selectAll()
+}
 
+function selectAll() {
   const el = jsonContentRef.value
   if (!el) return
 
   const selection = window.getSelection()
   if (!selection) return
+  el.focus({ preventScroll: true })
   const range = document.createRange()
   range.selectNodeContents(el)
   selection.removeAllRanges()
   selection.addRange(range)
 }
+
+defineExpose({ selectAll, getText: () => formatted.value.text })
 </script>
 
 <style scoped>
@@ -156,4 +155,4 @@ function handleKeydown(event) {
   background-color: #add6ff;
   color: #000000;
 }
-</style> 
+</style>

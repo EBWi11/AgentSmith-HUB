@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -154,21 +155,21 @@ func SafeDeletePluginComponentWithCommit(id string, commit func() error) ([]stri
 		return nil, fmt.Errorf("plugin %s is referenced by ruleset(s): %v", id, referencingRulesets)
 	}
 
-	affectedProjects := getProjectsUsingAgents(getAgentsUsingPlugin(id, true), shouldRestartProjectForComponentChange)
+	affectedProjects := getProjectsUsingAgents(GetAgentsUsingPlugin(id), shouldRestartProjectForComponentChange)
 	if _, err := plugin.SafeDeletePluginWithCommit(id, commit); err != nil {
 		return nil, err
 	}
 	return affectedProjects, nil
 }
 
-func agentUsesPlugin(a *agent.Agent, pluginID string, includeAll bool) bool {
+func agentUsesPlugin(a *agent.Agent, pluginID string) bool {
 	if a == nil || a.Config == nil {
 		return false
 	}
 
 	switch tools := a.Config.Tools.(type) {
 	case string:
-		return includeAll && tools == "all"
+		return tools == "all"
 	case []string:
 		for _, name := range tools {
 			if name == pluginID {
@@ -185,10 +186,11 @@ func agentUsesPlugin(a *agent.Agent, pluginID string, includeAll bool) bool {
 	return false
 }
 
-func getAgentsUsingPlugin(pluginID string, includeAll bool) []string {
-	var agentIDs []string
+// GetAgentsUsingPlugin returns applied agent configurations that allow this plugin as a tool.
+func GetAgentsUsingPlugin(pluginID string) []string {
+	agentIDs := make([]string, 0)
 	ForEachAgent(func(agentID string, a *agent.Agent) bool {
-		if agentUsesPlugin(a, pluginID, includeAll) {
+		if agentUsesPlugin(a, pluginID) {
 			agentIDs = append(agentIDs, agentID)
 		}
 		return true
@@ -360,7 +362,7 @@ func GetAffectedProjects(componentType string, componentID string) []string {
 		for _, projectID := range getProjectsUsingRulesets(rulesetIDs, shouldRestartProjectForComponentChange) {
 			affectedProjects[projectID] = struct{}{}
 		}
-		agentIDs := getAgentsUsingPlugin(componentID, true)
+		agentIDs := GetAgentsUsingPlugin(componentID)
 		for _, projectID := range getProjectsUsingAgents(agentIDs, shouldRestartProjectForComponentChange) {
 			affectedProjects[projectID] = struct{}{}
 		}
@@ -827,6 +829,7 @@ func newProject(path, raw, id string, test bool, loadComponent func(kind, id str
 		p.SetProjectStatus(common.StatusError, err)
 		return p, fmt.Errorf("failed to initialize project components: %w", err)
 	}
+	p.BackUpFlowNodes = slices.Clone(p.FlowNodes)
 
 	// For test projects, do NOT add to GlobalProject - keep them completely isolated
 	if !test {
@@ -856,7 +859,6 @@ func (p *Project) parseContent() error {
 	edgeSet := make(map[string]struct{}) // Used to detect duplicate flows
 
 	p.FlowNodes = []FlowNode{}
-	p.BackUpFlowNodes = []FlowNode{}
 
 	for lineNum, line := range lines {
 		line = strings.TrimSpace(line)
@@ -928,7 +930,6 @@ func (p *Project) parseContent() error {
 		}
 
 		p.FlowNodes = append(p.FlowNodes, tmpNode)
-		p.BackUpFlowNodes = append(p.BackUpFlowNodes, tmpNode)
 	}
 
 	// check loop
@@ -2003,21 +2004,10 @@ func (p *Project) cleanup() {
 		}
 	}
 
-	p.BackUpFlowNodes = make([]FlowNode, len(p.FlowNodes))
 	for i := range p.FlowNodes {
-		p.BackUpFlowNodes[i] = p.FlowNodes[i]
-
-		// Reset initialization flags without reducing ref count
-		// Ref count reduction is handled in stopComponentsInternal
-		if p.FlowNodes[i].FromInit {
-			p.FlowNodes[i].FromInit = false
-		}
-
-		if p.FlowNodes[i].ToInit {
-			p.FlowNodes[i].ToInit = false
-		}
+		p.FlowNodes[i].FromInit = false
+		p.FlowNodes[i].ToInit = false
 	}
-
 	p.FlowNodes = []FlowNode{}
 	p.Inputs = make(map[string]*input.Input)
 	p.Outputs = make(map[string]*output.Output)
@@ -2693,13 +2683,21 @@ func updateProjectStatusRedis(projectID string, status common.Status, t time.Tim
 	}
 }
 
+func (p *Project) GetStatus() common.Status {
+	p.statusMu.RLock()
+	defer p.statusMu.RUnlock()
+	return p.Status
+}
+
 func (p *Project) SetProjectStatus(status common.Status, err error) {
+	p.statusMu.Lock()
 	if err != nil {
 		p.Err = err
 	}
 	p.Status = status
 	t := time.Now()
 	p.StatusChangedAt = &t
+	p.statusMu.Unlock()
 	if !p.Testing {
 		updateProjectStatusRedis(p.Id, status, t)
 	}

@@ -1171,15 +1171,17 @@ export const hubApi = {
     }
   },
 
-  async getSamplerData(componentName, projectNodeSequence) {
+  async getSamplerData(componentName, projectNodeSequence, componentId) {
     try {
       const params = {
         name: componentName,
-        projectNodeSequence: projectNodeSequence
+        projectNodeSequence: projectNodeSequence,
+        componentId
       };
       const response = await api.get('/samplers/data', { params });
       return response.data;
     } catch (error) {
+      if (componentId) throw new Error(error.response?.data?.error || error.message || 'Unable to load sample data');
       return handleApiError(error, 'Error fetching sampler data:', true);
     }
   },

@@ -2,7 +2,9 @@ package rules_engine
 
 import (
 	"AgentSmith-HUB/common"
+	"AgentSmith-HUB/logger"
 	"testing"
+	"time"
 )
 
 // ============================================================
@@ -196,41 +198,29 @@ func TestDelTokenVal_SetsNil(t *testing.T) {
 	}
 }
 
-// ============================================================
-// engine_core.go — parseProjectInfoFromPNS
-// ============================================================
-
-func TestParseProjectInfoFromPNS_Standard(t *testing.T) {
-	project, ruleset := parseProjectInfoFromPNS("INPUT.api_sec.RULESET.test.OUTPUT.print_demo")
-	if project != "api_sec" {
-		t.Errorf("expected project=api_sec, got %q", project)
-	}
-	if ruleset != "test" {
-		t.Errorf("expected ruleset=test, got %q", ruleset)
-	}
-}
-
-func TestParseProjectInfoFromPNS_TestPrefix(t *testing.T) {
-	project, ruleset := parseProjectInfoFromPNS("TEST.INPUT.my_project.RULESET.detection_rule.OUTPUT.sink")
-	if project != "my_project" {
-		t.Errorf("expected project=my_project, got %q", project)
-	}
-	if ruleset != "detection_rule" {
-		t.Errorf("expected ruleset=detection_rule, got %q", ruleset)
-	}
-}
-
-func TestParseProjectInfoFromPNS_Empty(t *testing.T) {
-	project, ruleset := parseProjectInfoFromPNS("")
-	if project != "" || ruleset != "" {
-		t.Errorf("expected empty results for empty PNS, got project=%q ruleset=%q", project, ruleset)
-	}
-}
-
-func TestParseProjectInfoFromPNS_TooShort(t *testing.T) {
-	project, ruleset := parseProjectInfoFromPNS("INPUT.only")
-	if project != "" || ruleset != "" {
-		t.Errorf("expected empty results for short PNS, got project=%q ruleset=%q", project, ruleset)
+func TestPluginCheckLogsRulesetAndRuleContext(t *testing.T) {
+	entries := make(chan logger.RedisErrorLogEntry, 1)
+	logger.InitPluginLoggerWithRedisAndNodeID("fixture-node", func(entry logger.RedisErrorLogEntry) error {
+		if entry.Message == "Check plugin failed" {
+			entries <- entry
+		}
+		return nil
+	})
+	t.Cleanup(func() { logger.InitPluginLogger() })
+	rs := buildRulesetFromXML(t, `<root type="DETECTION"><rule id="fixture-rule">
+		<check id="fixture-check" type="PLUGIN">isPrivateIP(ip)</check>
+	</rule></root>`)
+	rs.RulesetID = "audit.ruleset.v2"
+	rs.ProjectNodeSequence = "INPUT.events.RULESET.audit.ruleset.v2"
+	rs.EngineCheck(map[string]interface{}{"ip": true})
+	select {
+	case entry := <-entries:
+		if entry.Details["ruleset"] != rs.RulesetID || entry.Details["rule_id"] != "fixture-rule" ||
+			entry.Details["check_id"] != "fixture-check" || entry.Details["project_node_sequence"] != rs.ProjectNodeSequence || entry.Error == "" {
+			t.Fatalf("incomplete plugin failure context: %+v", entry)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("plugin check failure was not logged")
 	}
 }
 

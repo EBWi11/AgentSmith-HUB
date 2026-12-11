@@ -310,6 +310,7 @@ type Iterator struct {
 
 // CheckNodes represents a single check operation in a checklist.
 type CheckNodes struct {
+	ruleID    string
 	ID        string                              `xml:"id,attr"`
 	Type      string                              `xml:"type,attr"`
 	CheckFunc func(string, string) (bool, string) // function pointer for check logic
@@ -3264,6 +3265,7 @@ func processCheckNode(node *CheckNodes, checklist *Checklist, ruleID string) err
 
 	switch strings.TrimSpace(node.Type) {
 	case "PLUGIN":
+		node.ruleID = ruleID
 		pluginName, args, isNegated, err := ParseCheckNodePluginCall(node.Value)
 		if err != nil {
 			return err

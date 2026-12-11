@@ -14,11 +14,13 @@ import (
 	"AgentSmith-HUB/skill"
 	"encoding/xml"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1866,13 +1868,14 @@ func GetSamplerData(c echo.Context) error {
 
 	componentName := c.QueryParam("name")               // e.g., "input", "output", "ruleset"
 	nodeSequence := c.QueryParam("projectNodeSequence") // e.g., "INPUT.api_sec.RULESET.test" or "ruleset.test" (legacy)
+	exactID := c.QueryParam("componentId")
 
 	logger.Info("GetSamplerData request", "componentName", componentName, "nodeSequence", nodeSequence)
 
-	if componentName == "" || nodeSequence == "" {
+	if componentName == "" || (nodeSequence == "" && exactID == "") {
 		logger.Error("Missing required parameters for GetSamplerData", "componentName", componentName, "nodeSequence", nodeSequence)
 		return c.JSON(http.StatusBadRequest, map[string]string{
-			"error": "Missing required parameters: name and projectNodeSequence",
+			"error": "Expected name and either componentId or projectNodeSequence",
 		})
 	}
 
@@ -1880,7 +1883,9 @@ func GetSamplerData(c echo.Context) error {
 	var componentType, componentId string
 
 	// Check if this is a full ProjectNodeSequence (new format) or simple type.id (legacy format)
-	if strings.Contains(nodeSequence, ".") {
+	if exactID != "" {
+		componentType, componentId = strings.ToLower(componentName), exactID
+	} else if strings.Contains(nodeSequence, ".") {
 		parts := strings.Split(nodeSequence, ".")
 
 		// For full ProjectNodeSequence like "INPUT.api_sec.RULESET.test.OUTPUT.print_demo"
@@ -1958,6 +1963,22 @@ func GetSamplerData(c echo.Context) error {
 			componentName: map[string][]interface{}{},
 		}
 		return c.JSON(http.StatusOK, response)
+	}
+
+	if exactID != "" {
+		manager := common.GetRedisSampleManager()
+		if manager == nil {
+			return c.JSON(http.StatusServiceUnavailable, map[string]string{"error": "Sample storage is unavailable"})
+		}
+		samplerName := normalizedType + "." + componentId
+		if normalizedType == "agent" {
+			samplerName = componentId
+		}
+		samples, err := manager.GetSamples(strings.ToLower(samplerName))
+		if err != nil {
+			return c.JSON(http.StatusServiceUnavailable, map[string]string{"error": "Unable to read sample data"})
+		}
+		return c.JSON(http.StatusOK, map[string]interface{}{componentName: samples})
 	}
 
 	// Collect samples from all samplers that contain this component in their flow path
@@ -3124,20 +3145,24 @@ func GetRulesetFieldsForID(id string) map[string]interface{} {
 	}
 }
 
-// getPluginUsage returns which rulesets are using a specific plugin
+// getPluginUsage returns applied references to a plugin.
 func getPluginUsage(c echo.Context) error {
 	pluginID := c.Param("id")
 	if pluginID == "" {
 		return c.JSON(http.StatusBadRequest, map[string]string{"error": "plugin ID is required"})
 	}
 
-	// Check if plugin exists using safe accessor
-	content := getExistingPluginContent(pluginID)
-	if content == "" {
-		return c.JSON(http.StatusNotFound, map[string]string{"error": "plugin not found"})
+	_, exists := plugin.GetPlugin(pluginID)
+	if !exists {
+		if _, pending := plugin.GetPluginNew(pluginID); !pending {
+			return c.JSON(http.StatusNotFound, map[string]string{"error": "plugin not found"})
+		}
 	}
 
-	usage := analyzePluginUsage(pluginID)
+	usage := PluginUsageInfo{UsedByRulesets: []RulesetUsageInfo{}, UsedByAgents: []string{}, UsedByProjects: []ProjectUsageInfo{}}
+	if exists {
+		usage = analyzePluginUsage(pluginID)
+	}
 
 	return c.JSON(http.StatusOK, map[string]interface{}{
 		"plugin_id": pluginID,
@@ -3145,155 +3170,95 @@ func getPluginUsage(c echo.Context) error {
 	})
 }
 
-// PluginUsageInfo represents plugin usage information
+// PluginUsageInfo describes references to a plugin in applied configuration.
 type PluginUsageInfo struct {
 	UsedByRulesets []RulesetUsageInfo `json:"used_by_rulesets"`
+	UsedByAgents   []string           `json:"used_by_agents"`
 	UsedByProjects []ProjectUsageInfo `json:"used_by_projects"`
-	TotalUsage     int                `json:"total_usage"`
+	TotalUsage     int                `json:"total_usage"` // Rule call sites
 }
 
-// RulesetUsageInfo represents how a ruleset uses a plugin
 type RulesetUsageInfo struct {
 	RulesetID  string   `json:"ruleset_id"`
 	UsageCount int      `json:"usage_count"`
-	UsageTypes []string `json:"usage_types"` // "checknode", "append"
-	RuleIDs    []string `json:"rule_ids"`    // which rules use this plugin
+	UsageTypes []string `json:"usage_types"`
+	RuleIDs    []string `json:"rule_ids"`
 }
 
-// ProjectUsageInfo represents how a project uses a plugin (through rulesets)
 type ProjectUsageInfo struct {
-	ProjectID     string   `json:"project_id"`
-	ProjectStatus string   `json:"project_status"`
-	RulesetIDs    []string `json:"ruleset_ids"` // which rulesets in this project use the plugin
+	ProjectID     string        `json:"project_id"`
+	ProjectStatus common.Status `json:"project_status"`
+	RulesetIDs    []string      `json:"ruleset_ids"`
+	AgentIDs      []string      `json:"agent_ids,omitempty"`
 }
 
-// analyzePluginUsage analyzes how a plugin is used across rulesets and projects
 func analyzePluginUsage(pluginID string) PluginUsageInfo {
 	usage := PluginUsageInfo{
 		UsedByRulesets: []RulesetUsageInfo{},
+		UsedByAgents:   project.GetAgentsUsingPlugin(pluginID),
 		UsedByProjects: []ProjectUsageInfo{},
-		TotalUsage:     0,
 	}
-
-	// Use safe accessors instead of long-term locking
-	// Analyze ruleset usage
-	rulesetUsageMap := make(map[string]*RulesetUsageInfo)
-
+	rulesetIDs := make(map[string]bool)
 	project.ForEachRuleset(func(rulesetID string, ruleset *rules_engine.Ruleset) bool {
-		if ruleset == nil || ruleset.RawConfig == "" {
-			return true
-		}
-
-		rulesetUsage := analyzePluginUsageInRuleset(pluginID, rulesetID, ruleset.RawConfig)
-		if rulesetUsage.UsageCount > 0 {
-			rulesetUsageMap[rulesetID] = &rulesetUsage
-			usage.UsedByRulesets = append(usage.UsedByRulesets, rulesetUsage)
-			usage.TotalUsage += rulesetUsage.UsageCount
+		ruleIDs := make(map[string]struct{})
+		usageTypes := make(map[string]struct{})
+		var count int
+		forEachRulesetPluginCall(ruleset, func(name, kind, ruleID string) {
+			if name != pluginID {
+				return
+			}
+			count++
+			usageTypes[kind] = struct{}{}
+			if ruleID != "" {
+				ruleIDs[ruleID] = struct{}{}
+			}
+		})
+		if count > 0 {
+			rulesetIDs[rulesetID] = true
+			usage.UsedByRulesets = append(usage.UsedByRulesets, RulesetUsageInfo{
+				RulesetID: rulesetID, UsageCount: count,
+				UsageTypes: slices.Sorted(maps.Keys(usageTypes)),
+				RuleIDs:    slices.Sorted(maps.Keys(ruleIDs)),
+			})
+			usage.TotalUsage += count
 		}
 		return true
 	})
+	sort.Slice(usage.UsedByRulesets, func(i, j int) bool {
+		return usage.UsedByRulesets[i].RulesetID < usage.UsedByRulesets[j].RulesetID
+	})
 
-	// Analyze project usage (which projects use rulesets that use this plugin)
-	projectUsageMap := make(map[string]*ProjectUsageInfo)
-
-	project.ForEachProject(func(projectID string, proj *project.Project) bool {
-		if proj == nil {
-			return true
-		}
-
-		projectUsage := ProjectUsageInfo{
-			ProjectID:     projectID,
-			ProjectStatus: string(proj.Status),
-			RulesetIDs:    []string{},
-		}
-
-		// Check which rulesets in this project use the plugin
-		for _, rulesetComponent := range proj.Rulesets {
-			actualRulesetID := rulesetComponent.RulesetID
-			if _, usesPlugin := rulesetUsageMap[actualRulesetID]; usesPlugin {
-				projectUsage.RulesetIDs = append(projectUsage.RulesetIDs, actualRulesetID)
+	agentIDs := make(map[string]bool, len(usage.UsedByAgents))
+	for _, id := range usage.UsedByAgents {
+		agentIDs[id] = true
+	}
+	if len(rulesetIDs) == 0 && len(agentIDs) == 0 {
+		return usage
+	}
+	project.ForEachProject(func(projectID string, p *project.Project) bool {
+		matchedRulesets := make(map[string]struct{})
+		matchedAgents := make(map[string]struct{})
+		forEachConfiguredComponent(p, func(kind, id, _ string) {
+			switch {
+			case kind == "RULESET" && rulesetIDs[id]:
+				matchedRulesets[id] = struct{}{}
+			case kind == "AGENT" && agentIDs[id]:
+				matchedAgents[id] = struct{}{}
 			}
-		}
-
-		if len(projectUsage.RulesetIDs) > 0 {
-			projectUsageMap[projectID] = &projectUsage
-			usage.UsedByProjects = append(usage.UsedByProjects, projectUsage)
+		})
+		if len(matchedRulesets) > 0 || len(matchedAgents) > 0 {
+			usage.UsedByProjects = append(usage.UsedByProjects, ProjectUsageInfo{
+				ProjectID: projectID, ProjectStatus: p.GetStatus(),
+				RulesetIDs: append([]string{}, slices.Sorted(maps.Keys(matchedRulesets))...),
+				AgentIDs:   slices.Sorted(maps.Keys(matchedAgents)),
+			})
 		}
 		return true
 	})
-
+	sort.Slice(usage.UsedByProjects, func(i, j int) bool {
+		return usage.UsedByProjects[i].ProjectID < usage.UsedByProjects[j].ProjectID
+	})
 	return usage
-}
-
-// analyzePluginUsageInRuleset analyzes how a plugin is used in a specific ruleset
-func analyzePluginUsageInRuleset(pluginID, rulesetID, rulesetContent string) RulesetUsageInfo {
-	usage := RulesetUsageInfo{
-		RulesetID:  rulesetID,
-		UsageCount: 0,
-		UsageTypes: []string{},
-		RuleIDs:    []string{},
-	}
-
-	// Parse the ruleset XML to find plugin usage
-	// Look for plugin usage patterns in the content
-
-	// Pattern 1: Plugin used in checknode - <node type="PLUGIN" field="...">pluginName(...)</node>
-	checknodePattern := `<node[^>]*type="PLUGIN"[^>]*>([^<]*` + pluginID + `[^<]*)</node>`
-	if matches := regexp.MustCompile(checknodePattern).FindAllString(rulesetContent, -1); len(matches) > 0 {
-		usage.UsageCount += len(matches)
-		usage.UsageTypes = append(usage.UsageTypes, "checknode")
-	}
-
-	// Pattern 2: Plugin used in append - <append ... type="PLUGIN">pluginName(...)</append>
-	appendPattern := `<append[^>]*type="PLUGIN"[^>]*>([^<]*` + pluginID + `[^<]*)</append>`
-	if matches := regexp.MustCompile(appendPattern).FindAllString(rulesetContent, -1); len(matches) > 0 {
-		usage.UsageCount += len(matches)
-		if !containsString(usage.UsageTypes, "append") {
-			usage.UsageTypes = append(usage.UsageTypes, "append")
-		}
-	}
-
-	// Pattern 3: Plugin used in condition - <plugin>pluginName(...)</plugin>
-	conditionPattern := `<plugin[^>]*>([^<]*` + pluginID + `[^<]*)</plugin>`
-	if matches := regexp.MustCompile(conditionPattern).FindAllString(rulesetContent, -1); len(matches) > 0 {
-		usage.UsageCount += len(matches)
-		if !containsString(usage.UsageTypes, "condition") {
-			usage.UsageTypes = append(usage.UsageTypes, "condition")
-		}
-	}
-
-	// Extract rule IDs that use this plugin (simplified approach)
-	if usage.UsageCount > 0 {
-		// Look for rule IDs in the vicinity of plugin usage
-		ruleIDPattern := `<rule[^>]*id="([^"]+)"[^>]*>`
-		ruleMatches := regexp.MustCompile(ruleIDPattern).FindAllStringSubmatch(rulesetContent, -1)
-		for _, match := range ruleMatches {
-			if len(match) > 1 {
-				ruleID := match[1]
-				// Check if this rule contains the plugin (simplified check)
-				ruleStart := strings.Index(rulesetContent, match[0])
-				ruleEnd := strings.Index(rulesetContent[ruleStart:], "</rule>")
-				if ruleEnd > 0 {
-					ruleContent := rulesetContent[ruleStart : ruleStart+ruleEnd]
-					if strings.Contains(ruleContent, pluginID) {
-						usage.RuleIDs = append(usage.RuleIDs, ruleID)
-					}
-				}
-			}
-		}
-	}
-
-	return usage
-}
-
-// containsString checks if a string slice contains a specific string
-func containsString(slice []string, item string) bool {
-	for _, s := range slice {
-		if s == item {
-			return true
-		}
-	}
-	return false
 }
 
 // ComponentOperations has been moved to common package
