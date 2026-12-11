@@ -4,6 +4,7 @@ import (
 	"AgentSmith-HUB/cluster"
 	"AgentSmith-HUB/logger"
 	"AgentSmith-HUB/project"
+	"errors"
 	"fmt"
 	"net/http"
 
@@ -73,7 +74,7 @@ func StartProject(c echo.Context) error {
 
 	if err := syncProjectOperationToFollowers(req.ProjectID, "start"); err != nil {
 		RecordProjectOperation(OpTypeProjectStart, req.ProjectID, "failed", err.Error(), map[string]interface{}{
-			"local_status": p.Status,
+			"local_status": p.GetStatus(),
 			"sync_phase":   "followers",
 		})
 		return c.JSON(http.StatusInternalServerError, map[string]string{
@@ -89,7 +90,7 @@ func StartProject(c echo.Context) error {
 		"message": "Project started successfully",
 		"project": map[string]interface{}{
 			"id":     p.Id,
-			"status": p.Status,
+			"status": p.GetStatus(),
 		},
 	})
 }
@@ -127,7 +128,7 @@ func StopProject(c echo.Context) error {
 
 	if err := syncProjectOperationToFollowers(req.ProjectID, "stop"); err != nil {
 		RecordProjectOperation(OpTypeProjectStop, req.ProjectID, "failed", err.Error(), map[string]interface{}{
-			"local_status": p.Status,
+			"local_status": p.GetStatus(),
 			"sync_phase":   "followers",
 		})
 		return c.JSON(http.StatusInternalServerError, map[string]string{
@@ -143,7 +144,7 @@ func StopProject(c echo.Context) error {
 		"message": "Project stopped successfully",
 		"project": map[string]interface{}{
 			"id":     p.Id,
-			"status": p.Status,
+			"status": p.GetStatus(),
 		},
 	})
 }
@@ -166,6 +167,9 @@ func RestartProject(c echo.Context) error {
 
 	err := p.Restart(true, "api")
 	if err != nil {
+		if errors.Is(err, project.ErrRestartInProgress) {
+			return c.JSON(http.StatusConflict, map[string]string{"error": err.Error()})
+		}
 		logger.Error("Failed to restart project after component change", "project_id", req.ProjectID, "error", err)
 		return c.JSON(http.StatusInternalServerError, map[string]string{
 			"error": fmt.Sprintf("Failed to restart project: %v", err),
@@ -183,7 +187,7 @@ func RestartProject(c echo.Context) error {
 		"message": "Project restarted successfully",
 		"project": map[string]interface{}{
 			"id":     p.Id,
-			"status": p.Status,
+			"status": p.GetStatus(),
 		},
 	})
 }
@@ -196,13 +200,13 @@ func getProjectError(c echo.Context) error {
 	}
 
 	var errorMessage string
-	if p.Err != nil {
-		errorMessage = p.Err.Error()
+	if err := p.GetError(); err != nil {
+		errorMessage = err.Error()
 	}
 
 	return c.JSON(http.StatusOK, map[string]interface{}{
 		"project_id": id,
-		"status":     string(p.Status),
+		"status":     string(p.GetStatus()),
 		"error":      errorMessage,
 	})
 }

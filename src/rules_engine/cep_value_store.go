@@ -11,6 +11,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"AgentSmith-HUB/logger"
+
 	"github.com/bytedance/sonic"
 	"github.com/cockroachdb/pebble"
 )
@@ -45,13 +47,15 @@ const (
 // PebbleCEPValueStore is a local disk-backed value store for CEP snapshots.
 type PebbleCEPValueStore struct {
 	db          *pebble.DB
+	dbPath      string
 	counter     uint64
 	writeQueue  chan *pebblePutRequest
 	inflight    sync.Map // ref -> []byte (payload pending batch commit)
 	stopCh      chan struct{}
 	wg          sync.WaitGroup
-	closed      atomic.Bool
-	closeSignal sync.Once
+	lifecycleMu sync.RWMutex
+	closed      bool
+	batchMu     sync.Mutex // orders deletes with the asynchronous writes
 }
 
 var pebbleStoreInstanceCounter uint64
@@ -91,6 +95,7 @@ func NewPebbleCEPValueStore(rulesetID string) (*PebbleCEPValueStore, error) {
 
 	store := &PebbleCEPValueStore{
 		db:         db,
+		dbPath:     dbPath,
 		writeQueue: make(chan *pebblePutRequest, pebbleWriteQueueSize),
 		stopCh:     make(chan struct{}),
 	}
@@ -105,7 +110,12 @@ func NewPebbleCEPValueStore(rulesetID string) (*PebbleCEPValueStore, error) {
 // can serve it before the batch commits. If the write queue is full the
 // call returns an error and the caller should keep data inline.
 func (s *PebbleCEPValueStore) PutSnapshot(data map[string]interface{}, expiresAtNs int64) (string, error) {
-	if s == nil || s.db == nil || s.closed.Load() {
+	if s == nil {
+		return "", fmt.Errorf("pebble value store not initialized")
+	}
+	s.lifecycleMu.RLock()
+	defer s.lifecycleMu.RUnlock()
+	if s.db == nil || s.closed {
 		return "", fmt.Errorf("pebble value store not initialized")
 	}
 	// Encode expiresAtNs in ref so deleteSnapshotDirect can reconstruct the
@@ -132,9 +142,6 @@ func (s *PebbleCEPValueStore) PutSnapshot(data map[string]interface{}, expiresAt
 	select {
 	case s.writeQueue <- req:
 		return ref, nil
-	case <-s.stopCh:
-		s.inflight.Delete(ref)
-		return "", fmt.Errorf("pebble value store stopping")
 	default:
 		// Queue full – caller will keep data inline as fallback.
 		s.inflight.Delete(ref)
@@ -143,7 +150,12 @@ func (s *PebbleCEPValueStore) PutSnapshot(data map[string]interface{}, expiresAt
 }
 
 func (s *PebbleCEPValueStore) GetSnapshot(ref string) (map[string]interface{}, error) {
-	if s == nil || s.db == nil || s.closed.Load() {
+	if s == nil {
+		return nil, fmt.Errorf("pebble value store not initialized")
+	}
+	s.lifecycleMu.RLock()
+	defer s.lifecycleMu.RUnlock()
+	if s.db == nil || s.closed {
 		return nil, fmt.Errorf("pebble value store not initialized")
 	}
 
@@ -169,31 +181,54 @@ func (s *PebbleCEPValueStore) GetSnapshot(ref string) (map[string]interface{}, e
 	}
 
 	if record.ExpiresAtNs > 0 && time.Now().UnixNano() > record.ExpiresAtNs {
-		_ = s.DeleteSnapshot(ref)
+		_ = s.deleteSnapshot(ref)
 		return nil, fmt.Errorf("snapshot expired")
 	}
 	return record.Data, nil
 }
 
 func (s *PebbleCEPValueStore) DeleteSnapshot(ref string) error {
-	if s == nil || s.db == nil || s.closed.Load() {
+	if s == nil {
 		return nil
 	}
+	s.lifecycleMu.RLock()
+	defer s.lifecycleMu.RUnlock()
+	if s.db == nil || s.closed {
+		return nil
+	}
+	return s.deleteSnapshot(ref)
+}
+
+func (s *PebbleCEPValueStore) deleteSnapshot(ref string) error {
+	s.batchMu.Lock()
+	defer s.batchMu.Unlock()
 	s.inflight.Delete(ref)
 	return s.deleteSnapshotDirect(ref)
 }
 
 func (s *PebbleCEPValueStore) Close() error {
-	if s == nil || s.db == nil {
+	if s == nil {
 		return nil
 	}
-	s.closeSignal.Do(func() {
-		s.closed.Store(true)
-		close(s.stopCh)
-	})
+	s.lifecycleMu.Lock()
+	defer s.lifecycleMu.Unlock()
+	if s.db == nil || s.closed {
+		return nil
+	}
+	s.closed = true
+	close(s.stopCh)
 	s.wg.Wait()
 	err := s.db.Close()
 	s.db = nil
+
+	// The on-disk store is per-instance and useless once closed: without this
+	// every hot reload or project restart left another directory behind.
+	if s.dbPath != "" {
+		if removeErr := os.RemoveAll(s.dbPath); removeErr != nil {
+			logger.Error("Failed to remove CEP value store directory", "path", s.dbPath, "error", removeErr)
+		}
+		s.dbPath = ""
+	}
 	return err
 }
 
@@ -252,16 +287,25 @@ func (s *PebbleCEPValueStore) commitPutBatch(reqs []*pebblePutRequest) error {
 	if len(reqs) == 0 {
 		return nil
 	}
+	s.batchMu.Lock()
+	defer s.batchMu.Unlock()
 	batch := s.db.NewBatch()
 	defer batch.Close()
 
 	for _, req := range reqs {
+		// A synchronous delete may have completed after this put was queued.
+		if _, pending := s.inflight.Load(req.ref); !pending {
+			continue
+		}
 		if err := batch.Set(dataKey(req.ref), req.payload, nil); err != nil {
 			return err
 		}
 		if err := batch.Set(expiryIndexKey(req.expiresAtNs, req.ref), []byte{}, nil); err != nil {
 			return err
 		}
+	}
+	if batch.Empty() {
+		return nil
 	}
 	return batch.Commit(pebble.NoSync)
 }
@@ -282,6 +326,8 @@ func (s *PebbleCEPValueStore) cleanupLoop() {
 }
 
 func (s *PebbleCEPValueStore) cleanupExpired(nowNs int64, limit int) error {
+	s.batchMu.Lock()
+	defer s.batchMu.Unlock()
 	lower := expiryPrefix()
 	upper := expiryIndexUpperBound(nowNs)
 	iter, err := s.db.NewIter(&pebble.IterOptions{

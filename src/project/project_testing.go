@@ -63,14 +63,17 @@ func (p *Project) initTestingComponents() error {
 
 	for i := range p.FlowNodes {
 		node := &p.FlowNodes[i]
-		ch := p.MsgChannels[node.ToPNS]
+		ch, _ := p.runtimeChannel(node.ToPNS)
 		switch node.FromType {
 		case "INPUT":
-			p.Inputs[node.FromPNS].SetDownstream(node.ToPNS, ch)
+			in, _ := p.runtimeInput(node.FromPNS)
+			in.SetDownstream(node.ToPNS, ch)
 		case "RULESET":
-			p.Rulesets[node.FromPNS].SetDownstream(node.ToPNS, ch)
+			rs, _ := p.runtimeRuleset(node.FromPNS)
+			rs.SetDownstream(node.ToPNS, ch)
 		case "AGENT":
-			p.Agents[node.FromPNS].SetDownstream(node.ToPNS, ch)
+			a, _ := p.runtimeAgent(node.FromPNS)
+			a.SetDownstream(node.ToPNS, ch)
 		}
 		node.FromInit = true
 		node.ToInit = true
@@ -79,52 +82,54 @@ func (p *Project) initTestingComponents() error {
 }
 
 func (p *Project) initTestComponent(load func(kind, id string) (string, error), kind, id, pns string) error {
-	if p.MsgChannels[pns] != nil || p.Inputs[pns] != nil {
+	ch, _ := p.runtimeChannel(pns)
+	in, _ := p.runtimeInput(pns)
+	if ch != nil || in != nil {
 		return nil
 	}
 	raw, err := load(strings.ToLower(kind), id)
 	if err != nil {
 		return err
 	}
-	var ch chan map[string]interface{}
+	var messages chan map[string]interface{}
 	switch kind {
 	case "INPUT":
 		in, err := input.NewInputForTesting(raw, id, pns, p.testPipeline)
 		if err != nil {
 			return err
 		}
-		p.Inputs[pns] = in
+		p.storeRuntimeInput(pns, in)
 		return nil
 	case "RULESET":
 		rs, err := rules_engine.NewRulesetForTesting(raw, id, pns)
 		if err != nil {
 			return err
 		}
-		ch = make(chan map[string]interface{}, common.PipelineRulesetBuffer)
-		rs.UpStream[pns] = &ch
+		messages = make(chan map[string]interface{}, common.PipelineRulesetBuffer)
+		rs.UpStream[pns] = &messages
 		rs.SetTestPipeline(p.testPipeline)
-		p.Rulesets[pns] = rs
+		p.storeRuntimeRuleset(pns, rs)
 	case "AGENT":
 		a, err := agent.NewAgent("", raw, id)
 		if err != nil {
 			return err
 		}
-		ch = make(chan map[string]interface{}, common.PipelineAgentBuffer)
-		a.UpStream[pns] = &ch
+		messages = make(chan map[string]interface{}, common.PipelineAgentBuffer)
+		a.UpStream[pns] = &messages
 		a.SetTestPipeline(p.testPipeline)
 		a.ProjectID = p.Id
 		a.ProjectNodeSequence = pns
-		p.Agents[pns] = a
+		p.storeRuntimeAgent(pns, a)
 	case "OUTPUT":
 		out, err := output.NewOutputForTesting(raw, id, pns, p.testPipeline)
 		if err != nil {
 			return err
 		}
-		ch = make(chan map[string]interface{}, common.PipelineOutputBuffer)
-		out.UpStream[pns] = &ch
-		p.Outputs[pns] = out
+		messages = make(chan map[string]interface{}, common.PipelineOutputBuffer)
+		out.UpStream[pns] = &messages
+		p.storeRuntimeOutput(pns, out)
 	}
-	p.MsgChannels[pns] = &ch
+	p.storeRuntimeChannel(pns, &messages)
 	return nil
 }
 
@@ -135,7 +140,7 @@ func (p *Project) WaitForTestEvents(ctx context.Context) bool {
 
 // HasPendingTestWork includes CEP expirations that can produce more output.
 func (p *Project) HasPendingTestWork() bool {
-	for _, rs := range p.Rulesets {
+	for _, rs := range p.runtimeRulesetMap() {
 		if rs.HasPendingTestAbsence() || rs.GetRunningTaskCount() > 0 {
 			return true
 		}

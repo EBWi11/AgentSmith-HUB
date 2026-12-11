@@ -276,20 +276,57 @@ func (r *Ruleset) ResetDownstream() {
 func (r *Ruleset) sendToDownstream(msg map[string]interface{}) {
 	for _, downCh := range r.downstreamSnapshot() {
 		if !r.isolatedTestState {
-			*downCh <- msg
+			if !r.deliverBlocking(downCh, msg) {
+				logger.Debug("Dropping message for a downstream channel that is already closed",
+					"ruleset", r.RulesetID)
+			}
 			continue
 		}
 		if r.testPipeline != nil {
 			r.testPipeline.Add()
 		}
-		select {
-		case *downCh <- msg:
-		case <-r.stopChan:
+		if !r.deliverTestMessage(downCh, msg) {
+			return
+		}
+	}
+}
+
+// deliverBlocking forwards one message and keeps the original blocking
+// semantics. Project.cleanup() may close a downstream channel while this worker
+// is still draining upstream. Recover per route so the worker can continue
+// delivering the event to the remaining destinations.
+func (r *Ruleset) deliverBlocking(downCh *chan map[string]interface{}, msg map[string]interface{}) (delivered bool) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			delivered = false
+		}
+	}()
+
+	*downCh <- msg
+	return true
+}
+
+// deliverTestMessage mirrors the test-mode send and reports whether the worker
+// should keep forwarding to the remaining routes. A closed channel is treated
+// the same way as a stop signal.
+func (r *Ruleset) deliverTestMessage(downCh *chan map[string]interface{}, msg map[string]interface{}) (keepGoing bool) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
 			if r.testPipeline != nil {
 				r.testPipeline.Done()
 			}
-			return
+			keepGoing = false
 		}
+	}()
+
+	select {
+	case *downCh <- msg:
+		return true
+	case <-r.stopChan:
+		if r.testPipeline != nil {
+			r.testPipeline.Done()
+		}
+		return false
 	}
 }
 

@@ -120,25 +120,18 @@ func getProjects(c echo.Context) error {
 	// Create a map to track processed IDs
 	processedIDs := make(map[string]bool)
 
+	// Take the temporary-edit snapshot before entering the GlobalMu read lock
+	// below: an accessor that re-acquires GlobalMu inside a ForEach callback
+	// deadlocks as soon as a writer is queued for the same mutex.
+	allProjectsNew := project.GetAllProjectsNew()
+
 	// Use safe accessor to iterate over projects
 	project.ForEachProject(func(projId string, proj *project.Project) bool {
-		tempRaw, hasTemp := project.GetProjectNew(proj.Id)
+		tempRaw, hasTemp := allProjectsNew[proj.Id]
 
-		// Get component lists
-		inputList := make([]string, 0, len(proj.Inputs))
-		for inputId := range proj.Inputs {
-			inputList = append(inputList, inputId)
-		}
-
-		outputList := make([]string, 0, len(proj.Outputs))
-		for outputId := range proj.Outputs {
-			outputList = append(outputList, outputId)
-		}
-
-		rulesetList := make([]string, 0, len(proj.Rulesets))
-		for rulesetId := range proj.Rulesets {
-			rulesetList = append(rulesetList, rulesetId)
-		}
+		// Read runtime bindings through the project snapshot: a concurrent
+		// start/stop replaces those maps.
+		inputList, outputList, rulesetList := proj.RuntimeComponentIDs()
 
 		// Get raw configuration (prioritize temp if exists)
 		rawConfig := proj.Config.RawConfig
@@ -148,10 +141,10 @@ func getProjects(c echo.Context) error {
 
 		projectData := map[string]interface{}{
 			"id":                proj.Id,
-			"status":            proj.Status,
+			"status":            proj.GetStatus(),
 			"hasTemp":           hasTemp,
 			"raw":               rawConfig,
-			"status_changed_at": proj.StatusChangedAt,
+			"status_changed_at": proj.GetStatusChangedAt(),
 			"components": map[string]interface{}{
 				"inputs":   inputList,
 				"outputs":  outputList,
@@ -175,9 +168,11 @@ func getProjects(c echo.Context) error {
 		}
 
 		// Include error message if project status is error
-		if proj.Status == common.StatusError && proj.Err != nil {
-			projectData["error"] = proj.Err.Error()
-			projectData["errorMessage"] = proj.Err.Error() // Add for consistency with other components
+		if proj.GetStatus() == common.StatusError {
+			if statusErr := proj.GetError(); statusErr != nil {
+				projectData["error"] = statusErr.Error()
+				projectData["errorMessage"] = statusErr.Error() // Add for consistency with other components
+			}
 		}
 
 		result = append(result, projectData)
@@ -186,7 +181,6 @@ func getProjects(c echo.Context) error {
 	})
 
 	// Add components that only exist in temporary files
-	allProjectsNew := project.GetAllProjectsNew()
 	for id, tempRaw := range allProjectsNew {
 		if !processedIDs[id] {
 			projectData := map[string]interface{}{
@@ -243,14 +237,16 @@ func getProject(c echo.Context) error {
 	sampleData, dataSource, err := getSampleDataForProject(id)
 	response := map[string]interface{}{
 		"id":                p.Id,
-		"status":            p.Status,
+		"status":            p.GetStatus(),
 		"raw":               p.Config.RawConfig,
 		"path":              formalPath,
-		"status_changed_at": p.StatusChangedAt,
+		"status_changed_at": p.GetStatusChangedAt(),
 	}
-	if p.Status == common.StatusError && p.Err != nil {
-		response["error"] = p.Err.Error()
-		response["errorMessage"] = p.Err.Error()
+	if p.GetStatus() == common.StatusError {
+		if statusErr := p.GetError(); statusErr != nil {
+			response["error"] = statusErr.Error()
+			response["errorMessage"] = statusErr.Error()
+		}
 	}
 	if err == nil && len(sampleData) > 0 {
 		response["sample_data"] = sampleData
@@ -301,10 +297,13 @@ func getRulesets(c echo.Context) error {
 		return "detection" // default
 	}
 
+	// Snapshot temporary edits before entering the GlobalMu read lock below.
+	allRulesetsNew := project.GetAllRulesetsNew()
+
 	// Use safe accessor to iterate over rulesets
 	project.ForEachRuleset(func(rulesetId string, r *rules_engine.Ruleset) bool {
 		// Check if there is a temporary file
-		tempRaw, hasTemp := project.GetRulesetNew(r.RulesetID)
+		tempRaw, hasTemp := allRulesetsNew[r.RulesetID]
 
 		// Get raw configuration (prioritize temp if exists)
 		rawConfig := r.RawConfig
@@ -350,7 +349,6 @@ func getRulesets(c echo.Context) error {
 	})
 
 	// Add components that only exist in temporary files
-	allRulesetsNew := project.GetAllRulesetsNew()
 	for id, tempRaw := range allRulesetsNew {
 		if !processedIDs[id] {
 			// Count rules and extract type from temp content
@@ -442,10 +440,13 @@ func getInputs(c echo.Context) error {
 		return "unknown"
 	}
 
+	// Snapshot temporary edits before entering the GlobalMu read lock below.
+	allInputsNew := project.GetAllInputsNew()
+
 	// Use safe accessor to iterate over inputs
 	project.ForEachInput(func(inputId string, in *input.Input) bool {
 		// Check if there is a temporary file
-		tempRaw, hasTemp := project.GetInputNew(in.Id)
+		tempRaw, hasTemp := allInputsNew[in.Id]
 
 		// Get raw configuration (prioritize temp if exists)
 		rawConfig := in.Config.RawConfig
@@ -485,7 +486,6 @@ func getInputs(c echo.Context) error {
 	})
 
 	// Add components that only exist in temporary files
-	allInputsNew := project.GetAllInputsNew()
 	for id, tempRaw := range allInputsNew {
 		if !processedIDs[id] {
 			// Extract type from temp content
@@ -814,10 +814,13 @@ func getOutputs(c echo.Context) error {
 	processedIDs := make(map[string]bool)
 	usageIndex := buildProjectUsageIndex()
 
+	// Snapshot temporary edits before entering the GlobalMu read lock below.
+	allOutputsNew := project.GetAllOutputsNew()
+
 	// Use safe accessor to iterate over outputs
 	project.ForEachOutput(func(outputId string, out *output.Output) bool {
 		// Check if there is a temporary file
-		tempRaw, hasTemp := project.GetOutputNew(out.Id)
+		tempRaw, hasTemp := allOutputsNew[out.Id]
 
 		// Get raw configuration (prioritize temp if exists)
 		rawConfig := out.Config.RawConfig
@@ -863,7 +866,6 @@ func getOutputs(c echo.Context) error {
 	})
 
 	// Add components that only exist in temporary files
-	allOutputsNew := project.GetAllOutputsNew()
 	for id, rawConfig := range allOutputsNew {
 		if !processedIDs[id] {
 			// Parse the temporary file to get type information

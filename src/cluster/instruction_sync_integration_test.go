@@ -8,6 +8,7 @@ import (
 	"AgentSmith-HUB/project"
 	"AgentSmith-HUB/rules_engine"
 	"AgentSmith-HUB/skill"
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
@@ -486,5 +487,56 @@ func TestCompactionRollbackRestoresHistoryOnVersionAdvanceFailure(t *testing.T) 
 	}
 	if leaderVersion, err := store.get("cluster:leader_version"); err != nil || leaderVersion != "sess.2" {
 		t.Fatalf("expected leader version restored to sess.2, got value=%q err=%v", leaderVersion, err)
+	}
+}
+
+func TestFollowerResumesAppliedBatchBeforeReadingNewInstructions(t *testing.T) {
+	store := newFakeClusterRedis()
+	store.install(t)
+	resetProjectStateForTest()
+	t.Cleanup(resetProjectStateForTest)
+
+	const projectID = "keep-this-project"
+	existing := &project.Project{Id: projectID, Status: common.StatusStopped}
+	project.SetProject(projectID, existing)
+
+	// Version 2 already deleted this skill. A replay would treat the missing
+	// component as a failure and clear the follower's local registry.
+	if _, err := store.set("cluster:instruction:2",
+		`{"version":2,"component_name":"deleted-skill","component_type":"skill","operation":"delete"}`, 0); err != nil {
+		t.Fatal(err)
+	}
+	instruction := Instruction{
+		Version: 3, ComponentName: "new-output", ComponentType: "output", Operation: "add", Content: testOutputRaw,
+	}
+	raw, err := json.Marshal(instruction)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.set("cluster:instruction:3", string(raw), 0); err != nil {
+		t.Fatal(err)
+	}
+
+	sl := &SyncListener{nodeID: "follower-test", baseVersion: "sess", currentVersion: 1, executionFlagTTL: 1}
+	sl.pendingSync = &followerSyncBatch{
+		version: 2,
+		plans: map[string]*projectRefreshPlan{
+			projectID: {projectName: projectID, rulesets: map[string]struct{}{"new-ruleset": {}}},
+		},
+	}
+	if err := sl.SyncInstructions("sess.3"); err != nil {
+		t.Fatal(err)
+	}
+	if err := sl.SyncInstructions("sess.2"); err != nil {
+		t.Fatal(err)
+	}
+	if sl.GetCurrentVersion() != "sess.3" || sl.pendingSync != nil {
+		t.Fatalf("unexpected follower progress: %s, pending=%v", sl.GetCurrentVersion(), sl.pendingSync)
+	}
+	if p, ok := project.GetProject(projectID); !ok || p != existing {
+		t.Fatal("the follower registry was reset")
+	}
+	if _, ok := project.GetOutput("new-output"); !ok {
+		t.Fatal("new instruction was not applied")
 	}
 }

@@ -35,7 +35,18 @@ type SyncListener struct {
 	// heartbeat) for minutes when restarts were involved.  Now sl.mu is only
 	// held in short critical sections for reading/writing version fields, while
 	// syncMu ensures only one sync runs at a time.
-	syncMu sync.Mutex
+	syncMu      sync.Mutex
+	pendingSync *followerSyncBatch
+}
+
+// A batch reaches this checkpoint after all component instructions are applied.
+// It is owned by syncMu and discarded whenever the local registry is reset.
+type followerSyncBatch struct {
+	version  int64
+	plans    map[string]*projectRefreshPlan
+	commands []deferredProjectCommand
+	applied  int
+	total    int
 }
 
 type projectRefreshPlan struct {
@@ -137,19 +148,15 @@ func (sl *SyncListener) getCurrentVersionUnsafe() string {
 // ResetForFullResync resets follower state to trigger full resync
 // Called when follower is kicked out by leader due to slow sync
 func (sl *SyncListener) ResetForFullResync() {
-	sl.mu.Lock()
-	defer sl.mu.Unlock()
-
-	logger.Info("Resetting follower for full resync",
-		"old_version", sl.getCurrentVersionUnsafe())
-
-	// Clear all local components and projects
+	sl.syncMu.Lock()
+	defer sl.syncMu.Unlock()
+	logger.Info("Resetting follower for full resync", "old_version", sl.GetCurrentVersion())
+	sl.pendingSync = nil
 	sl.clearAllLocalComponents()
-
-	// Reset to version 0 (keep same baseVersion - leader will send the correct one)
+	sl.mu.Lock()
 	sl.currentVersion = 0
-
-	logger.Info("Follower reset completed", "new_version", sl.getCurrentVersionUnsafe())
+	sl.mu.Unlock()
+	logger.Info("Follower reset completed", "new_version", sl.GetCurrentVersion())
 }
 
 // Start starts the sync listener (follower only)
@@ -327,6 +334,7 @@ func (sl *SyncListener) SyncInstructions(toVersion string) error {
 	sl.mu.RUnlock()
 
 	if baseChanged {
+		sl.pendingSync = nil
 		logger.Info("Follower needs full sync due to leader session change",
 			"from", oldVersion,
 			"to", toVersion,
@@ -343,14 +351,22 @@ func (sl *SyncListener) SyncInstructions(toVersion string) error {
 		sl.mu.Unlock()
 	}
 
+	if sl.pendingSync != nil {
+		if err := sl.finishSyncBatch(sl.pendingSync); err != nil {
+			return err
+		}
+	}
+	sl.mu.RLock()
+	startVersion := sl.currentVersion
+	sl.mu.RUnlock()
+	if endVersion <= startVersion {
+		return nil
+	}
+
 	// PHASE 1: Read all instructions from Redis (sets execution flag to block leader compaction).
 	if err := sl.SetFollowerExecutionFlag(sl.nodeID); err != nil {
 		logger.Error("Failed to set execution flag", "error", err)
 	}
-
-	sl.mu.RLock()
-	startVersion := sl.currentVersion
-	sl.mu.RUnlock()
 
 	var missingInstructions []int64
 	var instructions []Instruction
@@ -421,7 +437,7 @@ func (sl *SyncListener) SyncInstructions(toVersion string) error {
 	// locks internally and may take seconds to minutes.  GetCurrentVersion() and
 	// the heartbeat remain fully responsive throughout.
 	logger.Info("Executing instructions", "count", len(instructions))
-	var processedInstructions []string
+	applied := 0
 	var failedInstructions []string
 	refreshPlans := buildProjectRefreshPlans(instructions)
 	deferredProjectCommands := buildDeferredProjectCommands(instructions)
@@ -447,52 +463,53 @@ func (sl *SyncListener) SyncInstructions(toVersion string) error {
 				fmt.Sprintf("v%d: %s %s %s (failed: %v)",
 					version, instruction.Operation, instruction.ComponentType, instruction.ComponentName, err))
 		} else {
-			processedInstructions = append(processedInstructions,
-				fmt.Sprintf("v%d: %s %s %s",
-					version, instruction.Operation, instruction.ComponentType, instruction.ComponentName))
+			applied++
 		}
 	}
 
-	if len(failedInstructions) == 0 {
-		if err := sl.executeProjectRefreshPlans(refreshPlans); err != nil {
-			logger.Error("Failed to execute coalesced project refreshes", "error", err)
-			failedInstructions = append(failedInstructions, err.Error())
+	if len(failedInstructions) != 0 {
+		return sl.resetAfterSyncFailure(endVersion, failedInstructions)
+	}
+	return sl.finishSyncBatch(&followerSyncBatch{
+		version: endVersion, plans: refreshPlans, commands: deferredProjectCommands,
+		applied: applied, total: len(instructions),
+	})
+}
+
+func (sl *SyncListener) finishSyncBatch(batch *followerSyncBatch) error {
+	if err := sl.executeProjectRefreshPlans(batch.plans); err != nil {
+		if errors.Is(err, project.ErrReloadBusy) || errors.Is(err, project.ErrRestartInProgress) {
+			// Retry the outstanding refreshes and commands. Component changes
+			// were already applied, including deletes that cannot be replayed.
+			sl.pendingSync = batch
+			return fmt.Errorf("sync deferred: %w", err)
 		}
+		return sl.resetAfterSyncFailure(batch.version, []string{err.Error()})
 	}
-
-	if len(failedInstructions) == 0 {
-		if err := sl.executeDeferredProjectCommands(deferredProjectCommands); err != nil {
-			logger.Error("Failed to execute deferred project commands", "error", err)
-			failedInstructions = append(failedInstructions, err.Error())
-		}
+	if err := sl.executeDeferredProjectCommands(batch.commands); err != nil {
+		return sl.resetAfterSyncFailure(batch.version, []string{err.Error()})
 	}
+	sl.pendingSync = nil
+	sl.mu.Lock()
+	sl.currentVersion = batch.version
+	version := sl.getCurrentVersionUnsafe()
+	sl.mu.Unlock()
+	logger.Info("Follower sync completed", "version", version, "processed", batch.applied, "instruction_count", batch.total)
+	return nil
+}
 
-	// PHASE 3: Update version under sl.mu (brief critical section).
-	if len(failedInstructions) == 0 {
-		sl.mu.Lock()
-		sl.currentVersion = endVersion
-		sl.baseVersion = leaderParts[0]
-		version := sl.getCurrentVersionUnsafe()
-		sl.mu.Unlock()
-		logger.Info("Follower sync completed", "version", version, "processed", len(processedInstructions), "instruction_count", len(instructions))
-		return nil
-	}
-
-	// Some instructions failed: reset and trigger full resync.
-	sl.mu.RLock()
-	curVer := sl.getCurrentVersionUnsafe()
-	sl.mu.RUnlock()
+func (sl *SyncListener) resetAfterSyncFailure(targetVersion int64, failedInstructions []string) error {
 	logger.Error("Phase 2 failed: some instructions failed, will reset and retry after delay",
 		"node_id", sl.nodeID,
 		"failed_count", len(failedInstructions),
-		"current_version", curVer,
-		"target_version", toVersion,
+		"current_version", sl.GetCurrentVersion(),
+		"target_version", targetVersion,
 		"failed_instructions", strings.Join(failedInstructions, "; "))
 
+	sl.pendingSync = nil
 	sl.clearAllLocalComponents()
 	sl.mu.Lock()
 	sl.currentVersion = 0
-	sl.baseVersion = leaderParts[0]
 	sl.mu.Unlock()
 
 	logger.Info("Sleeping 10 seconds before retry due to execution failures")
@@ -679,11 +696,13 @@ func (sl *SyncListener) executeProjectRefreshPlans(plans map[string]*projectRefr
 		proj, exists := project.GetProject(plan.projectName)
 		if !exists {
 			logger.Error("Follower: Project to refresh not found", "project", plan.projectName)
+			delete(plans, projectName)
 			continue
 		}
 		if err := executeProjectRefreshPlan(plan, proj); err != nil {
 			return err
 		}
+		delete(plans, projectName)
 	}
 	return nil
 }
@@ -748,6 +767,9 @@ func executeProjectRefreshPlan(plan *projectRefreshPlan, proj projectRuntimeRefr
 }
 
 func (sl *SyncListener) executeDeferredProjectCommands(commands []deferredProjectCommand) error {
+	if len(commands) == 0 {
+		return nil
+	}
 	if globalProjectCmdHandler == nil {
 		return fmt.Errorf("project command handler not initialized")
 	}

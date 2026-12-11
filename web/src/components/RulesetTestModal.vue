@@ -109,7 +109,7 @@
 
 <script setup>
 import WorkspaceDialog from './WorkspaceDialog.vue';
-import { ref, watch, computed } from 'vue';
+import { ref, watch, computed, onBeforeUnmount } from 'vue';
 import { hubApi } from '../api';
 import MonacoEditor from './MonacoEditor.vue';
 import JsonViewer from './JsonViewer.vue';
@@ -149,6 +149,17 @@ const testWarning = ref(null);
 const testExecuted = ref(false);
 const jsonError = ref(null);
 const jsonErrorLine = ref(null);
+let activeAgentRequest;
+
+function cancelAgentTest() {
+  if (activeAgentRequest) {
+    activeAgentRequest.abort();
+    activeAgentRequest = undefined;
+    testLoading.value = false;
+  }
+}
+
+onBeforeUnmount(cancelAgentTest);
 
 // Default test data
 const defaultTestData = '{\n  "data": "test data",\n  "data_type": "59",\n  "exe": "/bin/bash",\n  "pid": "1234",\n  "dip": "192.168.1.1",\n  "sip": "192.168.1.2",\n  "dport": "80",\n  "sport": "12345"\n}';
@@ -159,11 +170,14 @@ watch(() => props.show, async (newVal) => {
   if (newVal) {
     // Load cached test data when opening modal
     await loadTestData();
+  } else {
+    cancelAgentTest();
   }
 }, { immediate: true });
 
 watch(() => props.rulesetId, async (newVal, oldVal) => {
   if (newVal !== oldVal && newVal) {
+    cancelAgentTest();
     // Load cached test data for the new ruleset
     await loadTestData();
     // Reset test results when ruleset changes
@@ -178,10 +192,12 @@ watch(() => props.rulesetId, async (newVal, oldVal) => {
 
 // Methods
 function closeModal() {
+  cancelAgentTest();
   emit('close');
 }
 
 async function runTest() {
+  let agentRequest;
   testLoading.value = true;
   testError.value = null;
   testWarning.value = null;
@@ -215,13 +231,17 @@ async function runTest() {
     
     let response;
     if (isAgent.value) {
+      agentRequest = new AbortController();
+      activeAgentRequest = agentRequest;
+      const { signal } = agentRequest;
       if (props.rulesetContent !== undefined && props.rulesetContent.trim() !== '') {
         response = props.rulesetId
-          ? await hubApi.testAgent(props.rulesetId, data, props.rulesetContent)
-          : await hubApi.testAgentContent(props.rulesetContent, data);
+          ? await hubApi.testAgent(props.rulesetId, data, props.rulesetContent, signal)
+          : await hubApi.testAgentContent(props.rulesetContent, data, signal);
       } else {
-        response = await hubApi.testAgent(props.rulesetId, data);
+        response = await hubApi.testAgent(props.rulesetId, data, undefined, signal);
       }
+      if (signal.aborted) return;
     } else {
       if (props.rulesetContent !== undefined && props.rulesetContent.trim() !== '') {
         response = await hubApi.testRulesetContent(props.rulesetContent, data);
@@ -241,9 +261,14 @@ async function runTest() {
       runtimeErrors.value = response.runtime_errors || [];
     }
   } catch (e) {
-    testError.value = e.message || `Failed to test ${componentLabel.value.toLowerCase()}`;
+    if (!agentRequest?.signal.aborted) {
+      testError.value = e.message || `Failed to test ${componentLabel.value.toLowerCase()}`;
+    }
   } finally {
-    testLoading.value = false;
+    if (!agentRequest || activeAgentRequest === agentRequest) {
+      activeAgentRequest = undefined;
+      testLoading.value = false;
+    }
   }
 }
 

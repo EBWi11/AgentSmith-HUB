@@ -52,8 +52,8 @@ func shouldRestartProjectForComponentChange(projectID string, p *Project) bool {
 		logger.Error("Failed to get user intention, using actual status as fallback",
 			"project", projectID,
 			"error", err,
-			"actual_status", p.Status)
-		return p.Status == common.StatusRunning
+			"actual_status", p.GetStatus())
+		return p.GetStatus() == common.StatusRunning
 	}
 
 	return userWantsRunning
@@ -226,7 +226,7 @@ func collectAllComponentStats() []common.DailyStatsData {
 	// Take a snapshot of running projects first to minimize lock time
 	var runningProjects []*Project
 	ForEachProject(func(id string, proj *Project) bool {
-		if proj.Status == common.StatusRunning {
+		if proj.GetStatus() == common.StatusRunning {
 			runningProjects = append(runningProjects, proj)
 		}
 		return true
@@ -235,7 +235,7 @@ func collectAllComponentStats() []common.DailyStatsData {
 	// Collect statistics from each project without global lock
 	for _, proj := range runningProjects {
 		// Collect input statistics
-		for _, i := range proj.Inputs {
+		for _, i := range proj.runtimeInputMap() {
 			increment := i.GetIncrementAndUpdate()
 			if increment > 0 {
 				components = append(components, common.DailyStatsData{
@@ -249,7 +249,7 @@ func collectAllComponentStats() []common.DailyStatsData {
 		}
 
 		// Collect output statistics
-		for _, o := range proj.Outputs {
+		for _, o := range proj.runtimeOutputMap() {
 			increment := o.GetIncrementAndUpdate()
 			if increment > 0 {
 				components = append(components, common.DailyStatsData{
@@ -263,7 +263,7 @@ func collectAllComponentStats() []common.DailyStatsData {
 		}
 
 		// Collect ruleset statistics
-		for _, r := range proj.Rulesets {
+		for _, r := range proj.runtimeRulesetMap() {
 			increment := r.GetIncrementAndUpdate()
 			if increment > 0 {
 				components = append(components, common.DailyStatsData{
@@ -467,7 +467,7 @@ func (h *projectCommandHandler) ExecuteCommandWithOptions(projectID, action stri
 			// Cluster commands are convergence requests and may be replayed or
 			// follow a project config replacement that already stopped the old
 			// runtime. Treat an already-converged stopped state as success.
-			if proj.Status == common.StatusStopped {
+			if proj.GetStatus() == common.StatusStopped {
 				logger.Info("Project already stopped; cluster stop command converged",
 					"project_id", projectID)
 				return nil
@@ -527,13 +527,15 @@ func GetProjectCommandHandler() interface{} {
 
 // checkAllProjectComponentsImpl implements the actual component checking logic
 func checkAllProjectComponentsImpl() []common.ProjectComponentError {
+	// Serialize with lifecycle mutations of FlowNodes. Take the registry
+	// snapshot before calling getters that acquire GlobalMu themselves.
+	common.ProjectOperationMu.Lock()
+	defer common.ProjectOperationMu.Unlock()
 	var errors []common.ProjectComponentError
 
-	// Check all running projects
-	ForEachProject(func(projectID string, proj *Project) bool {
-		// Only check running projects
-		if proj.Status != common.StatusRunning {
-			return true // Continue iteration
+	for projectID, proj := range GetAllProjects() {
+		if proj == nil || proj.GetStatus() != common.StatusRunning {
+			continue
 		}
 
 		// Check input components
@@ -588,8 +590,7 @@ func checkAllProjectComponentsImpl() []common.ProjectComponentError {
 			}
 		}
 
-		return true // Continue iteration
-	})
+	}
 
 	return errors
 }
@@ -1282,15 +1283,15 @@ func (p *Project) startWithHook(lock bool, beforeRun func(*Project) error) (err 
 		}
 	}()
 
-	if p.Status == common.StatusRunning && p.areAllComponentsRunning() {
+	if p.GetStatus() == common.StatusRunning && p.areAllComponentsRunning() {
 		logger.Info("Project already running; start request is a no-op", "project", p.Id)
 		return nil
 	}
 
-	if p.Status == common.StatusError || p.Status == common.StatusStarting || p.Status == common.StatusRunning {
+	if p.GetStatus() == common.StatusError || p.GetStatus() == common.StatusStarting || p.GetStatus() == common.StatusRunning {
 		logger.Info("Reconciling project to stopped before start",
 			"project", p.Id,
-			"current_status", p.Status)
+			"current_status", p.GetStatus())
 		var stopErr error
 		if p.Testing {
 			stopErr = p.StopForTesting(5 * time.Second)
@@ -1313,7 +1314,7 @@ func (p *Project) startWithHook(lock bool, beforeRun func(*Project) error) (err 
 	// Atomic status check and transition
 	// Allow starting only once the project has converged to a quiescent state.
 	if !p.atomicStatusTransition([]common.Status{common.StatusStopped, common.StatusError}, common.StatusStarting) {
-		return fmt.Errorf("project is not in startable state, current status: %s", p.Status)
+		return fmt.Errorf("project is not in startable state, current status: %s", p.GetStatus())
 	}
 
 	// Initialize or reset the stop channel for this start session
@@ -1390,7 +1391,7 @@ func (p *Project) Stop(lock bool) (err error) {
 	// Atomic status check and transition
 	// Allow stopping from starting state to recover from partial startup and avoid restart races.
 	if !p.atomicStatusTransition([]common.Status{common.StatusRunning, common.StatusError, common.StatusStarting}, common.StatusStopping) {
-		return fmt.Errorf("project is not in stoppable state, current status: %s", p.Status)
+		return fmt.Errorf("project is not in stoppable state, current status: %s", p.GetStatus())
 	}
 
 	// Signal all components to stop by closing the stop channel
@@ -1440,16 +1441,18 @@ func (p *Project) Stop(lock bool) (err error) {
 	}
 }
 
+var ErrRestartInProgress = errors.New("project restart already in progress")
+
 func (p *Project) Restart(recordOperation bool, triggeredBy string) (err error) {
-	// Cooldown mechanism to prevent rapid restarts
-	p.restartMu.Lock()
+	if !p.restartMu.TryLock() {
+		return ErrRestartInProgress
+	}
+	defer p.restartMu.Unlock()
 	if time.Since(p.lastRestartTime) < 5*time.Second {
-		p.restartMu.Unlock()
 		logger.Info("Project restart skipped due to cooldown", "project", p.Id)
 		return fmt.Errorf("project restart skipped due to cooldown")
 	}
 	p.lastRestartTime = time.Now()
-	p.restartMu.Unlock()
 
 	common.ProjectOperationMu.Lock()
 	// locked tracks whether we still hold ProjectOperationMu so the deferred
@@ -1493,7 +1496,7 @@ func (p *Project) Restart(recordOperation bool, triggeredBy string) (err error) 
 
 	// Check status - Stop() is called with lock=false because we already hold the lock.
 	// Include starting state to ensure partially started components are fully stopped before re-start.
-	if p.Status == common.StatusRunning || p.Status == common.StatusError || p.Status == common.StatusStarting {
+	if p.GetStatus() == common.StatusRunning || p.GetStatus() == common.StatusError || p.GetStatus() == common.StatusStarting {
 		stopErr := p.Stop(false)
 		if stopErr != nil {
 			// Stop() guarantees status is Stopped even on error/timeout
@@ -1604,7 +1607,7 @@ func (p *Project) HotReloadRuleset(rulesetID, triggeredBy string) (err error) {
 	common.ProjectOperationMu.Lock()
 	defer common.ProjectOperationMu.Unlock()
 
-	if p.Status != common.StatusRunning {
+	if p.GetStatus() != common.StatusRunning {
 		return nil
 	}
 	template, exists := GetRuleset(rulesetID)
@@ -1618,6 +1621,7 @@ func (p *Project) HotReloadRuleset(rulesetID, triggeredBy string) (err error) {
 		p.recordHotReload(common.OpTypeRulesetHotReload, "ruleset_id", rulesetID, triggeredBy, len(targets), err)
 	}()
 
+	applied := 0
 	for _, pns := range targets {
 		old, ok := GetPNSRuleset(pns)
 		if !ok || old == nil {
@@ -1637,10 +1641,15 @@ func (p *Project) HotReloadRuleset(rulesetID, triggeredBy string) (err error) {
 		}
 		if err := replaceRuntime(ctx, old, replacement, func() {
 			SetPNSRuleset(pns, replacement)
-			p.Rulesets[pns] = replacement
+			p.storeRuntimeRuleset(pns, replacement)
 		}); err != nil {
+			if applied > 0 {
+				return fmt.Errorf("reload ruleset %s after %d of %d instances were already replaced: %w",
+					pns, applied, len(targets), err)
+			}
 			return fmt.Errorf("reload ruleset %s: %w", pns, err)
 		}
+		applied++
 	}
 	return nil
 }
@@ -1650,7 +1659,7 @@ func (p *Project) HotReloadAgent(agentID, triggeredBy string) (err error) {
 	common.ProjectOperationMu.Lock()
 	defer common.ProjectOperationMu.Unlock()
 
-	if p.Status != common.StatusRunning {
+	if p.GetStatus() != common.StatusRunning {
 		return nil
 	}
 	template, exists := GetAgent(agentID)
@@ -1664,6 +1673,7 @@ func (p *Project) HotReloadAgent(agentID, triggeredBy string) (err error) {
 		p.recordHotReload(common.OpTypeAgentHotReload, "agent_id", agentID, triggeredBy, len(targets), err)
 	}()
 
+	applied := 0
 	for _, pns := range targets {
 		old, ok := GetPNSAgent(pns)
 		if !ok || old == nil {
@@ -1684,10 +1694,15 @@ func (p *Project) HotReloadAgent(agentID, triggeredBy string) (err error) {
 		}
 		if err := replaceRuntime(ctx, old, replacement, func() {
 			SetPNSAgent(pns, replacement)
-			p.Agents[pns] = replacement
+			p.storeRuntimeAgent(pns, replacement)
 		}); err != nil {
+			if applied > 0 {
+				return fmt.Errorf("reload agent %s after %d of %d instances were already replaced: %w",
+					pns, applied, len(targets), err)
+			}
 			return fmt.Errorf("reload agent %s: %w", pns, err)
 		}
+		applied++
 	}
 	return nil
 }
@@ -1805,7 +1820,7 @@ func (p *Project) StopForTesting(timeout time.Duration) error {
 		timeout = 5 * time.Second
 	}
 
-	if p.Status != common.StatusStopped {
+	if p.GetStatus() != common.StatusStopped {
 		p.SetProjectStatus(common.StatusStopping, nil)
 	}
 	p.stopOnce.Do(func() {
@@ -1982,7 +1997,7 @@ func (p *Project) cleanup() {
 	p.cleanupInputChannel()
 	p.cleanupRulesetChannel()
 
-	for pns, ch := range p.MsgChannels {
+	for pns, ch := range p.runtimeChannelMap() {
 		// Private test runtimes stop via their stop signals. A worker may
 		// still be returning from a slow plugin after a test times out.
 		if ch != nil && !p.privateTestRuntime {
@@ -2009,11 +2024,7 @@ func (p *Project) cleanup() {
 		p.FlowNodes[i].ToInit = false
 	}
 	p.FlowNodes = []FlowNode{}
-	p.Inputs = make(map[string]*input.Input)
-	p.Outputs = make(map[string]*output.Output)
-	p.Rulesets = make(map[string]*rules_engine.Ruleset)
-	p.Agents = make(map[string]*agent.Agent)
-	p.MsgChannels = make(map[string]*chan map[string]interface{}, 0)
+	p.resetRuntimeMaps()
 
 	// Reset stop channel state for next start/stop cycle
 	p.stopOnce = sync.Once{}
@@ -2085,8 +2096,9 @@ func (p *Project) waitForCompleteDataProcessingWithTimeout(timeout time.Duration
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
 
-	channels := make([]*chan map[string]interface{}, 0, len(p.MsgChannels))
-	for pns, ch := range p.MsgChannels {
+	channelMap := p.runtimeChannelMap()
+	channels := make([]*chan map[string]interface{}, 0, len(channelMap))
+	for pns, ch := range channelMap {
 		if CalculateRefCount(pns, p.Id) == 0 {
 			channels = append(channels, ch)
 		}
@@ -2187,25 +2199,21 @@ func (p *Project) initComponents() error {
 		logger.Info("Cleaning up partially initialized components due to error", "project", p.Id)
 
 		// Clean up created PNS rulesets
-		for pns := range p.Rulesets {
+		for pns := range p.runtimeRulesetMap() {
 			DeletePNSRuleset(pns)
 		}
 
 		// Clean up created PNS agents
-		for pns := range p.Agents {
+		for pns := range p.runtimeAgentMap() {
 			DeletePNSAgent(pns)
 		}
 
-		for pns := range p.Outputs {
+		for pns := range p.runtimeOutputMap() {
 			DeletePNSOutput(pns)
 		}
 
 		// Clear project maps
-		p.Inputs = make(map[string]*input.Input)
-		p.Outputs = make(map[string]*output.Output)
-		p.Rulesets = make(map[string]*rules_engine.Ruleset)
-		p.Agents = make(map[string]*agent.Agent)
-		p.MsgChannels = make(map[string]*chan map[string]interface{}, 0)
+		p.resetRuntimeMaps()
 
 		// Reset node initialization flags
 		for i := range p.FlowNodes {
@@ -2223,7 +2231,7 @@ func (p *Project) initComponents() error {
 			rs, exists := GetPNSRuleset(node.ToPNS)
 
 			if exists {
-				p.Rulesets[node.ToPNS] = rs
+				p.storeRuntimeRuleset(node.ToPNS, rs)
 				nodeChannelStatus[node.ToPNS] = false
 			} else {
 				// Get the original ruleset using safe accessor
@@ -2247,11 +2255,11 @@ func (p *Project) initComponents() error {
 				// Use safe accessor to set PNS ruleset
 				SetPNSRuleset(node.ToPNS, rs)
 
-				p.Rulesets[node.ToPNS] = rs
+				p.storeRuntimeRuleset(node.ToPNS, rs)
 
 				nodeChannelStatus[node.ToPNS] = true
 				c := make(chan map[string]interface{}, common.PipelineRulesetBuffer)
-				p.MsgChannels[node.ToPNS] = &c
+				p.storeRuntimeChannel(node.ToPNS, &c)
 				rs.UpStream[node.ToPNS] = &c
 			}
 		case "OUTPUT":
@@ -2259,7 +2267,7 @@ func (p *Project) initComponents() error {
 			o, exists := GetPNSOutput(node.ToPNS)
 
 			if exists {
-				p.Outputs[node.ToPNS] = o
+				p.storeRuntimeOutput(node.ToPNS, o)
 				nodeChannelStatus[node.ToPNS] = false
 			} else {
 				// Get the original output using safe accessor
@@ -2283,17 +2291,17 @@ func (p *Project) initComponents() error {
 				// Use safe accessor to set PNS output
 				SetPNSOutput(node.ToPNS, o)
 
-				p.Outputs[node.ToPNS] = o
+				p.storeRuntimeOutput(node.ToPNS, o)
 
 				nodeChannelStatus[node.ToPNS] = true
 				c := make(chan map[string]interface{}, common.PipelineOutputBuffer)
-				p.MsgChannels[node.ToPNS] = &c
+				p.storeRuntimeChannel(node.ToPNS, &c)
 				o.UpStream[node.ToPNS] = &c
 			}
 		case "AGENT":
 			a, exists := GetPNSAgent(node.ToPNS)
 			if exists {
-				p.Agents[node.ToPNS] = a
+				p.storeRuntimeAgent(node.ToPNS, a)
 				nodeChannelStatus[node.ToPNS] = false
 			} else {
 				originalAgent, exists := GetAgent(node.ToID)
@@ -2312,11 +2320,11 @@ func (p *Project) initComponents() error {
 				}
 
 				SetPNSAgent(node.ToPNS, a)
-				p.Agents[node.ToPNS] = a
+				p.storeRuntimeAgent(node.ToPNS, a)
 
 				nodeChannelStatus[node.ToPNS] = true
 				c := make(chan map[string]interface{}, common.PipelineAgentBuffer)
-				p.MsgChannels[node.ToPNS] = &c
+				p.storeRuntimeChannel(node.ToPNS, &c)
 				a.UpStream[node.ToPNS] = &c
 			}
 		}
@@ -2332,7 +2340,7 @@ func (p *Project) initComponents() error {
 			rs, exists := GetPNSRuleset(node.FromPNS)
 
 			if exists {
-				p.Rulesets[node.FromPNS] = rs
+				p.storeRuntimeRuleset(node.FromPNS, rs)
 			} else {
 				// Get the original ruleset using safe accessor
 				originalRuleset, exists := GetRuleset(node.FromID)
@@ -2355,7 +2363,7 @@ func (p *Project) initComponents() error {
 				// Use safe accessor to set PNS ruleset
 				SetPNSRuleset(node.FromPNS, rs)
 
-				p.Rulesets[node.FromPNS] = rs
+				p.storeRuntimeRuleset(node.FromPNS, rs)
 			}
 		case "INPUT":
 			// Production mode: create input instance with correct ProjectNodeSequence
@@ -2364,12 +2372,12 @@ func (p *Project) initComponents() error {
 				cleanup()
 				return fmt.Errorf("input component not found: %s", node.FromID)
 			}
-			p.Inputs[node.FromPNS] = originalInput
+			p.storeRuntimeInput(node.FromPNS, originalInput)
 		case "AGENT":
 			a, exists := GetPNSAgent(node.FromPNS)
 			if exists {
 				a.ProjectID = p.Id
-				p.Agents[node.FromPNS] = a
+				p.storeRuntimeAgent(node.FromPNS, a)
 			} else {
 				originalAgent, exists := GetAgent(node.FromID)
 				if !exists {
@@ -2388,7 +2396,7 @@ func (p *Project) initComponents() error {
 				a.ProjectID = p.Id
 
 				SetPNSAgent(node.FromPNS, a)
-				p.Agents[node.FromPNS] = a
+				p.storeRuntimeAgent(node.FromPNS, a)
 			}
 		}
 		node.FromInit = true
@@ -2401,10 +2409,10 @@ func (p *Project) initComponents() error {
 		// Establish connections from FROM components to TO components
 		switch node.FromType {
 		case "RULESET":
-			if fromRs, exists := p.Rulesets[node.FromPNS]; exists {
+			if fromRs, exists := p.runtimeRuleset(node.FromPNS); exists {
 				// Always try to establish connection regardless of channel creation status
 				// This ensures shared PNS components get properly connected
-				if toChannel, channelExists := p.MsgChannels[node.ToPNS]; channelExists {
+				if toChannel, channelExists := p.runtimeChannel(node.ToPNS); channelExists {
 					fromRs.SetDownstream(node.ToPNS, toChannel)
 				} else {
 					// If no local channel, try to find existing channel in shared PNS component
@@ -2430,8 +2438,8 @@ func (p *Project) initComponents() error {
 				}
 			}
 		case "AGENT":
-			if fromAgent, exists := p.Agents[node.FromPNS]; exists {
-				if toChannel, channelExists := p.MsgChannels[node.ToPNS]; channelExists {
+			if fromAgent, exists := p.runtimeAgent(node.FromPNS); exists {
+				if toChannel, channelExists := p.runtimeChannel(node.ToPNS); channelExists {
 					fromAgent.SetDownstream(node.ToPNS, toChannel)
 				} else {
 					if node.ToType == "OUTPUT" {
@@ -2456,8 +2464,8 @@ func (p *Project) initComponents() error {
 				}
 			}
 		case "INPUT":
-			if fromInput, exists := p.Inputs[node.FromPNS]; exists {
-				if toChannel, channelExists := p.MsgChannels[node.ToPNS]; channelExists {
+			if fromInput, exists := p.runtimeInput(node.FromPNS); exists {
+				if toChannel, channelExists := p.runtimeChannel(node.ToPNS); channelExists {
 					fromInput.SetDownstream(node.ToPNS, toChannel)
 					logger.Info("Input downstream connection established",
 						"project", p.Id,
@@ -2687,6 +2695,22 @@ func (p *Project) GetStatus() common.Status {
 	p.statusMu.RLock()
 	defer p.statusMu.RUnlock()
 	return p.Status
+}
+
+// GetStatusChangedAt returns the timestamp that belongs to the current status,
+// read under the same lock so callers cannot pair a new status with an old time.
+func (p *Project) GetStatusChangedAt() *time.Time {
+	p.statusMu.RLock()
+	defer p.statusMu.RUnlock()
+	return p.StatusChangedAt
+}
+
+// GetError returns the last recorded project error under the same lock as the
+// status it belongs to.
+func (p *Project) GetError() error {
+	p.statusMu.RLock()
+	defer p.statusMu.RUnlock()
+	return p.Err
 }
 
 func (p *Project) SetProjectStatus(status common.Status, err error) {

@@ -40,7 +40,7 @@
           </div>
 
           <div v-else-if="!testExecuted" class="text-center py-8 text-gray-500">
-            <p>No results yet. Click "Run Test" to send data to the output.</p>
+            <p>No results yet. Click "Run Test" to run data through the output.</p>
           </div>
 
           <div v-else class="space-y-4">
@@ -75,6 +75,12 @@
                 <div class="ml-3">
                   <p class="text-sm text-yellow-700">This output has pending changes. Test was performed using the pending version.</p>
                 </div>
+              </div>
+            </div>
+
+            <div v-if="testResults.dryRun" class="bg-blue-50 border-l-4 border-blue-400 p-4">
+              <div class="ml-3">
+                <p class="text-sm text-blue-700">{{ testResults.notice || 'Test runs do not deliver to the destination.' }}</p>
               </div>
             </div>
           </div>
@@ -282,6 +288,8 @@ async function runTest() {
           produceTotal: totalMessages
         },
         isTemp: allResults[0]?.isTemp || false,
+        dryRun: allResults.some(r => r.dryRun),
+        notice: allResults.find(r => r.notice)?.notice,
         arrayProcessed: true,
         itemCount: data.length
       };

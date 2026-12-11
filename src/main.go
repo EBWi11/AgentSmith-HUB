@@ -249,7 +249,7 @@ func main() {
 			// Collect running projects first to avoid deadlock
 			var runningProjects []*project.Project
 			project.ForEachProject(func(id string, proj *project.Project) bool {
-				if proj.Status == common.StatusRunning {
+				if proj.GetStatus() == common.StatusRunning {
 					runningProjects = append(runningProjects, proj)
 				}
 				return true
@@ -297,7 +297,7 @@ func main() {
 			logger.Error("Shutdown timeout exceeded, forcing exit")
 			// Force cleanup of critical resources
 			project.ForEachProject(func(id string, p *project.Project) bool {
-				if p.Status == common.StatusRunning || p.Status == common.StatusStarting {
+				if status := p.GetStatus(); status == common.StatusRunning || status == common.StatusStarting {
 					logger.Error("Force stopping project", "id", id)
 					p.SetProjectStatus(common.StatusStopped, nil)
 				}
@@ -563,7 +563,7 @@ func loadLocalProjects() {
 				logger.Error("Could not retrieve user intention from Redis, defaulting project to stopped",
 					"project", p.Id,
 					"error", intentionErr)
-				p.Status = common.StatusStopped
+				p.SetProjectStatus(common.StatusStopped, nil)
 			} else if userWantsRunning {
 				// User wants project to be running, try to start it with retries
 				logger.Info("Restoring project to running state based on user intention", "id", p.Id)
@@ -584,7 +584,7 @@ func loadLocalProjects() {
 					})
 				}
 			} else {
-				p.Status = common.StatusStopped
+				p.SetProjectStatus(common.StatusStopped, nil)
 				logger.Info("Project not intended to be running by user, defaulting to stopped", "id", p.Id)
 			}
 		} else {

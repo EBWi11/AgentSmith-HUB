@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"runtime/debug"
 	"sort"
 	"strconv"
 	"strings"
@@ -117,7 +118,9 @@ func (r *Ruleset) Start() (startErr error) {
 
 	var err error
 	minPoolSize := getMinPoolSize()
-	r.antsPool, err = ants.NewPool(minPoolSize)
+	r.antsPool, err = ants.NewPool(minPoolSize, ants.WithPanicHandler(func(panicValue any) {
+		logger.Error("Panic in ruleset worker task", "ruleset", r.RulesetID, "panic", panicValue, "stack", string(debug.Stack()))
+	}))
 	if err != nil {
 		r.SetStatus(common.StatusError, fmt.Errorf("failed to create ants pool: %v", err))
 		return fmt.Errorf("failed to create ants pool: %v", err)

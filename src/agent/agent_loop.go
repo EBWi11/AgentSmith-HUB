@@ -363,16 +363,31 @@ func (a *Agent) ProcessMessageWithTrace(msg map[string]interface{}) (result map[
 	return a.processMessageWithTrace(msg, nil, "")
 }
 
+// ProcessMessageWithTraceContext runs one message like ProcessMessageWithTrace
+// but ties the run to the caller's context. Manual test runs use it so closing
+// the page cancels the LLM calls instead of leaving them alive for the whole
+// configured timeout.
+func (a *Agent) ProcessMessageWithTraceContext(parentCtx context.Context, msg map[string]interface{}) (result map[string]interface{}, trace []AgentTraceStep) {
+	return a.processMessageWithTraceContext(parentCtx, msg, nil, "")
+}
+
 func (a *Agent) processMessageWithTrace(msg map[string]interface{}, stop <-chan struct{}, runID string) (result map[string]interface{}, trace []AgentTraceStep) {
+	return a.processMessageWithTraceContext(context.Background(), msg, stop, runID)
+}
+
+func (a *Agent) processMessageWithTraceContext(parentCtx context.Context, msg map[string]interface{}, stop <-chan struct{}, runID string) (result map[string]interface{}, trace []AgentTraceStep) {
 	// A fan-out can deliver this event to several nodes. The Agent owns its copy.
 	if msg != nil {
 		msg = common.MapDeepCopy(msg)
+	}
+	if parentCtx == nil {
+		parentCtx = context.Background()
 	}
 	timeout, err := time.ParseDuration(a.Config.Timeout)
 	if err != nil {
 		timeout = 30 * time.Second
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := context.WithTimeout(parentCtx, timeout)
 	defer cancel()
 	untrack := a.trackActiveProcess(cancel)
 	defer untrack()

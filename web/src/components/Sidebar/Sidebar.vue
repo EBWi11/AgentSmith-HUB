@@ -1257,6 +1257,9 @@
       <!-- Test Results -->
       <div v-if="testPluginExecuted" class="mb-6">
         <h3 class="text-lg font-medium text-gray-800 mb-4">Test Results</h3>
+        <p v-if="testPluginResult?.warning" class="mb-3 rounded bg-yellow-50 p-3 text-sm text-yellow-800" role="status">
+          {{ testPluginResult.warning }}
+        </p>
 
         <div v-if="testPluginLoading" class="flex items-center justify-center py-8">
           <div class="animate-spin rounded-full h-8 w-8 border-b-2 border-blue-500"></div>

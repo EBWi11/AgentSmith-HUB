@@ -12,6 +12,7 @@ import (
 	"AgentSmith-HUB/rules_engine"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -246,7 +247,8 @@ func testAgent(c echo.Context) error {
 	tempAgent.Config.Timeout = "5m"
 
 	// Run one message through the agent and capture tool-call trace for the UI.
-	result, toolCallTrace := tempAgent.ProcessMessageWithTrace(req.Data)
+	// Bound the run to the request so an abandoned test stops costing LLM calls.
+	result, toolCallTrace := tempAgent.ProcessMessageWithTraceContext(c.Request().Context(), req.Data)
 
 	results := []map[string]interface{}{}
 	if result != nil {
@@ -498,17 +500,29 @@ func testPlugin(c echo.Context) error {
 
 	// Return the result
 	if errMsg != "" {
-		return c.JSON(http.StatusOK, map[string]interface{}{
+		response := map[string]interface{}{
 			"success": false,
 			"error":   errMsg,
 			"result":  result,
-		})
+		}
+		annotateLocalPluginTest(response, pluginToTest)
+		return c.JSON(http.StatusOK, response)
 	}
 
-	return c.JSON(http.StatusOK, map[string]interface{}{
+	response := map[string]interface{}{
 		"success": success,
 		"result":  result,
-	})
+	}
+	annotateLocalPluginTest(response, pluginToTest)
+	return c.JSON(http.StatusOK, response)
+}
+
+// annotateLocalPluginTest flags that local plugin code shares process state.
+func annotateLocalPluginTest(response map[string]interface{}, pluginToTest *plugin.Plugin) {
+	if pluginToTest == nil || pluginToTest.Type != plugin.LOCAL_PLUGIN {
+		return
+	}
+	response["warning"] = "Local plugins execute inside the hub process and share its state; this test is not isolated."
 }
 
 func testOutput(c echo.Context) error {
@@ -601,7 +615,10 @@ func testOutput(c echo.Context) error {
 	if strings.TrimSpace(testOutputID) == "" {
 		testOutputID = fmt.Sprintf("%d", time.Now().UnixNano())
 	}
-	tempOutput, err := output.NewOutput("", outputContent, "temp_test_"+testOutputID)
+	// Build the same private runtime the project test uses. Start() would create
+	// a real Kafka/ES/SLS/ClickHouse producer and deliver the test payload there,
+	// which made "test" write into production from one endpoint but not the other.
+	tempOutput, err := output.NewOutputForTesting(outputContent, "temp_test_"+testOutputID, "", nil)
 	if err != nil {
 		return c.JSON(http.StatusBadRequest, map[string]interface{}{
 			"success": false,
@@ -609,23 +626,18 @@ func testOutput(c echo.Context) error {
 			"result":  nil,
 		})
 	}
-	tempOutput.SetTestMode()
 
 	// Create channels for testing
-	inputCh := make(chan map[string]interface{}, 100)
+	inputCh := make(chan map[string]interface{}, 1)
 	tempOutput.UpStream["_testing"] = &inputCh
+	processed := make(chan struct{})
+	tempOutput.SetTestCollector(func(map[string]interface{}) { close(processed) })
 
-	// Ensure input channel is properly closed on function exit
-	defer func() {
-		// Close input channel safely to prevent leaks
-		select {
-		default:
-			close(inputCh)
-		}
-	}()
+	defer close(inputCh)
 
-	// Start the output
-	err = tempOutput.Start()
+	// Start the output in testing mode: messages are consumed and counted but
+	// never handed to a destination producer.
+	err = tempOutput.StartForTesting()
 	if err != nil {
 		return c.JSON(http.StatusInternalServerError, map[string]interface{}{
 			"success": false,
@@ -637,52 +649,42 @@ func testOutput(c echo.Context) error {
 	// Send the test data
 	inputCh <- req.Data
 
-	// Wait for processing with timeout
-	timeout := time.After(30 * time.Second)
-	ticker := time.NewTicker(100 * time.Millisecond)
-	defer ticker.Stop()
-	var timedOut bool
-
-	for {
-		select {
-		case <-ticker.C:
-			currentChannelLen := len(inputCh)
-			// Check if upstream data is 0 or channel length hasn't changed for 5 consecutive checks (500ms)
-			if currentChannelLen == 0 {
-				timedOut = false
-				time.Sleep(500 * time.Millisecond)
-				goto done
-			}
-		case <-timeout:
-			// Timeout occurred
-			timedOut = true
-			goto done
-		}
+	ctx, cancel := context.WithTimeout(c.Request().Context(), 30*time.Second)
+	defer cancel()
+	var processingErr error
+	select {
+	case <-processed:
+	case <-ctx.Done():
+		processingErr = ctx.Err()
 	}
-done:
-
-	// Get metrics
 	produceTotal := tempOutput.GetProduceTotal()
 
-	// Stop the output
-	err = tempOutput.Stop()
-	if err != nil {
-		logger.Error("Failed to stop temporary output", "error", err)
+	// Stop the output. StopForTesting resets the produce counter, so the metric
+	// above has to be read first.
+	stopErr := tempOutput.StopForTesting()
+	if stopErr != nil {
+		logger.Error("Failed to stop temporary output", "error", stopErr)
 	}
 
 	// Return the results with timeout information
 	response := map[string]interface{}{
-		"success": true,
+		"success": processingErr == nil && stopErr == nil,
 		"isTemp":  isTemp,
 		"metrics": map[string]interface{}{
 			"produceTotal": produceTotal,
 		},
 		"outputType": string(tempOutput.Type),
-		"timeout":    timedOut,
+		"timeout":    errors.Is(processingErr, context.DeadlineExceeded),
+		// The test runtime never contacts the destination, so a successful result
+		// only proves the payload was accepted and processed by this output.
+		"dryRun": true,
+		"notice": "Test runs do not deliver to the destination. Start a project to verify real delivery.",
 	}
 
-	if timedOut {
-		response["warning"] = "Test timed out after 30 seconds. Results may be incomplete."
+	if processingErr != nil {
+		response["error"] = "Output test did not finish: " + processingErr.Error()
+	} else if stopErr != nil {
+		response["error"] = "Output test cleanup failed: " + stopErr.Error()
 	}
 
 	return c.JSON(http.StatusOK, response)
@@ -788,7 +790,7 @@ func testProject(c echo.Context) error {
 	var resultsMu sync.Mutex
 	outputResults := make(map[string][]map[string]interface{})
 	err = p.StartForTesting(func(initialized *project.Project) error {
-		for _, out := range initialized.Outputs {
+		for _, out := range initialized.GetProjectOutputs() {
 			id := out.Id
 			outputResults[id] = []map[string]interface{}{}
 			out.SetTestCollector(func(msg map[string]interface{}) {
@@ -808,7 +810,7 @@ func testProject(c echo.Context) error {
 		}
 	}()
 
-	testInput := p.Inputs[inputPNS]
+	testInput := p.GetProjectInputs()[inputPNS]
 	if testInput == nil || testInput.DownstreamCount() == 0 {
 		return fail(http.StatusBadRequest, "Input node has no downstream connections")
 	}
@@ -835,7 +837,7 @@ func testProject(c echo.Context) error {
 	}
 
 	runtimeErrors := []string{}
-	for _, rs := range p.Rulesets {
+	for _, rs := range p.GetProjectRulesets() {
 		for _, message := range rs.GetRuntimeErrors() {
 			runtimeErrors = append(runtimeErrors, rs.RulesetID+": "+message)
 		}

@@ -165,7 +165,8 @@ const projectTestRequestConfig = () => ({
   )
 });
 
-const agentTestRequestConfig = () => ({
+const agentTestRequestConfig = signal => ({
+  signal,
   timeout: Math.max(
     Number(api.defaults.timeout) || 0,
     310000
@@ -890,7 +891,7 @@ export const hubApi = {
     }
   },
 
-  async testAgent(id, data, content = undefined) {
+  async testAgent(id, data, content = undefined, signal = undefined) {
     try {
       if (!id) throw new Error('Agent ID is required');
       if (!data || typeof data !== 'object') throw new Error('Test data must be an object');
@@ -898,18 +899,18 @@ export const hubApi = {
       if (content !== undefined && String(content).trim() !== '') {
         payload.content = content;
       }
-      const response = await api.post(`/test-agent/${id}`, payload, agentTestRequestConfig());
+      const response = await api.post(`/test-agent/${id}`, payload, agentTestRequestConfig(signal));
       return response.data;
     } catch (error) {
       return buildResultError(error, 'Failed to test agent', { results: [] });
     }
   },
 
-  async testAgentContent(content, data) {
+  async testAgentContent(content, data, signal = undefined) {
     try {
       if (!content) throw new Error('Agent content is required');
       if (!data || typeof data !== 'object') throw new Error('Test data must be an object');
-      const response = await api.post('/test-agent-content', { content, data }, agentTestRequestConfig());
+      const response = await api.post('/test-agent-content', { content, data }, agentTestRequestConfig(signal));
       return response.data;
     } catch (error) {
       return buildResultError(error, 'Failed to test agent content', { results: [] });

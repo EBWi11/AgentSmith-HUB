@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -57,7 +58,8 @@ type PendingInstruction struct {
 	Operation     string
 	Dependencies  []string
 	Metadata      map[string]interface{}
-	ResultChan    chan error // channel to return the result
+	ResultChan    chan error  // channel to return the result
+	claimed       atomic.Bool // the worker starts it or the publisher cancels it
 }
 
 type instructionSnapshot struct {
@@ -179,26 +181,54 @@ func (im *InstructionManager) loadAllInstructions(maxVersion int64) ([]instructi
 	return instructions, nil
 }
 
+// instructionPublishTimeout bounds the total time an instruction may wait to
+// start. Once the worker claims it, the publisher waits for the real outcome.
+var instructionPublishTimeout = 2 * time.Minute
+
 // startWorker starts the queue worker to process instructions sequentially
 func (im *InstructionManager) startWorker() {
 	go func() {
 		defer close(im.workerStopped)
 
 		for pending := range im.queue {
-			// Process the instruction synchronously with lock
-			err := im.processInstructionInternal(
-				pending.ComponentName,
-				pending.ComponentType,
-				pending.Content,
-				pending.Operation,
-				pending.Dependencies,
-				pending.Metadata,
-			)
-
-			// Send result back to caller
-			pending.ResultChan <- err
+			// A panic must not stop the worker: every later publish would block
+			// forever waiting for a result that never arrives.
+			pending.ResultChan <- im.processPending(pending)
 		}
 	}()
+}
+
+// processPending isolates one instruction so a panic is reported back to its
+// publisher instead of terminating the shared worker.
+func (im *InstructionManager) processPending(pending *PendingInstruction) (err error) {
+	if !pending.claimed.CompareAndSwap(false, true) {
+		return fmt.Errorf("instruction expired before processing")
+	}
+	defer recoverInstructionPanic(&err, pending)
+
+	return im.processInstructionInternal(
+		pending.ComponentName,
+		pending.ComponentType,
+		pending.Content,
+		pending.Operation,
+		pending.Dependencies,
+		pending.Metadata,
+	)
+}
+
+// recoverInstructionPanic converts a worker panic into an error result.
+func recoverInstructionPanic(err *error, pending *PendingInstruction) {
+	recovered := recover()
+	if recovered == nil {
+		return
+	}
+
+	logger.Error("Panic while publishing instruction; worker continues",
+		"panic", recovered,
+		"component", pending.ComponentName,
+		"component_type", pending.ComponentType,
+		"operation", pending.Operation)
+	*err = fmt.Errorf("instruction %s %s panicked: %v", pending.Operation, pending.ComponentName, recovered)
 }
 
 // processInstructionInternal processes an instruction with proper locking
@@ -253,7 +283,18 @@ func (im *InstructionManager) processInstructionInternal(componentName, componen
 		return err // Return error instead of nil
 	}
 
-	// Only send publish_complete if compaction succeeded
+	im.notifyInstructionPublished(instruction)
+	return nil
+}
+
+func (im *InstructionManager) notifyInstructionPublished(instruction Instruction) {
+	// The version is already durable. A notification or audit panic must
+	// not turn that committed write into a failed publish.
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			logger.Error("Panic after publishing instruction", "version", im.currentVersion, "panic", recovered)
+		}
+	}()
 	publishComplete := map[string]interface{}{
 		"action":         "publish_complete",
 		"leader_version": im.getCurrentVersionUnsafe(),
@@ -263,26 +304,24 @@ func (im *InstructionManager) processInstructionInternal(componentName, componen
 	if data, err := json.Marshal(publishComplete); err == nil {
 		_ = clusterRedisPublish("cluster:sync_command", string(data))
 	}
-	logger.Info("Instruction published", "version", im.currentVersion, "component", componentName, "operation", operation)
+	logger.Info("Instruction published", "version", im.currentVersion, "component", instruction.ComponentName, "operation", instruction.Operation)
 
 	// Record successful instruction
 	clusterRecordInstruction(
 		common.OpTypeInstructionPublish,
-		operation,
-		componentName,
-		componentType,
+		instruction.Operation,
+		instruction.ComponentName,
+		instruction.ComponentType,
 		"success",
 		"",
-		content,
+		instruction.Content,
 		map[string]interface{}{
 			"version":      im.currentVersion,
-			"dependencies": dependencies,
-			"metadata":     metadata,
+			"dependencies": instruction.Dependencies,
+			"metadata":     instruction.Metadata,
 			"role":         "leader",
 		},
 	)
-
-	return nil
 }
 
 func (im *InstructionManager) shouldCompactLocked() bool {
@@ -538,8 +577,25 @@ func (im *InstructionManager) PublishInstruction(componentName, componentType, c
 		}
 	}()
 
-	im.queue <- pending
-	return <-resultChan
+	timer := time.NewTimer(instructionPublishTimeout)
+	defer timer.Stop()
+	select {
+	case im.queue <- pending:
+	case <-timer.C:
+		return fmt.Errorf("instruction queue is full; %s %s %s was not published", operation, componentType, componentName)
+	}
+
+	select {
+	case err = <-resultChan:
+		return err
+	case <-timer.C:
+		if pending.claimed.CompareAndSwap(false, true) {
+			return fmt.Errorf("instruction %s %s %s timed out before processing; it was not published", operation, componentType, componentName)
+		}
+		// The worker already owns the instruction. A timeout here would
+		// report failure while the same operation may still commit.
+		return <-resultChan
+	}
 }
 
 // PublishComponentAdd publishes component addition instruction

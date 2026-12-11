@@ -214,3 +214,54 @@ func TestInputConnectCheckWithConfigReturnsStructuredConfigError(t *testing.T) {
 		t.Fatalf("expected temporary input error message, got %#v", resp)
 	}
 }
+
+// A single-output test must not reach the destination. Before the test runtime
+// was used here, this exact config (an unreachable broker) went through Start(),
+// which built a real producer and delivered the payload; a reachable broker would
+// have received it. Testing must stay side-effect free, like the project test.
+func TestOutputContentTestDoesNotContactDestination(t *testing.T) {
+	body, err := json.Marshal(map[string]interface{}{
+		"content": `type: kafka
+kafka:
+  brokers: ["127.0.0.1:1"]
+  topic: "agentsmith-test-must-not-deliver"
+`,
+		"data": map[string]interface{}{
+			"message": "should never leave the process",
+		},
+	})
+	if err != nil {
+		t.Fatalf("marshal request: %v", err)
+	}
+
+	e := echo.New()
+	req := httptest.NewRequest(http.MethodPost, "/test-output-content", bytes.NewReader(body))
+	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+	rec := httptest.NewRecorder()
+	c := e.NewContext(req, rec)
+
+	if err := testOutput(c); err != nil {
+		t.Fatalf("testOutput returned error: %v", err)
+	}
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected status 200, got %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	var resp struct {
+		Success bool                   `json:"success"`
+		DryRun  bool                   `json:"dryRun"`
+		Metrics map[string]interface{} `json:"metrics"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode response: %v body=%s", err, rec.Body.String())
+	}
+	if !resp.Success {
+		t.Fatalf("expected success without contacting the broker, got body=%s", rec.Body.String())
+	}
+	if !resp.DryRun {
+		t.Fatalf("expected the response to be marked as a dry run, got body=%s", rec.Body.String())
+	}
+	if got, ok := resp.Metrics["produceTotal"].(float64); !ok || got != 1 {
+		t.Fatalf("expected produceTotal 1, got %#v", resp.Metrics)
+	}
+}

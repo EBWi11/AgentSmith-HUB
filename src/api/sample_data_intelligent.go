@@ -173,10 +173,11 @@ func analyzeProjectContext(targetProjects []string, rulePurpose string) (Project
 			context.TargetProjects = append(context.TargetProjects, profile)
 
 			// Collect data sources
-			for inputID := range proj.Inputs {
+			inputs, _, rulesets := proj.RuntimeComponentIDs()
+			for _, inputID := range inputs {
 				context.DataSources = append(context.DataSources, fmt.Sprintf("input.%s", inputID))
 			}
-			for rulesetID := range proj.Rulesets {
+			for _, rulesetID := range rulesets {
 				context.DataSources = append(context.DataSources, fmt.Sprintf("ruleset.%s", rulesetID))
 			}
 		}
@@ -207,14 +208,16 @@ func analyzeProjectContext(targetProjects []string, rulePurpose string) (Project
 }
 
 func analyzeProjectProfile(proj *project.Project, rulePurpose string) ProjectProfile {
+	inputs, outputs, rulesets := proj.RuntimeComponentIDs()
+	total := len(inputs) + len(outputs) + len(rulesets)
 	return ProjectProfile{
 		ID:              proj.Id,
 		Name:            proj.Id,
-		Status:          string(proj.Status),
-		DataVolume:      estimateProjectDataVolume(proj),
+		Status:          string(proj.GetStatus()),
+		DataVolume:      int64(total) * 1000,
 		FieldUsage:      make(map[string]float64),
-		ExistingRules:   len(proj.Rulesets),
-		PerformanceLoad: assessPerformanceLoad(proj),
+		ExistingRules:   len(rulesets),
+		PerformanceLoad: assessPerformanceLoad(total),
 		Relevance:       1.0,
 		Reasoning:       "Target project specified by user",
 	}
@@ -337,12 +340,7 @@ func min(a, b int) int {
 	return b
 }
 
-func estimateProjectDataVolume(proj *project.Project) int64 {
-	return int64((len(proj.Inputs) + len(proj.Rulesets) + len(proj.Outputs)) * 1000)
-}
-
-func assessPerformanceLoad(proj *project.Project) string {
-	total := len(proj.Inputs) + len(proj.Rulesets) + len(proj.Outputs)
+func assessPerformanceLoad(total int) string {
 	if total > 10 {
 		return "high"
 	} else if total > 5 {
@@ -758,15 +756,15 @@ func findProjectsUsingComponent(componentName string) []string {
 	project.ForEachProject(func(projectID string, proj *project.Project) bool {
 		switch componentType {
 		case "ruleset":
-			if _, exists := proj.Rulesets[componentID]; exists {
+			if proj.RuntimeHasComponent("ruleset", componentID) {
 				projects = append(projects, projectID)
 			}
 		case "input":
-			if _, exists := proj.Inputs[componentID]; exists {
+			if proj.RuntimeHasComponent("input", componentID) {
 				projects = append(projects, projectID)
 			}
 		case "output":
-			if _, exists := proj.Outputs[componentID]; exists {
+			if proj.RuntimeHasComponent("output", componentID) {
 				projects = append(projects, projectID)
 			}
 		}
@@ -895,7 +893,9 @@ func getRelatedProjectSamples(componentType, componentID string) (map[string]int
 			continue
 		}
 
-		for inputID := range proj.Inputs {
+		inputs, outputs, rulesets := proj.RuntimeComponentIDs()
+
+		for _, inputID := range inputs {
 			sourceName := "input." + inputID
 			if _, seen := seenSource[sourceName]; seen {
 				continue
@@ -908,7 +908,7 @@ func getRelatedProjectSamples(componentType, componentID string) (map[string]int
 			}
 		}
 
-		for rulesetID := range proj.Rulesets {
+		for _, rulesetID := range rulesets {
 			sourceName := "ruleset." + rulesetID
 			if _, seen := seenSource[sourceName]; seen {
 				continue
@@ -921,7 +921,7 @@ func getRelatedProjectSamples(componentType, componentID string) (map[string]int
 			}
 		}
 
-		for outputID := range proj.Outputs {
+		for _, outputID := range outputs {
 			sourceName := "output." + outputID
 			if _, seen := seenSource[sourceName]; seen {
 				continue
@@ -953,7 +953,9 @@ func getSampleDataForProject(projectID string) (map[string]interface{}, string, 
 	dataSources := make([]string, 0)
 
 	// Get sample data from all project components using PNS
-	for componentName := range proj.Inputs {
+	inputs, outputs, rulesets := proj.RuntimeComponentIDs()
+
+	for _, componentName := range inputs {
 		samples := getSampleDataFromComponent("input." + componentName)
 		if len(samples) > 0 {
 			result[fmt.Sprintf("input.%s", componentName)] = samples
@@ -961,7 +963,7 @@ func getSampleDataForProject(projectID string) (map[string]interface{}, string, 
 		}
 	}
 
-	for componentName := range proj.Rulesets {
+	for _, componentName := range rulesets {
 		samples := getSampleDataFromComponent("ruleset." + componentName)
 		if len(samples) > 0 {
 			result[fmt.Sprintf("ruleset.%s", componentName)] = samples
@@ -969,7 +971,7 @@ func getSampleDataForProject(projectID string) (map[string]interface{}, string, 
 		}
 	}
 
-	for componentName := range proj.Outputs {
+	for _, componentName := range outputs {
 		samples := getSampleDataFromComponent("output." + componentName)
 		if len(samples) > 0 {
 			result[fmt.Sprintf("output.%s", componentName)] = samples

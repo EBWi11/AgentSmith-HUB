@@ -72,7 +72,7 @@ func CalculateRefCountUnsafe(pns string, excludeProjectID ...string) int {
 		}
 
 		// Only count running projects
-		if proj.Status != common.StatusRunning {
+		if proj.GetStatus() != common.StatusRunning {
 			continue
 		}
 
@@ -99,7 +99,7 @@ func CalculateEdgeRefCount(fromPNS, toPNS, excludeProjectID string) int {
 
 	count := 0
 	for projectID, proj := range GlobalProject.Projects {
-		if projectID == excludeProjectID || proj == nil || proj.Status != common.StatusRunning {
+		if projectID == excludeProjectID || proj == nil || proj.GetStatus() != common.StatusRunning {
 			continue
 		}
 		for _, node := range proj.FlowNodes {
@@ -149,9 +149,9 @@ type Project struct {
 	// Data flow
 	MsgChannels map[string]*chan map[string]interface{} `json:"-"` // Channels for message passing between components
 
-	// Restart cooldown
-	lastRestartTime time.Time
+	// Serializes restarts across stop, the cooldown and startup retries.
 	restartMu       sync.Mutex
+	lastRestartTime time.Time
 
 	// Stop signal for graceful shutdown coordination
 	stopChan chan struct{} `json:"-"`
@@ -162,18 +162,41 @@ type Project struct {
 	// turns the second call into a cheap no-op once the first has cleared all
 	// maps and channels.
 	cleanupMu sync.Mutex `json:"-"`
+
+	// runtimeMu guards the runtime component maps above. initComponents and
+	// cleanup replace those maps while HTTP handlers list components, so every
+	// access outside the project lifecycle lock must go through the helpers
+	// below instead of touching the maps directly.
+	runtimeMu sync.RWMutex `json:"-"`
 }
 
-// atomicStatusTransition performs atomic status checking and transition
+// atomicStatusTransition performs the check and the transition under the same
+// lock. Reading p.Status without statusMu (as this used to do) let a concurrent
+// Stop/Start observe a stale value and act on a state that no longer exists.
 func (p *Project) atomicStatusTransition(allowedFrom []common.Status, newStatus common.Status) bool {
-	// Note: This function assumes the caller already holds appropriate locks
-	for _, allowed := range allowedFrom {
-		if p.Status == allowed {
-			p.SetProjectStatus(newStatus, nil)
-			return true
+	p.statusMu.Lock()
+
+	allowed := false
+	for _, candidate := range allowedFrom {
+		if p.Status == candidate {
+			allowed = true
+			break
 		}
 	}
-	return false
+	if !allowed {
+		p.statusMu.Unlock()
+		return false
+	}
+
+	p.Status = newStatus
+	t := time.Now()
+	p.StatusChangedAt = &t
+	p.statusMu.Unlock()
+
+	if !p.Testing {
+		updateProjectStatusRedis(p.Id, newStatus, t)
+	}
+	return true
 }
 
 // ProjectMetrics holds runtime metrics for the project
@@ -191,18 +214,197 @@ type ProjectNode interface {
 
 // ===== Thread-safe accessor functions for GlobalProject =====
 
+// ===== Runtime component map helpers =====
+//
+// initComponents and cleanup replace the runtime component maps wholesale.
+// HTTP list endpoints and stats collection read them from unrelated goroutines,
+// so every access outside the project lifecycle lock goes through these
+// helpers. Touching the maps directly races with the replacement and can trip
+// Go's "concurrent map read and map write" fatal error, which no recover can
+// intercept.
+
+func (p *Project) storeRuntimeInput(pns string, component *input.Input) {
+	p.runtimeMu.Lock()
+	defer p.runtimeMu.Unlock()
+	if p.Inputs == nil {
+		p.Inputs = make(map[string]*input.Input)
+	}
+	p.Inputs[pns] = component
+}
+
+func (p *Project) storeRuntimeOutput(pns string, component *output.Output) {
+	p.runtimeMu.Lock()
+	defer p.runtimeMu.Unlock()
+	if p.Outputs == nil {
+		p.Outputs = make(map[string]*output.Output)
+	}
+	p.Outputs[pns] = component
+}
+
+func (p *Project) storeRuntimeRuleset(pns string, component *rules_engine.Ruleset) {
+	p.runtimeMu.Lock()
+	defer p.runtimeMu.Unlock()
+	if p.Rulesets == nil {
+		p.Rulesets = make(map[string]*rules_engine.Ruleset)
+	}
+	p.Rulesets[pns] = component
+}
+
+func (p *Project) storeRuntimeAgent(pns string, component *agent.Agent) {
+	p.runtimeMu.Lock()
+	defer p.runtimeMu.Unlock()
+	if p.Agents == nil {
+		p.Agents = make(map[string]*agent.Agent)
+	}
+	p.Agents[pns] = component
+}
+
+func (p *Project) storeRuntimeChannel(pns string, channel *chan map[string]interface{}) {
+	p.runtimeMu.Lock()
+	defer p.runtimeMu.Unlock()
+	if p.MsgChannels == nil {
+		p.MsgChannels = make(map[string]*chan map[string]interface{})
+	}
+	p.MsgChannels[pns] = channel
+}
+
+func (p *Project) runtimeInput(pns string) (*input.Input, bool) {
+	p.runtimeMu.RLock()
+	defer p.runtimeMu.RUnlock()
+	component, exists := p.Inputs[pns]
+	return component, exists
+}
+
+func (p *Project) runtimeOutput(pns string) (*output.Output, bool) {
+	p.runtimeMu.RLock()
+	defer p.runtimeMu.RUnlock()
+	component, exists := p.Outputs[pns]
+	return component, exists
+}
+
+func (p *Project) runtimeRuleset(pns string) (*rules_engine.Ruleset, bool) {
+	p.runtimeMu.RLock()
+	defer p.runtimeMu.RUnlock()
+	component, exists := p.Rulesets[pns]
+	return component, exists
+}
+
+func (p *Project) runtimeAgent(pns string) (*agent.Agent, bool) {
+	p.runtimeMu.RLock()
+	defer p.runtimeMu.RUnlock()
+	component, exists := p.Agents[pns]
+	return component, exists
+}
+
+func (p *Project) runtimeInputMap() map[string]*input.Input {
+	p.runtimeMu.RLock()
+	defer p.runtimeMu.RUnlock()
+	return maps.Clone(p.Inputs)
+}
+
+func (p *Project) runtimeOutputMap() map[string]*output.Output {
+	p.runtimeMu.RLock()
+	defer p.runtimeMu.RUnlock()
+	return maps.Clone(p.Outputs)
+}
+
+func (p *Project) runtimeRulesetMap() map[string]*rules_engine.Ruleset {
+	p.runtimeMu.RLock()
+	defer p.runtimeMu.RUnlock()
+	return maps.Clone(p.Rulesets)
+}
+
+func (p *Project) runtimeAgentMap() map[string]*agent.Agent {
+	p.runtimeMu.RLock()
+	defer p.runtimeMu.RUnlock()
+	return maps.Clone(p.Agents)
+}
+
+func (p *Project) runtimeChannelMap() map[string]*chan map[string]interface{} {
+	p.runtimeMu.RLock()
+	defer p.runtimeMu.RUnlock()
+	return maps.Clone(p.MsgChannels)
+}
+
+func (p *Project) runtimeChannel(pns string) (*chan map[string]interface{}, bool) {
+	p.runtimeMu.RLock()
+	defer p.runtimeMu.RUnlock()
+	channel, exists := p.MsgChannels[pns]
+	return channel, exists
+}
+
+// RuntimeComponentIDs returns the PNS keys of the currently bound runtime
+// components. It is the only safe way for callers outside the lifecycle lock
+// to enumerate a project's runtime graph.
+func (p *Project) RuntimeComponentIDs() (inputs, outputs, rulesets []string) {
+	p.runtimeMu.RLock()
+	defer p.runtimeMu.RUnlock()
+
+	inputs = make([]string, 0, len(p.Inputs))
+	for pns := range p.Inputs {
+		inputs = append(inputs, pns)
+	}
+	outputs = make([]string, 0, len(p.Outputs))
+	for pns := range p.Outputs {
+		outputs = append(outputs, pns)
+	}
+	rulesets = make([]string, 0, len(p.Rulesets))
+	for pns := range p.Rulesets {
+		rulesets = append(rulesets, pns)
+	}
+	return inputs, outputs, rulesets
+}
+
+// RuntimeHasComponent reports whether the project currently binds the given
+// runtime component PNS.
+func (p *Project) RuntimeHasComponent(componentType, pns string) bool {
+	p.runtimeMu.RLock()
+	defer p.runtimeMu.RUnlock()
+
+	switch componentType {
+	case "input":
+		_, exists := p.Inputs[pns]
+		return exists
+	case "output":
+		_, exists := p.Outputs[pns]
+		return exists
+	case "ruleset":
+		_, exists := p.Rulesets[pns]
+		return exists
+	case "agent":
+		_, exists := p.Agents[pns]
+		return exists
+	default:
+		return false
+	}
+}
+
+// resetRuntimeMaps drops every runtime binding. It replaces the maps rather
+// than clearing them so snapshots handed to readers stay valid.
+func (p *Project) resetRuntimeMaps() {
+	p.runtimeMu.Lock()
+	defer p.runtimeMu.Unlock()
+
+	p.Inputs = make(map[string]*input.Input)
+	p.Outputs = make(map[string]*output.Output)
+	p.Rulesets = make(map[string]*rules_engine.Ruleset)
+	p.Agents = make(map[string]*agent.Agent)
+	p.MsgChannels = make(map[string]*chan map[string]interface{}, 0)
+}
+
 // Project dynamic component accessors - these replace the removed project-level component maps
 // GetProjectInputs returns all inputs used by this project, dynamically calculated from FlowNodes
 func (p *Project) GetProjectInputs() map[string]*input.Input {
 	if p.privateTestRuntime {
-		return maps.Clone(p.Inputs)
+		return p.runtimeInputMap()
 	}
 	inputs := make(map[string]*input.Input)
+	boundInputs := p.runtimeInputMap()
 
 	for _, node := range p.FlowNodes {
 		if node.FromType == "INPUT" && node.FromInit {
 			var inp *input.Input
-			if boundInput, exists := p.Inputs[node.FromPNS]; exists {
+			if boundInput, exists := boundInputs[node.FromPNS]; exists {
 				inp = boundInput
 			}
 			if inp == nil && p.Testing {
@@ -231,14 +433,15 @@ func (p *Project) GetProjectInputs() map[string]*input.Input {
 // GetProjectOutputs returns all outputs used by this project, dynamically calculated from FlowNodes
 func (p *Project) GetProjectOutputs() map[string]*output.Output {
 	if p.privateTestRuntime {
-		return maps.Clone(p.Outputs)
+		return p.runtimeOutputMap()
 	}
 	outputs := make(map[string]*output.Output)
+	boundOutputs := p.runtimeOutputMap()
 
 	for _, node := range p.FlowNodes {
 		if node.ToType == "OUTPUT" && node.ToInit {
 			var out *output.Output
-			if boundOutput, exists := p.Outputs[node.ToPNS]; exists {
+			if boundOutput, exists := boundOutputs[node.ToPNS]; exists {
 				out = boundOutput
 			}
 			if out == nil && p.Testing {
@@ -269,7 +472,7 @@ func (p *Project) GetProjectOutputs() map[string]*output.Output {
 // GetProjectRulesets returns all rulesets used by this project, dynamically calculated from FlowNodes
 func (p *Project) GetProjectRulesets() map[string]*rules_engine.Ruleset {
 	if p.privateTestRuntime {
-		return maps.Clone(p.Rulesets)
+		return p.runtimeRulesetMap()
 	}
 	rulesets := make(map[string]*rules_engine.Ruleset)
 
@@ -315,7 +518,7 @@ func (p *Project) GetProjectInputsUnsafe() map[string]*input.Input {
 	for _, node := range p.FlowNodes {
 		if node.FromType == "INPUT" && node.FromInit {
 			var inp *input.Input
-			if boundInput, exists := p.Inputs[node.FromPNS]; exists {
+			if boundInput, exists := p.runtimeInput(node.FromPNS); exists {
 				inp = boundInput
 			}
 			if inp == nil && p.Testing {
@@ -346,7 +549,7 @@ func (p *Project) GetProjectOutputsUnsafe() map[string]*output.Output {
 	for _, node := range p.FlowNodes {
 		if node.ToType == "OUTPUT" && node.ToInit {
 			var out *output.Output
-			if boundOutput, exists := p.Outputs[node.ToPNS]; exists {
+			if boundOutput, exists := p.runtimeOutput(node.ToPNS); exists {
 				out = boundOutput
 			}
 			if out == nil && p.Testing {
@@ -647,7 +850,7 @@ func SafeSetAgentDownstream(agentPNS, downstreamID string, ch *chan map[string]i
 // GetProjectAgents returns all agents used by this project, dynamically calculated from FlowNodes
 func (p *Project) GetProjectAgents() map[string]*agent.Agent {
 	if p.privateTestRuntime {
-		return maps.Clone(p.Agents)
+		return p.runtimeAgentMap()
 	}
 	agents := make(map[string]*agent.Agent)
 	for _, node := range p.FlowNodes {
@@ -1521,7 +1724,7 @@ func SafeDeleteProject(id string) ([]string, error) {
 	}
 
 	// Stop project if running
-	if proj.Status == common.StatusRunning || proj.Status == common.StatusStarting || proj.Status == common.StatusError {
+	if proj.GetStatus() == common.StatusRunning || proj.GetStatus() == common.StatusStarting || proj.GetStatus() == common.StatusError {
 		logger.Info("Stopping running project before deletion", "project_id", id)
 
 		// Temporarily release lock for stop operation to prevent deadlock
@@ -1546,7 +1749,7 @@ func SafeDeleteProject(id string) ([]string, error) {
 				return nil, fmt.Errorf("timeout waiting for project to stop")
 			case <-ticker.C:
 				// Check project status without additional locking since we already hold the lock
-				if proj.Status == common.StatusStopped {
+				if proj.GetStatus() == common.StatusStopped {
 					goto projectStopped
 				}
 			}

@@ -1,4 +1,6 @@
-# <img src="web/public/agentsmith-hub-logo.png" alt="AgentSmith-HUB" width="520">
+<p align="center">
+  <img src="web/public/agentsmith-hub-logo.png" alt="AgentSmith-HUB" width="543">
+</p>
 
 [![GitHub release](https://img.shields.io/github/v/release/EBWi11/AgentSmith-HUB)](https://github.com/EBWi11/AgentSmith-HUB/releases)
 [![License](https://img.shields.io/badge/license-Apache%202.0%20with%20Commons%20Clause-blue)](./LICENSE)
