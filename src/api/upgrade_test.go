@@ -39,7 +39,8 @@ func TestUpgradeManagementBoundary(t *testing.T) {
 		{"POST", "{}", "", http.StatusUnauthorized},
 		{"POST", `{"target":"v1.0.0","scope":"leader","url":"file:///example"}`, "local-test", http.StatusBadRequest},
 		{"POST", `{}{}`, "local-test", http.StatusBadRequest},
-		{"POST", `{"target":"v1.0.0","scope":"leader","nodes":["L"]}`, "local-test", http.StatusConflict},
+		{"POST", `{"target":"v1.0.0","scope":"leader","nodes":["L"]}`, "local-test", http.StatusBadRequest},
+		{"POST", `{"target":"v1.0.0","scope":"cluster","nodes":["L"]}`, "local-test", http.StatusConflict},
 	} {
 		req := httptest.NewRequest(c.method, "/upgrade", strings.NewReader(c.body))
 		req.Header.Set("token", c.token)

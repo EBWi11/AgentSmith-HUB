@@ -167,6 +167,8 @@ func main() {
 	common.SetNodeLeadership(*isLeader, ip)
 	logger.Info("HUB build", "version", Version, "commit", GitCommit, "built", BuildTime)
 	upgrade.Default = upgrade.New(Version, cluster.UpgradePeers)
+	shutdownTimeout := shutdownGracePeriod()
+	upgrade.Default.Self.ShutdownSeconds = int64(shutdownTimeout.Round(time.Second) / time.Second)
 
 	// Register project command handler with cluster package
 	cluster.SetProjectCommandHandler(project.GetProjectCommandHandler().(cluster.ProjectCommandHandler))
@@ -251,8 +253,7 @@ func main() {
 		stopWorker()
 		logger.Info("shutdown signal received, starting graceful shutdown process...")
 
-		// Create a timeout context for the entire shutdown process
-		shutdownTimeout := 60 * time.Second
+		// One deadline covers all sources, pending work and producer flushes.
 		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), shutdownTimeout)
 		defer shutdownCancel()
 
@@ -264,27 +265,9 @@ func main() {
 		go func() {
 			defer close(shutdownComplete)
 
-			// Stop all running projects (Stop method handles data drain internally)
-			logger.Info("Stopping all running projects")
-			// Collect running projects first to avoid deadlock
-			var runningProjects []*project.Project
-			project.ForEachProject(func(id string, proj *project.Project) bool {
-				if proj.GetStatus() == common.StatusRunning {
-					runningProjects = append(runningProjects, proj)
-				}
-				return true
-			})
-
-			// Stop projects without holding locks
-			for _, proj := range runningProjects {
-				logger.Info("Stopping project during shutdown", "project", proj.Id)
-				err := proj.Stop(true)
-				if err != nil {
-					stopFailed = true
-					logger.Error("Failed to stop project during shutdown", "project", proj.Id, "error", err)
-				} else {
-					logger.Info("Project stopped successfully during shutdown", "project", proj.Id)
-				}
+			if err := project.StopAllForShutdown(shutdownCtx); err != nil {
+				stopFailed = true
+				logger.Error("Failed to drain all projects", "error", err)
 			}
 
 			if cluster.GlobalClusterManager != nil {
@@ -313,18 +296,11 @@ func main() {
 		// Wait for shutdown completion or timeout
 		select {
 		case <-shutdownComplete:
-			drained = !stopFailed
-			logger.Info("Shutdown completed within timeout")
+			drained = !stopFailed && shutdownCtx.Err() == nil
+			logger.Info("Shutdown completed", "drained", drained)
 		case <-shutdownCtx.Done():
 			logger.Error("Shutdown timeout exceeded, forcing exit")
-			// Force cleanup of critical resources
-			project.ForEachProject(func(id string, p *project.Project) bool {
-				if status := p.GetStatus(); status == common.StatusRunning || status == common.StatusStarting {
-					logger.Error("Force stopping project", "id", id)
-					p.SetProjectStatus(common.StatusStopped, nil)
-				}
-				return true
-			})
+			// Do not block again on project locks or publish a false stopped state.
 		}
 
 		if plan != nil {
@@ -332,6 +308,10 @@ func main() {
 				logger.Error("HUB upgrade failed", "error", err)
 				os.Exit(1)
 			}
+		}
+		if !drained {
+			logger.Error("Shutdown incomplete, some data may not have been delivered")
+			os.Exit(1)
 		}
 		logger.Info("Hub shutdown complete — bye")
 		os.Exit(0)
@@ -342,6 +322,23 @@ func main() {
 		logger.Error("API server exited with error", "role", apiRole, "address", *apiListen, "error", err)
 		os.Exit(1)
 	}
+}
+
+// shutdownGracePeriod bounds the graceful stop before the process exits. A
+// SIGKILL delivered before this deadline can drop data still buffered by running
+// projects, so it is generous by default and configurable for large installs.
+func shutdownGracePeriod() time.Duration {
+	const fallback = 90 * time.Second
+	raw := os.Getenv("HUB_SHUTDOWN_TIMEOUT")
+	if raw == "" {
+		return fallback
+	}
+	d, err := time.ParseDuration(raw)
+	if err != nil || d <= 0 {
+		logger.Warn("Ignoring invalid HUB_SHUTDOWN_TIMEOUT", "value", raw, "default", fallback)
+		return fallback
+	}
+	return d
 }
 
 func traverseComponents(dir, suffix string) []string {

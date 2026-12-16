@@ -20,7 +20,7 @@ COPY docs/agentsmith-hub-guide.md docs/agentsmith-hub-guide-zh.md /src/docs/
 RUN npm run build
 
 # ----------------------------------------------------------------- backend ---
-FROM --platform=$BUILDPLATFORM golang:1.27.1-bookworm AS backend
+FROM --platform=$BUILDPLATFORM golang:1.27.5-bookworm AS backend
 ARG BUILDARCH
 ARG TARGETARCH
 ARG GIT_COMMIT=unknown

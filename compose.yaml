@@ -92,7 +92,9 @@ services:
         condition: service_healthy
       kafka-init:
         condition: service_completed_successfully
-    stop_grace_period: 70s
+    # HUB drains running projects before exiting (HUB_SHUTDOWN_TIMEOUT, 90s by
+    # default). Killing it earlier discards in-flight data.
+    stop_grace_period: 110s
     restart: unless-stopped
 
   # Keep subsequent starts under the user's control, even if Compose reruns this job.

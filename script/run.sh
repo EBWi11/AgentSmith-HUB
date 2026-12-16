@@ -100,159 +100,9 @@ setup_library_path() {
     fi
 }
 
-# Function to check for running processes
-check_processes() {
-    # Try multiple methods to find processes
-    local pids=""
-    
-    # Method 1: pgrep with full command line
-    pids=$(pgrep -f "agentsmith-hub" 2>/dev/null)
-    
-    # Method 2: if pgrep fails, try ps + grep
-    if [ -z "$pids" ]; then
-        pids=$(ps aux 2>/dev/null | grep -v grep | grep "agentsmith-hub" | awk '{print $2}' | tr '\n' ' ' | sed 's/ $//')
-    fi
-    
-    # Method 3: check for binary name in process list
-    if [ -z "$pids" ]; then
-        pids=$(ps aux 2>/dev/null | grep -v grep | grep "$BINARY_NAME" | awk '{print $2}' | tr '\n' ' ' | sed 's/ $//')
-    fi
-    
-    if [ -n "$pids" ]; then
-        echo "$pids"
-        return 0
-    else
-        return 1
-    fi
-}
-
-# Function to show process information
-show_process_info() {
-    local pids="$1"
-    if [ -n "$pids" ]; then
-        print_info "Found running AgentSmith-HUB processes:"
-        echo "$pids" | while read pid; do
-            if [ -n "$pid" ]; then
-                ps -p "$pid" -o pid,ppid,cmd --no-headers 2>/dev/null || echo "PID $pid (process info unavailable)"
-            fi
-        done
-    fi
-}
-
-# Function to gracefully stop processes
-graceful_stop() {
-    local pids="$1"
-    if [ -n "$pids" ]; then
-        print_info "Sending TERM signal to processes..."
-        echo "$pids" | xargs kill -TERM 2>/dev/null || true
-        
-        # Wait for graceful shutdown with progress indication
-        local wait_time=20
-        print_info "Waiting ${wait_time} seconds for graceful shutdown..."
-        for i in $(seq 1 $wait_time); do
-            local remaining_pids=$(check_processes)
-            if [ -z "$remaining_pids" ]; then
-                print_info "All processes stopped gracefully after ${i} seconds"
-                return 0
-            fi
-            if [ $((i % 5)) -eq 0 ]; then
-                print_info "Still waiting... (${i}/${wait_time}s)"
-            fi
-            sleep 1
-        done
-        
-        # Final check
-        local remaining_pids=$(check_processes)
-        if [ -n "$remaining_pids" ]; then
-            print_warn "Some processes still running after ${wait_time} seconds:"
-            show_process_info "$remaining_pids"
-            return 1
-        else
-            return 0
-        fi
-    fi
-    return 0
-}
-
-# Function to force kill processes
-force_stop() {
-    local pids="$1"
-    if [ -n "$pids" ]; then
-        print_warn "Force killing remaining processes..."
-        echo "$pids" | xargs kill -KILL 2>/dev/null || true
-        sleep 1
-        
-        # Final check
-        local remaining_pids=$(check_processes)
-        if [ -n "$remaining_pids" ]; then
-            print_error "Some processes could not be stopped:"
-            show_process_info "$remaining_pids"
-            return 1
-        fi
-    fi
-    return 0
-}
-
-# Function to stop existing processes
-stop_existing_processes() {
-    local force_mode="$1"
-    
-    print_info "Checking for existing AgentSmith-HUB processes..."
-    
-    # Check for running processes
-    local pids=$(check_processes)
-    if [ -z "$pids" ]; then
-        print_info "No running AgentSmith-HUB processes found."
-        return 0
-    fi
-    
-    # Show process information
-    show_process_info "$pids"
-    
-    print_info "Stopping existing AgentSmith-HUB processes..."
-    
-    if [ "$force_mode" = "true" ]; then
-        # Force mode: kill immediately
-        print_info "Using force mode - killing processes immediately"
-        if force_stop "$pids"; then
-            print_info "All processes stopped successfully."
-        else
-            print_error "Failed to stop some processes."
-            return 1
-        fi
-    else
-        # Normal mode: try graceful first, then force
-        print_info "Using graceful mode - attempting graceful shutdown first"
-        if graceful_stop "$pids"; then
-            print_info "All processes stopped gracefully."
-        else
-            print_warn "Graceful shutdown failed, attempting force stop..."
-            local remaining_pids=$(check_processes)
-            if [ -n "$remaining_pids" ]; then
-                print_info "Force stopping remaining processes: $remaining_pids"
-                if force_stop "$remaining_pids"; then
-                    print_info "All processes stopped successfully."
-                else
-                    print_error "Failed to stop some processes."
-                    return 1
-                fi
-            else
-                print_info "No remaining processes to force stop."
-            fi
-        fi
-    fi
-    
-    # Final verification
-    local final_check=$(check_processes)
-    if [ -n "$final_check" ]; then
-        print_error "Final check failed - some processes are still running:"
-        show_process_info "$final_check"
-        return 1
-    else
-        print_info "Final verification passed - all processes stopped."
-    fi
-    
-    return 0
+# Use one shutdown path for manual stops and restarts.
+stop_current_installation() {
+    HUB_STOP_DIR="$(dirname "$BINARY_PATH")" bash "$SCRIPT_DIR/stop.sh" "$@"
 }
 
 # Function to check config directory
@@ -422,23 +272,13 @@ main() {
     # Stop existing processes if requested
     if [ "$STOP_EXISTING" = "true" ]; then
         print_info "Restart mode enabled - stopping existing processes first..."
-        if ! stop_existing_processes "$FORCE_STOP"; then
-            print_error "Failed to stop existing processes. Exiting."
-            exit 1
-        fi
-        
-        # Additional verification after stopping
-        print_info "Verifying all processes are stopped..."
-        local verification_pids=$(check_processes)
-        if [ -n "$verification_pids" ]; then
-            print_error "Verification failed - processes still running: $verification_pids"
-            exit 1
+        if [ "$FORCE_STOP" = "true" ]; then
+            stop_current_installation --force
         else
-            print_info "Verification passed - all processes stopped successfully."
+            stop_current_installation --no-force
         fi
-        echo ""
     fi
-    
+
     # Calculate config path for binary
     BINARY_DIR="$(dirname "$BINARY_PATH")"
     
@@ -460,15 +300,6 @@ main() {
     
     # Start the application based on mode
     cd "$(dirname "$BINARY_PATH")"
-    
-    # Final verification before starting
-    print_info "Final verification before starting new process..."
-    local final_pids=$(check_processes)
-    if [ -n "$final_pids" ]; then
-        print_warn "Warning: Found processes before starting: $final_pids"
-    else
-        print_info "No existing processes found - ready to start new process."
-    fi
     
     if [ "$RUN_MODE" = "follower" ]; then
         print_info "Starting AgentSmith-HUB in FOLLOWER mode..."
@@ -577,7 +408,7 @@ while [[ $# -gt 0 ]]; do
             print_info "Checking dependencies and configuration..."
             
             # Show system information
-            local system_arch=$(detect_architecture)
+            system_arch=$(detect_architecture)
             print_info "System architecture: $(uname -m) (mapped to: $system_arch)"
             
             # Check binary
@@ -589,14 +420,8 @@ while [[ $# -gt 0 ]]; do
             fi
             
             # Check for running processes
-            local pids=$(check_processes)
-            if [ -n "$pids" ]; then
-                print_info "✓ Found running AgentSmith-HUB processes:"
-                show_process_info "$pids"
-            else
-                print_info "✓ No running AgentSmith-HUB processes found"
-            fi
-            
+            stop_current_installation --check
+
             # Check config
             # Save original CONFIG_ROOT
             ORIGINAL_CONFIG_ROOT="$CONFIG_ROOT"
@@ -636,4 +461,4 @@ done
 
 
 # Run main function
-main "$@" 
+main "$@"

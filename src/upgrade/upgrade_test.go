@@ -136,7 +136,7 @@ func TestReleasePending(t *testing.T) {
 	}
 	r.Assets = append([]asset(nil), ready...)
 	r.Assets[0].State = "starter"
-	if _, err := l.Start(ctx, newTag, "leader", []string{"L"}); !errors.Is(err, errReleasePending) {
+	if _, err := l.Start(ctx, newTag, "cluster", []string{"F", "L"}); !errors.Is(err, errReleasePending) {
 		t.Fatalf("started during upload: %v", err)
 	}
 	r.Assets[0] = ready[0]
@@ -201,10 +201,27 @@ func testCluster(t *testing.T) (*Manager, *Manager) {
 	return l, f
 }
 
+// A rollout always covers every upgradable node. There is no single-node scope.
+func TestUpgradeRequiresWholeCluster(t *testing.T) {
+	l, _ := testCluster(t)
+	ctx := t.Context()
+	for _, scope := range []string{"leader", "", "node", "F"} {
+		confirmed := []string{"F", "L"}
+		if scope == "leader" {
+			confirmed = []string{"L"}
+		}
+		if _, err := l.Start(ctx, newTag, scope, confirmed); err == nil {
+			t.Fatalf("accepted scope %q", scope)
+		}
+	}
+	if _, err := l.Start(ctx, newTag, "cluster", []string{"F", "L"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestUpgradeChanges(t *testing.T) {
 	l, f := testCluster(t)
 	ctx := t.Context()
-	f.Self.Version = "v0.1.9-beta.8"
 	original := l.src.client.Transport
 	var compared []string
 	l.src.client.Transport = transport(func(req *http.Request) (*http.Response, error) {
@@ -222,7 +239,7 @@ func TestUpgradeChanges(t *testing.T) {
 		}
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"total_commits":253,"commits":[` + strings.Join(items, ",") + `]}`))}, nil
 	})
-	leader, err := l.Changes(ctx, "leader")
+	leader, err := l.Changes(ctx)
 	must(t, err)
 	if leader.Base != oldTag || leader.Target != newTag || len(leader.Commits) != 253 {
 		t.Fatalf("unexpected comparison: %s...%s (%d)", leader.Base, leader.Target, len(leader.Commits))
@@ -232,7 +249,8 @@ func TestUpgradeChanges(t *testing.T) {
 			t.Fatalf("unexpected commit at %d: %+v", i, c)
 		}
 	}
-	cluster, err := l.Changes(ctx, "cluster")
+	f.Self.Version = "v0.1.9-beta.8"
+	cluster, err := l.Changes(ctx)
 	must(t, err)
 	const prefix = "/repos/" + repo + "/compare/"
 	if cluster.Base != f.Self.Version || len(cluster.Commits) != 253 || len(compared) != 6 {
@@ -246,7 +264,7 @@ func TestUpgradeChanges(t *testing.T) {
 	_, err = l.Start(ctx, newTag, "cluster", []string{"F", "L"})
 	must(t, err)
 	f.Self.Version = newTag
-	during, err := l.Changes(ctx, "leader")
+	during, err := l.Changes(ctx)
 	must(t, err)
 	if during.Base != cluster.Base || len(during.Commits) != 253 || len(compared) != 6 {
 		t.Fatalf("lost the original job range: %s %v", during.Base, compared)
@@ -292,35 +310,36 @@ func TestUpgradeChangesUnavailable(t *testing.T) {
 		}
 		return &http.Response{StatusCode: 429, Body: http.NoBody}, nil
 	})
-	changes, err := l.Changes(ctx, "leader")
+	changes, err := l.Changes(ctx)
 	must(t, err)
 	if changes.Base != oldTag || changes.Target != newTag || len(changes.Commits) != 0 {
 		t.Fatalf("missing comparison fallback: %+v", changes)
 	}
-	_, err = l.Start(ctx, newTag, "leader", []string{"L"})
+	_, err = l.Start(ctx, newTag, "cluster", []string{"F", "L"})
 	must(t, err)
 }
 
 func TestRollingUpgrade(t *testing.T) {
 	l, f := testCluster(t)
+	f.Self.ShutdownSeconds = 300
 	ctx := t.Context()
 	status, err := l.Status(ctx, false)
 	must(t, err)
 	if !status.Available {
 		t.Fatal("beta.10 should follow beta.9")
 	}
-	if _, err = f.Start(ctx, newTag, "leader", []string{"F"}); err == nil {
+	if _, err = f.Start(ctx, newTag, "cluster", []string{"F", "L"}); err == nil {
 		t.Fatal("follower accepted write")
 	}
 	if _, err = l.Start(ctx, newTag, "cluster", []string{"L"}); err == nil {
 		t.Fatal("accepted changed membership")
 	}
-	if _, err = l.Start(ctx, oldTag, "leader", []string{"L"}); err == nil {
+	if _, err = l.Start(ctx, oldTag, "cluster", []string{"F", "L"}); err == nil {
 		t.Fatal("accepted stale release")
 	}
 	_, err = l.Start(ctx, newTag, "cluster", []string{"F", "L"})
 	must(t, err)
-	if _, err = l.Start(ctx, newTag, "leader", []string{"L"}); err == nil {
+	if _, err = l.Start(ctx, newTag, "cluster", []string{"F", "L"}); err == nil {
 		t.Fatal("accepted parallel upgrade")
 	}
 	must(t, l.tick(ctx))
@@ -344,6 +363,11 @@ func TestRollingUpgrade(t *testing.T) {
 		t.Fatalf("incomplete download counters: %+v", p)
 	}
 	must(t, l.tick(ctx))
+	j, err = l.job(ctx)
+	must(t, err)
+	if j.Deadline-time.Now().Unix() < 445 {
+		t.Fatal("restart deadline does not cover follower drain and startup")
+	}
 	restart := func(m *Manager) {
 		t.Helper()
 		if !errors.Is(m.tick(ctx), context.Canceled) {
@@ -432,7 +456,9 @@ func TestFailedPreparationAndRetry(t *testing.T) {
 	if j.Status != "failed" || !strings.Contains(j.Message, "SHA-256") || len(l.Restart)+len(f.Restart) != 0 {
 		t.Fatal(j)
 	}
-	_, err = l.Start(ctx, newTag, "leader", []string{"L"})
+	// A single-node cluster: the whole-cluster scope covers only the leader.
+	l.Peers = func() []Node { return nil }
+	_, err = l.Start(ctx, newTag, "cluster", []string{"L"})
 	must(t, err)
 	must(t, l.tick(ctx))
 	j, err = l.job(ctx)

@@ -269,8 +269,8 @@ export const hubApi = {
     const response = await api.get('/upgrade', { params: refresh ? { refresh: 1 } : {}, timeout: 20000 });
     return response.data;
   },
-  async getUpgradeChanges(scope) {
-    const response = await api.get('/upgrade/changes', { params: { scope }, timeout: 25000, silent: true });
+  async getUpgradeChanges() {
+    const response = await api.get('/upgrade/changes', { params: { scope: 'cluster' }, timeout: 25000, silent: true });
     return response.data;
   },
   async startUpgrade(request) {

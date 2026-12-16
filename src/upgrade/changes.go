@@ -34,7 +34,7 @@ type changeCache struct {
 
 // Changes runs separately from polling and installation. During a rollout use
 // the original node versions even after individual followers have restarted.
-func (m *Manager) Changes(ctx context.Context, scope string) (Changes, error) {
+func (m *Manager) Changes(ctx context.Context) (Changes, error) {
 	j, err := m.job(ctx)
 	if err != nil {
 		return Changes{}, err
@@ -49,11 +49,7 @@ func (m *Manager) Changes(ctx context.Context, scope string) (Changes, error) {
 			return Changes{}, err
 		}
 		target = r.Tag
-		if scope == "leader" {
-			nodes = []Node{m.Self}
-		} else {
-			nodes = m.nodes()
-		}
+		nodes = m.nodes()
 	}
 	base := target
 	for _, n := range nodes {

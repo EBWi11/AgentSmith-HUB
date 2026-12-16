@@ -38,6 +38,8 @@ type AliyunSLSProducer struct {
 	stopChan       chan struct{}
 	wg             sync.WaitGroup
 	closeOnce      sync.Once
+	closeErr       error
+	drainErr       error
 }
 
 type hubLogWriter struct{}
@@ -162,50 +164,44 @@ func (p *AliyunSLSProducer) sendMessage(msg map[string]interface{}) {
 		err = p.Producer.SendLog(p.Project, p.Logstore, topic, source, logEntry)
 	}
 	if err != nil {
-		logger.Error("[AliyunSLSProducer] failed to send message", "project", p.Project, "logstore", p.Logstore, "error", err)
-	}
-}
-
-func (p *AliyunSLSProducer) drainRemainingMessages() {
-	timeout := time.After(5 * time.Second)
-	for {
 		select {
-		case <-timeout:
-			return
-		case msg, ok := <-p.MsgChan:
-			if !ok {
-				return
-			}
-			p.sendMessage(msg)
+		case <-p.stopChan:
+			p.drainErr = err
 		default:
-			return
 		}
+		logger.Error("[AliyunSLSProducer] failed to send message", "project", p.Project, "logstore", p.Logstore, "error", err)
 	}
 }
 
 func (p *AliyunSLSProducer) run() {
 	defer p.wg.Done()
-	defer func() {
-		if err := p.Producer.Close(5000); err != nil {
-			logger.Error("[AliyunSLSProducer] failed to close producer cleanly", "project", p.Project, "logstore", p.Logstore, "error", err)
-		}
-	}()
-
+	defer p.Producer.SafeClose()
 	for {
+		var msg map[string]interface{}
+		var ok bool
 		select {
 		case <-p.stopChan:
-			p.drainRemainingMessages()
-			return
-		case msg, ok := <-p.MsgChan:
-			if !ok {
+			select {
+			case msg, ok = <-p.MsgChan:
+			default:
 				return
 			}
-			p.sendMessage(msg)
+		case msg, ok = <-p.MsgChan:
 		}
+		if !ok {
+			return
+		}
+		p.sendMessage(msg)
 	}
 }
 
 func (p *AliyunSLSProducer) Close() {
+	if err := p.CloseAndFlush(); err != nil {
+		logger.Error("[AliyunSLSProducer] shutdown incomplete", "project", p.Project, "logstore", p.Logstore, "error", err)
+	}
+}
+
+func (p *AliyunSLSProducer) CloseAndFlush() error {
 	p.closeOnce.Do(func() {
 		close(p.stopChan)
 		done := make(chan struct{})
@@ -213,13 +209,14 @@ func (p *AliyunSLSProducer) Close() {
 			p.wg.Wait()
 			close(done)
 		}()
-
 		select {
 		case <-done:
-		case <-time.After(10 * time.Second):
-			logger.Error("[AliyunSLSProducer] timeout waiting for producer shutdown", "project", p.Project, "logstore", p.Logstore)
+			p.closeErr = p.drainErr
+		case <-time.After(30 * time.Second):
+			p.closeErr = fmt.Errorf("timeout waiting for SLS producer shutdown")
 		}
 	})
+	return p.closeErr
 }
 
 func NewAliyunSLSConsumer(endpoint, accessKeyID, accessKeySecret, project, logstore, consumerGroupName, consumerName, cursorPosition string, cursorStartTime int64, query string, deliver func(context.Context, map[string]interface{}) bool) (*AliyunSLSConsumer, error) {

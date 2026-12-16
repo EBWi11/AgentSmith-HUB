@@ -40,10 +40,10 @@ func upgradeChanges(c echo.Context) error {
 		return echo.NewHTTPError(503, "Upgrade manager unavailable")
 	}
 	scope := c.QueryParam("scope")
-	if scope != "cluster" && scope != "leader" {
-		return echo.NewHTTPError(400, "Invalid upgrade scope")
+	if scope != "" && scope != "cluster" {
+		return echo.NewHTTPError(400, "Only whole-cluster upgrades are supported")
 	}
-	changes, err := upgrade.Default.Changes(c.Request().Context(), scope)
+	changes, err := upgrade.Default.Changes(c.Request().Context())
 	if err != nil {
 		return echo.NewHTTPError(503, "Release changes unavailable")
 	}
@@ -51,6 +51,8 @@ func upgradeChanges(c echo.Context) error {
 	return c.JSON(http.StatusOK, changes)
 }
 
+// Upgrades always cover the whole cluster. A leader-only or per-node scope is
+// rejected instead of silently widening or narrowing the rollout.
 func startUpgrade(c echo.Context) error {
 	if upgrade.Default == nil {
 		return echo.NewHTTPError(503, "Upgrade manager unavailable")
@@ -64,6 +66,12 @@ func startUpgrade(c echo.Context) error {
 	dec.DisallowUnknownFields()
 	if dec.Decode(&req) != nil || dec.Decode(new(any)) != io.EOF {
 		return echo.NewHTTPError(400, "Invalid upgrade request")
+	}
+	if req.Scope == "" {
+		req.Scope = "cluster"
+	}
+	if req.Scope != "cluster" {
+		return echo.NewHTTPError(400, "Only whole-cluster upgrades are supported")
 	}
 	j, err := upgrade.Default.Start(c.Request().Context(), req.Target, req.Scope, req.Nodes)
 	if err != nil {

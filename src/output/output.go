@@ -977,7 +977,7 @@ func (out *Output) Stop() error {
 	logger.Info("Stopping output producers", "id", out.Id)
 	if out.kafkaProducer != nil {
 		logger.Debug("Closing kafka producer", "id", out.Id)
-		out.kafkaProducer.Close()
+		stopError = errors.Join(stopError, out.kafkaProducer.CloseAndFlush())
 		out.kafkaProducer = nil
 	}
 	if out.elasticsearchProducer != nil {
@@ -989,7 +989,7 @@ func (out *Output) Stop() error {
 	}
 	if out.aliyunSLSProducer != nil {
 		logger.Debug("Closing aliyun SLS producer", "id", out.Id)
-		out.aliyunSLSProducer.Close()
+		stopError = errors.Join(stopError, out.aliyunSLSProducer.CloseAndFlush())
 		out.aliyunSLSProducer = nil
 	}
 	if out.clickhouseProducer != nil {

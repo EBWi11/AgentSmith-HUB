@@ -21,12 +21,14 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"gopkg.in/yaml.v3"
 )
 
 var GlobalProject *GlobalProjectInfo
+var shuttingDown atomic.Bool
 var projectAutoStopMu sync.Mutex
 var projectAutoStopInFlight = make(map[string]struct{})
 var storeProjectConfigForClusterSync = common.StoreProjectConfig
@@ -1271,6 +1273,10 @@ func (p *Project) startWithHook(lock bool, beforeRun func(*Project) error) (err 
 		}
 	}()
 
+	if shuttingDown.Load() {
+		return errors.New("HUB is shutting down")
+	}
+
 	// Panic recovery must be deferred before parseContent so that any panic
 	// inside parseContent (or any subsequent step) is caught and the project
 	// is left in a clean error state rather than crashing the process.
@@ -1365,7 +1371,11 @@ func (p *Project) startWithHook(lock bool, beforeRun func(*Project) error) (err 
 }
 
 // Stop stops the project and all its components in proper order
-func (p *Project) Stop(lock bool) (err error) {
+func (p *Project) Stop(lock bool) error {
+	return p.stop(lock, false)
+}
+
+func (p *Project) stop(lock, drained bool) (err error) {
 	// Use dedicated project operation lock to serialize all project lifecycle operations
 	if lock {
 		common.ProjectOperationMu.Lock()
@@ -1413,9 +1423,11 @@ func (p *Project) Stop(lock bool) (err error) {
 			}
 		}()
 
-		// Use the internal stopComponents function
-		err := p.stopComponentsInternal()
-		stopCompleted <- err
+		if drained {
+			stopCompleted <- p.stopComponentsInternalWithTimeout(0)
+		} else {
+			stopCompleted <- p.stopComponentsInternal()
+		}
 	}()
 
 	select {
@@ -1896,11 +1908,15 @@ func (p *Project) stopComponentsInternalWithTimeout(dataProcessingTimeout time.D
 	var stopErrors []error
 	// Stop exclusively owned sources while their routes are still available.
 	// Shared sources keep serving the routes of other projects.
-	stopErrors = append(stopErrors, p.stopInputComponents()...)
+	if dataProcessingTimeout > 0 {
+		stopErrors = append(stopErrors, p.stopInputComponents()...)
+	}
 	p.disconnectInputsFromDownstream()
 	p.cleanupRulesetChannel()
-	if err := p.waitForCompleteDataProcessingWithTimeout(dataProcessingTimeout); err != nil {
-		stopErrors = append(stopErrors, err)
+	if dataProcessingTimeout > 0 {
+		if err := p.waitForCompleteDataProcessingWithTimeout(dataProcessingTimeout); err != nil {
+			stopErrors = append(stopErrors, err)
+		}
 	}
 
 	if !p.Testing {
@@ -2092,53 +2108,14 @@ func (p *Project) stopInputComponents() []error {
 
 // waitForCompleteDataProcessingWithTimeout checks outstanding work before outputs are stopped.
 func (p *Project) waitForCompleteDataProcessingWithTimeout(timeout time.Duration) error {
-	overallTimeout := time.After(timeout)
-	ticker := time.NewTicker(100 * time.Millisecond)
-	defer ticker.Stop()
-
-	channelMap := p.runtimeChannelMap()
-	channels := make([]*chan map[string]interface{}, 0, len(channelMap))
-	for pns, ch := range channelMap {
-		if CalculateRefCount(pns, p.Id) == 0 {
-			channels = append(channels, ch)
-		}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	var work pendingWork
+	work.add(p, false)
+	if err := work.wait(ctx); err != nil {
+		return fmt.Errorf("timed out draining project %s after %s", p.Id, timeout)
 	}
-	var idleSince time.Time
-
-	for {
-		pending := 0
-		for _, ch := range channels {
-			pending += len(*ch)
-		}
-		var running int64
-		for pns, rs := range p.GetProjectRulesets() {
-			if CalculateRefCount(pns, p.Id) == 0 {
-				running += int64(rs.GetRunningTaskCount())
-			}
-		}
-		for pns, a := range p.GetProjectAgents() {
-			if CalculateRefCount(pns, p.Id) == 0 {
-				running += a.GetRunningTaskCount()
-			}
-		}
-
-		if pending == 0 && running == 0 {
-			if len(channels) == 0 || (!idleSince.IsZero() && time.Since(idleSince) >= time.Second) {
-				return nil
-			}
-			if idleSince.IsZero() {
-				idleSince = time.Now()
-			}
-		} else {
-			idleSince = time.Time{}
-		}
-
-		select {
-		case <-overallTimeout:
-			return fmt.Errorf("timed out draining project %s after %s", p.Id, timeout)
-		case <-ticker.C:
-		}
-	}
+	return nil
 }
 
 func (p *Project) cleanupInputChannel() {

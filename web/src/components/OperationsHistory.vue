@@ -192,68 +192,38 @@
           </LogRecordButton>
 
           <!-- Operation Details (expanded) -->
-          <div v-if="expandedOperations.has(getOperationKey(operation))" class="log-row-detail">
-            <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
-              <!-- Basic Info -->
-              <div>
-                <h4 class="text-sm font-medium text-gray-900 mb-2">Operation Details</h4>
-                <div v-if="operation.type === 'upgrade'" class="mb-3 text-sm break-words">
-                  <p>{{ operation.details?.message }}</p>
-                  <p>Job {{ operation.details?.job_id }} · {{ operation.details?.scope }}</p>
-                  <p v-for="node in operation.details?.nodes" :key="node.id">
-                    {{ node.id }} · {{ node.version }} → {{ operation.component_id }}
-                  </p>
-                </div>
-                <dl class="space-y-1 text-sm">
-
-                  <div class="grid grid-cols-3 gap-1">
-                    <dt class="text-gray-500">Type:</dt>
-                    <dd class="col-span-2 text-gray-900">{{ getOperationTypeLabel(operation.type) }}</dd>
-                  </div>
-                  <div v-if="operation.component_type" class="grid grid-cols-3 gap-1">
-                    <dt class="text-gray-500">Component:</dt>
-                    <dd class="col-span-2 text-gray-900">{{ operation.component_type }}</dd>
-                  </div>
-                  <div v-if="operation.component_id" class="grid grid-cols-3 gap-1">
-                    <dt class="text-gray-500">Component ID:</dt>
-                    <dd class="col-span-2 text-gray-900">{{ operation.component_id }}</dd>
-                  </div>
-                  <div v-if="operation.project_id" class="grid grid-cols-3 gap-1">
-                    <dt class="text-gray-500">Project ID:</dt>
-                    <dd class="col-span-2 text-gray-900">{{ operation.project_id }}</dd>
-                  </div>
-                  <div v-if="isClusterMode && operation.details?.node_id" class="grid grid-cols-3 gap-1">
-                    <dt class="text-gray-500">Node ID:</dt>
-                    <dd class="col-span-2 text-gray-900">{{ operation.details.node_id }}</dd>
-                  </div>
-                  <div v-if="isClusterMode && operation.details?.node_address" class="grid grid-cols-3 gap-1">
-                    <dt class="text-gray-500">Node Address:</dt>
-                    <dd class="col-span-2 text-gray-900">{{ operation.details.node_address }}</dd>
-                  </div>
-                  <div class="grid grid-cols-3 gap-1">
-                    <dt class="text-gray-500">Status:</dt>
-                    <dd class="col-span-2">
-                      <span class="px-2 py-1 text-xs font-medium rounded-full" :class="getStatusClass(operation.status)">
-                        {{ operation.status }}
-                      </span>
-                    </dd>
-                  </div>
-                  <div class="grid grid-cols-3 gap-1">
-                    <dt class="text-gray-500">Timestamp:</dt>
-                    <dd class="col-span-2 text-gray-900">{{ formatFullTimestamp(operation.timestamp) }}</dd>
-                  </div>
-
-                </dl>
+          <div v-if="expandedOperations.has(getOperationKey(operation))" class="log-row-detail space-y-3 min-w-0">
+            <dl class="log-metadata">
+              <div v-for="field in metadataFields(operation)" :key="field.label">
+                <dt>{{ field.label }}</dt>
+                <dd>
+                  <span v-if="field.tone" class="workspace-badge" :data-tone="field.tone">{{ field.value }}</span>
+                  <template v-else>{{ field.value }}</template>
+                </dd>
               </div>
+            </dl>
 
-              <!-- Error (if any) -->
-              <div v-if="operation.error">
-                <h4 class="text-sm font-medium text-red-900 mb-2">Error Details</h4>
-                <div class="bg-red-50 border border-red-200 rounded-md p-3">
-                  <pre class="text-sm text-red-700 whitespace-pre-wrap">{{ operation.error }}</pre>
-                </div>
+            <section v-if="operation.type === 'upgrade'" class="ops-section">
+              <div class="ops-section-heading">
+                <strong>{{ operation.details?.message || 'Upgrade' }}</strong>
+                <span class="ops-note">
+                  Job {{ operation.details?.job_id || '—' }}<template v-if="operation.details?.executed_by"> · by {{ operation.details.executed_by }}</template>
+                </span>
               </div>
-            </div>
+              <ul v-if="operation.details?.nodes?.length" class="ops-nodes">
+                <li v-for="node in operation.details.nodes" :key="node.id">
+                  <span class="ops-nodes-id">{{ node.id }}</span>
+                  <span class="ops-nodes-role">{{ node.leader ? 'Leader' : 'Follower' }}</span>
+                  <span class="ops-nodes-version">{{ node.version || 'Unknown' }} → {{ operation.component_id }}</span>
+                </li>
+              </ul>
+              <p v-else class="ops-note">No node list recorded for this job.</p>
+            </section>
+
+            <section v-if="operation.error" class="ops-error">
+              <h4>Error</h4>
+              <pre>{{ operation.error }}</pre>
+            </section>
 
             <!-- Diff View (for change operations) -->
             <div v-if="operation.diff || (operation.old_content && operation.new_content)" class="mt-4">
@@ -673,12 +643,25 @@ function getOperationTypeLabel(type) {
   return labels[type] || type
 }
 
-function getStatusClass(status) {
-  const classes = {
-    'success': 'bg-green-100 text-green-800',
-    'failed': 'bg-red-100 text-red-800'
-  }
-  return classes[status] || 'bg-gray-100 text-gray-800'
+// Detail fields render as a full-width auto-fitting grid so short values do not
+// leave the panel half empty.
+function metadataFields(operation) {
+  const cluster = isClusterMode.value
+  return [
+    { label: 'Type', value: getOperationTypeLabel(operation.type) },
+    { label: 'Component', value: operation.component_type },
+    { label: 'Component ID', value: operation.component_id },
+    { label: 'Project ID', value: operation.project_id },
+    operation.type === 'upgrade' ? { label: 'Scope', value: operation.details?.scope } : null,
+    { label: 'Status', value: operation.status || 'Unknown', tone: statusTone(operation.status) },
+    { label: 'Timestamp', value: formatFullTimestamp(operation.timestamp) },
+    cluster || operation.type === 'upgrade' ? { label: 'Node ID', value: operation.details?.node_id || operation.node_id } : null,
+    cluster ? { label: 'Node Address', value: operation.details?.node_address } : null
+  ].filter(field => field && field.value !== undefined && field.value !== null && field.value !== '')
+}
+
+function statusTone(status) {
+  return status === 'success' ? 'success' : status === 'failed' ? 'error' : undefined
 }
 
 function getLanguageForComponent(componentType) {
@@ -736,6 +719,64 @@ function getOperationKey(operation) {
 </script>
 
 <style scoped>
+.log-page, .log-list, .ops-error, .ops-section { grid-template-columns: minmax(0, 1fr); }
+.log-record, .log-filters { min-width: 0; }
+
+.ops-section {
+  display: grid;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--workspace-line);
+  border-radius: 10px;
+  background: var(--workspace-surface);
+  font-size: .82rem;
+}
+
+.ops-section-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px 14px;
+}
+
+.ops-section-heading strong { font-weight: 660; overflow-wrap: anywhere; }
+.ops-note { color: var(--workspace-muted); font-size: .76rem; overflow-wrap: anywhere; }
+
+.ops-nodes { display: grid; }
+
+.ops-nodes li {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) auto minmax(0, 1fr);
+  align-items: baseline;
+  gap: 8px 12px;
+  padding: 7px 0;
+  border-top: 1px solid var(--workspace-line);
+  font-size: .8rem;
+}
+
+.ops-nodes li:first-child { border-top: 0; }
+.ops-nodes-id { font-weight: 600; overflow-wrap: anywhere; }
+.ops-nodes-role { color: var(--workspace-muted); font-size: .71rem; font-weight: 650; letter-spacing: .04em; text-transform: uppercase; }
+.ops-nodes-version { color: var(--workspace-muted); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; text-align: end; }
+
+.ops-error {
+  display: grid;
+  gap: 6px;
+  padding: 12px 14px;
+  border: 1px solid #f0c9d6;
+  border-radius: 10px;
+  background: #fdf3f6;
+}
+
+.ops-error h4 { margin: 0; color: var(--workspace-danger); font-size: .8rem; font-weight: 660; }
+.ops-error pre { margin: 0; color: var(--workspace-danger); font-size: .78rem; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+@media (max-width: 560px) {
+  .ops-nodes li { grid-template-columns: minmax(0, 1fr) auto; }
+  .ops-nodes-version { grid-column: 1 / -1; text-align: start; }
+}
+
 .filter-select {
   @apply w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500 text-sm;
 }
@@ -759,4 +800,4 @@ function getOperationKey(operation) {
 .btn:disabled {
   @apply opacity-50 cursor-not-allowed;
 }
-</style> 
+</style>

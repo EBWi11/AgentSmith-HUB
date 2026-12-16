@@ -14,15 +14,16 @@ import (
 
 // HeartbeatData represents heartbeat information
 type HeartbeatData struct {
-	HubVersion     string  `json:"hub_version,omitempty"`
-	UpgradeBlock   string  `json:"upgrade_block,omitempty"`
-	NodeID         string  `json:"node_id"`
-	Version        string  `json:"version"`
-	Timestamp      int64   `json:"timestamp"`
-	CPUPercent     float64 `json:"cpu_percent"`
-	MemoryUsedMB   float64 `json:"memory_used_mb"`
-	MemoryPercent  float64 `json:"memory_percent"`
-	GoroutineCount int     `json:"goroutine_count"`
+	HubVersion      string  `json:"hub_version,omitempty"`
+	UpgradeBlock    string  `json:"upgrade_block,omitempty"`
+	ShutdownSeconds int64   `json:"shutdown_seconds,omitempty"`
+	NodeID          string  `json:"node_id"`
+	Version         string  `json:"version"`
+	Timestamp       int64   `json:"timestamp"`
+	CPUPercent      float64 `json:"cpu_percent"`
+	MemoryUsedMB    float64 `json:"memory_used_mb"`
+	MemoryPercent   float64 `json:"memory_percent"`
+	GoroutineCount  int     `json:"goroutine_count"`
 }
 
 // HeartbeatManager manages heartbeat and version sync
@@ -209,6 +210,7 @@ func (hm *HeartbeatManager) sendHeartbeat() {
 	if upgrade.Default != nil {
 		heartbeat.HubVersion = upgrade.Default.Self.Version
 		heartbeat.UpgradeBlock = upgrade.Default.Self.Block
+		heartbeat.ShutdownSeconds = upgrade.Default.Self.ShutdownSeconds
 	}
 	data, err := json.Marshal(heartbeat)
 	if err != nil {
@@ -428,7 +430,7 @@ func (hm *HeartbeatManager) Stop() {
 func UpgradePeers() []upgrade.Node {
 	var peers []upgrade.Node
 	for id, h := range GlobalHeartbeatManager.GetNodes() {
-		n := upgrade.Node{ID: id, Version: h.HubVersion, Block: h.UpgradeBlock}
+		n := upgrade.Node{ID: id, Version: h.HubVersion, Block: h.UpgradeBlock, ShutdownSeconds: h.ShutdownSeconds}
 		if h.Version != GlobalInstructionManager.GetCurrentVersion() {
 			n.Block = "Waiting for configuration sync"
 		}

@@ -27,10 +27,11 @@ const installPhase = "Restarting"
 var Default *Manager
 
 type Node struct {
-	ID      string `json:"id"`
-	Version string `json:"version"`
-	Block   string `json:"block,omitempty"`
-	Leader  bool   `json:"leader"`
+	ID              string `json:"id"`
+	Version         string `json:"version"`
+	Block           string `json:"block,omitempty"`
+	Leader          bool   `json:"leader"`
+	ShutdownSeconds int64  `json:"shutdown_seconds,omitempty"`
 }
 type Job struct {
 	ID         string `json:"id"`
@@ -126,12 +127,17 @@ func (m *Manager) Status(ctx context.Context, fresh bool) (Status, error) {
 	return st, nil
 }
 
+// A rollout always covers the whole cluster; there is no per-node or
+// leader-only scope. Confirmed node IDs still fence a stale membership view.
 func (m *Manager) Start(ctx context.Context, target, scope string, confirmed []string) (*Job, error) {
 	if !m.Self.Leader || !common.IsCurrentNodeLeader() {
 		return nil, errors.New("leader required")
 	}
-	if (scope != "leader" && scope != "cluster") || !isRelease(target) {
-		return nil, errors.New("invalid upgrade request")
+	if scope != "cluster" {
+		return nil, errors.New("only whole-cluster upgrades are supported")
+	}
+	if !isRelease(target) {
+		return nil, errors.New("invalid upgrade target")
 	}
 	r, err := m.src.latest(ctx, true)
 	if err != nil {
@@ -141,9 +147,6 @@ func (m *Manager) Start(ctx context.Context, target, scope string, confirmed []s
 		return nil, errors.New("release changed; check again")
 	}
 	nodes := m.nodes()
-	if scope == "leader" {
-		nodes = []Node{m.Self}
-	}
 	j := &Job{ID: rand.Text(), Leader: m.Self.ID, Target: target, Scope: scope, Status: "running", Message: preparePhase, Index: -1, Deadline: time.Now().Add(7 * time.Minute).Unix()}
 	for _, n := range nodes {
 		if !isRelease(n.Version) || semver.Compare(n.Version, target) > 0 {
@@ -436,6 +439,8 @@ func (m *Manager) advance(ctx context.Context, j *Job) error {
 		return m.finish(ctx, j, "")
 	}
 	next.Message = fmt.Sprintf("%s %s (%d/%d)", installPhase, next.node(), next.Index+1, len(next.Nodes))
-	next.Deadline = time.Now().Add(4 * time.Minute).Unix()
+	// Reserve startup, watchdog and sync time after this node's drain budget.
+	// Older nodes omit it and keep the original four-minute deadline.
+	next.Deadline = time.Now().Unix() + max(240, next.Nodes[next.Index].ShutdownSeconds+150)
 	return m.save(ctx, j, &next)
 }

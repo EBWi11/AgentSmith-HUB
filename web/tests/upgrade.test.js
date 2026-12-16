@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { upgradeComparison, upgradeProgress, upgradeTargets, versionLabel } from '../src/utils/upgrade.js'
+import { isLatestVersion, upgradeComparison, upgradeProgress, upgradeTargets, versionLabel } from '../src/utils/upgrade.js'
 
 const leader = { id: 'L', version: 'v1.2.0', leader: true }
 const follower = { id: 'F', version: 'v1.1.0', leader: false }
@@ -8,36 +8,41 @@ const state = { self: leader, latest: 'v1.3.0', available: true, nodes: [followe
 
 test('Version check distinguishes current, unavailable and active upgrades', () => {
   assert.equal(versionLabel(state), 'New version v1.3.0')
-  assert.match(versionLabel({ ...state, latest: leader.version, available: false }), /Up to date/)
+  const current = { ...state, latest: leader.version, available: false }
+  assert.equal(versionLabel(current), leader.version)
+  assert.equal(isLatestVersion(current, leader.version), true)
+  assert.equal(isLatestVersion(current, follower.version), false)
+  assert.equal(isLatestVersion({ ...current, pending: true }, leader.version), false)
   assert.match(versionLabel({ ...state, latest: '' }), /Check failed/)
   assert.match(versionLabel({ ...state, latest: leader.version }), /Cluster update/)
   const progress = { ...state, job: { target: state.latest, status: 'running' } }
   assert.match(versionLabel(progress), /Upgrading/)
-  assert.deepEqual(upgradeTargets(progress, 'cluster'), [])
+  assert.equal(isLatestVersion(progress, state.latest), false)
+  assert.deepEqual(upgradeTargets(progress), [])
 })
 
 test('Publishing releases show only the installed version and cannot be selected', () => {
   const pending = { ...state, pending: true, latest: '', available: false }
   assert.equal(versionLabel(pending), leader.version)
-  assert.deepEqual(upgradeTargets(pending, 'cluster'), [])
-  assert.deepEqual(upgradeTargets({ ...state, pending: true }, 'leader'), [])
+  assert.deepEqual(upgradeTargets(pending), [])
+  assert.deepEqual(upgradeTargets({ ...state, pending: true }), [])
 })
 
 test('Only the leader submits changes and only for the displayed, outdated nodes', () => {
-  assert.deepEqual(upgradeTargets(state, 'leader'), [leader])
-  assert.deepEqual(upgradeTargets(state, 'cluster'), [follower, leader])
-  assert.deepEqual(upgradeTargets({ ...state, latest: leader.version }, 'cluster'), [follower])
-  assert.deepEqual(upgradeTargets({ ...state, self: follower }, 'cluster'), [])
+  assert.deepEqual(upgradeTargets(state), [follower, leader])
+  assert.deepEqual(upgradeTargets({ ...state, nodes: [leader] }), [leader])
+  assert.deepEqual(upgradeTargets({ ...state, latest: leader.version }), [follower])
+  assert.deepEqual(upgradeTargets({ ...state, self: follower }), [])
 })
 
-test('Commit range follows scope and remains stable after followers restart', () => {
-  assert.equal(upgradeComparison({ ...state, pending: true }, 'cluster'), null)
-  assert.equal(upgradeComparison({ ...state, latest: leader.version }, 'leader'), null)
-  const before = upgradeComparison(state, 'cluster')
-  assert.notEqual(before.key, upgradeComparison(state, 'leader').key)
+test('Commit range covers the cluster and remains stable after followers restart', () => {
+  assert.equal(upgradeComparison({ ...state, pending: true }), null)
+  assert.equal(upgradeComparison({ ...state, latest: leader.version, nodes: [leader] }), null)
+  const before = upgradeComparison(state)
+  assert.notEqual(before.key, upgradeComparison({ ...state, nodes: [leader] }).key)
   const job = { target: state.latest, scope: 'cluster', nodes: state.nodes, status: 'running' }
   const during = { job, nodes: [{ ...follower, version: state.latest }, leader] }
-  assert.deepEqual(upgradeComparison(during, 'leader'), before)
+  assert.deepEqual(upgradeComparison(during), before)
 })
 
 test('Download, verification and restart reflect separate observations', () => {

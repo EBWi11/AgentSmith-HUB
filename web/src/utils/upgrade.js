@@ -26,6 +26,10 @@ export function upgradeProgress(state) {
   }
 }
 
+export function isLatestVersion(state, version) {
+  return !!state?.latest && !state.pending && !state.error && state.job?.status !== 'running' && version === state.latest
+}
+
 export function versionLabel(state) {
   if (!state) return 'Checking version…'
   const { self, job, latest, available } = state
@@ -36,22 +40,24 @@ export function versionLabel(state) {
   }
   if (state.pending) return self.version
   if (!latest) return `${self.version} · Check failed`
-  if (available) return self.version === latest ? `${latest} · Cluster update` : `New version ${latest}`
-  return self.version === latest ? `${latest} · Up to date` : `${self.version} · Latest ${latest}`
+  if (isLatestVersion(state, self.version)) return available ? `${self.version} · Cluster update` : self.version
+  if (available) return `New version ${latest}`
+  return `${self.version} · Latest ${latest}`
 }
 
-export function upgradeTargets(state, scope) {
+// A rollout always covers every node that is behind the release. There is no
+// per-node or leader-only selection.
+export function upgradeTargets(state) {
   if (!state?.self.leader || state.pending || !state.available || !state.latest || state.job?.status === 'running') return []
-  return state.nodes.filter(n => (scope === 'cluster' || n.leader) && n.version !== state.latest)
+  return state.nodes.filter(node => node.version !== state.latest)
 }
 
-export function upgradeComparison(state, scope) {
+export function upgradeComparison(state) {
   const job = state?.job?.status === 'running' ? state.job : null
   if (!job && (!state?.available || state.pending || !state.latest)) return null
   const target = job?.target ?? state.latest
-  const selected = job?.scope ?? scope
-  const nodes = job?.nodes ?? state.nodes.filter(n => selected === 'cluster' || n.leader)
-  const versions = [...new Set(nodes.map(n => n.version).filter(v => v && v !== target))].sort()
+  const nodes = job?.nodes ?? state.nodes
+  const versions = [...new Set(nodes.map(node => node.version).filter(v => v && v !== target))].sort()
   if (!versions.length) return null
-  return { scope: selected, target, key: [target, selected, ...versions].join('/') }
+  return { target, key: [target, ...versions].join('/') }
 }

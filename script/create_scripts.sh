@@ -119,74 +119,10 @@ EOF
     chmod +x "$TARGET_DIR/start.sh"
 fi
 
-# Create stop.sh
-if [ -f "$SCRIPT_DIR/stop.sh" ]; then
-    print_info "Creating stop.sh..."
-    cp "$SCRIPT_DIR/stop.sh" "$TARGET_DIR/stop.sh"
-    chmod +x "$TARGET_DIR/stop.sh"
-else
-    print_warn "Source stop.sh not found, creating basic stop.sh..."
-    cat > "$TARGET_DIR/stop.sh" << 'EOF'
-#!/bin/bash
-
-# AgentSmith-HUB Stop Script
-
-# Colors for output
-GREEN='\033[0;32m'
-YELLOW='\033[1;33m'
-RED='\033[0;31m'
-NC='\033[0m'
-
-print_info() {
-    echo -e "${GREEN}[INFO]${NC} $1"
-}
-
-print_warn() {
-    echo -e "${YELLOW}[WARN]${NC} $1"
-}
-
-print_error() {
-    echo -e "${RED}[ERROR]${NC} $1"
-}
-
-print_info "Stopping AgentSmith-HUB..."
-
-# Find and stop all agentsmith-hub processes
-PIDS=$(pgrep -f "agentsmith-hub" 2>/dev/null || true)
-
-if [ -z "$PIDS" ]; then
-    print_info "No running AgentSmith-HUB processes found."
-    exit 0
-fi
-
-print_info "Found running processes: $PIDS"
-
-# Try graceful shutdown first
-print_info "Sending TERM signal..."
-echo "$PIDS" | xargs kill -TERM 2>/dev/null || true
-
-# Wait a bit for graceful shutdown
-sleep 3
-
-# Check if processes are still running
-REMAINING=$(pgrep -f "agentsmith-hub" 2>/dev/null || true)
-if [ -n "$REMAINING" ]; then
-    print_warn "Some processes still running, force killing..."
-    echo "$REMAINING" | xargs kill -KILL 2>/dev/null || true
-    sleep 1
-fi
-
-# Final check
-FINAL_CHECK=$(pgrep -f "agentsmith-hub" 2>/dev/null || true)
-if [ -z "$FINAL_CHECK" ]; then
-    print_info "AgentSmith-HUB stopped successfully."
-else
-    print_error "Failed to stop some processes."
-    exit 1
-fi
-EOF
-    chmod +x "$TARGET_DIR/stop.sh"
-fi
+# Ship the same stop logic for manual stops and restarts.
+print_info "Creating stop.sh..."
+cp "$SCRIPT_DIR/stop.sh" "$TARGET_DIR/stop.sh"
+chmod +x "$TARGET_DIR/stop.sh"
 
 # Create README for deployment
 print_info "Creating deployment README..."
@@ -202,7 +138,7 @@ the API using the supplied Nginx configuration. Set `AGENTSMITH_TOKEN` on
 the leader or use the generated token.
 
 To upgrade, open **Overview** on the leader and click the version indicator.
-Review the release and selected nodes before confirming. Follow progress in
+Review the release and all online nodes before confirming. Follow progress in
 **Operations History → HUB Upgrade** or in the leader's `logs/upgrades.jsonl`.
 
 https://github.com/EBWi11/AgentSmith-HUB

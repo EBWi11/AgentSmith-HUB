@@ -149,6 +149,9 @@ spec:
         app: agentsmith-hub-leader
         role: leader
     spec:
+      # HUB drains running projects before exiting (HUB_SHUTDOWN_TIMEOUT, 90s by
+      # default). Keep this above that budget so a rollout does not SIGKILL it.
+      terminationGracePeriodSeconds: 110
       containers:
       - name: agentsmith-hub
         image: ghcr.io/ebwi11/agentsmith-hub:latest
@@ -263,6 +266,9 @@ spec:
         app: agentsmith-hub-follower
         role: follower
     spec:
+      # HUB drains running projects before exiting (HUB_SHUTDOWN_TIMEOUT, 90s by
+      # default). Keep this above that budget so a rollout does not SIGKILL it.
+      terminationGracePeriodSeconds: 110
       containers:
       - name: agentsmith-hub
         image: ghcr.io/ebwi11/agentsmith-hub:latest

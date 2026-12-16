@@ -5,6 +5,8 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"crypto/tls"
@@ -74,7 +76,11 @@ type KafkaProducer struct {
 	KeyFieldList []string // List of fields to use as keys
 	BatchSize    int
 	BatchTimeout time.Duration
-	stopChan     chan struct{} // Add stop channel for graceful shutdown
+	stopChan     chan struct{}
+	done         chan struct{}
+	closeOnce    sync.Once
+	closeErr     error
+	failed       atomic.Bool
 }
 
 func EnsureTopicExists(cl *kgo.Client, topic string) (bool, error) {
@@ -161,113 +167,99 @@ func NewKafkaProducer(
 		BatchSize:    1000,
 		BatchTimeout: 100 * time.Millisecond,
 		stopChan:     make(chan struct{}),
+		done:         make(chan struct{}),
 	}
 
 	_, err = EnsureTopicExists(cl, topic)
 	if err != nil {
+		cl.Close()
 		return nil, err
 	}
 
-	go prod.run()
+	go prod.run(cl)
 	return prod, nil
 }
 
-// run processes messages from the input channel and sends them to Kafka
-// It handles message serialization and error reporting
-func (p *KafkaProducer) run() {
+type kafkaSink interface {
+	Produce(context.Context, *kgo.Record, func(*kgo.Record, error))
+	Flush(context.Context) error
+	Close()
+}
+
+// The output bridge stops sending before Close. Drain its queue before
+// flushing the client's internal buffer, including any record being serialized.
+func (p *KafkaProducer) run(client kafkaSink) {
+	defer close(p.done)
 	for {
+		var msg map[string]interface{}
+		var ok bool
 		select {
 		case <-p.stopChan:
-			logger.Info("[KafkaProducer] Stop signal received, draining remaining messages")
-			// Process any remaining messages before exiting
-			p.drainRemainingMessages()
-			return
-		case msg, ok := <-p.MsgChan:
-			if !ok {
-				// Channel is closed
-				logger.Info("[KafkaProducer] Message channel closed")
+			select {
+			case msg, ok = <-p.MsgChan:
+			default:
 				return
 			}
-
-			value, err := sonic.Marshal(msg)
-			if err != nil {
-				logger.Error("[KafkaProducer] failed to serialize message", "error", err.Error())
-				continue // skip invalid message
-			}
-
-			rec := &kgo.Record{
-				Topic: p.Topic,
-				Value: value,
-			}
-
-			if p.KeyField != "" {
-				if tmp, ok := GetCheckData(msg, p.KeyFieldList); ok {
-					rec.Key = []byte(tmp)
-				}
-			}
-
-			p.Client.Produce(context.Background(), rec, func(r *kgo.Record, err error) {
-				if err != nil {
-					logger.Error("[KafkaProducer] failed to produce message to topic", "topic", p.Topic, "error", err)
-				}
-			})
+		case msg, ok = <-p.MsgChan:
 		}
+		if !ok {
+			return
+		}
+		value, err := sonic.Marshal(msg)
+		if err != nil {
+			p.recordFailure(err)
+			continue
+		}
+		rec := &kgo.Record{Topic: p.Topic, Value: value}
+		if p.KeyField != "" {
+			if key, found := GetCheckData(msg, p.KeyFieldList); found {
+				rec.Key = []byte(key)
+			}
+		}
+		client.Produce(context.Background(), rec, func(_ *kgo.Record, err error) {
+			if err != nil {
+				p.recordFailure(err)
+			}
+		})
 	}
 }
 
-// drainRemainingMessages processes any remaining messages in the message channel
-func (p *KafkaProducer) drainRemainingMessages() {
-	// Set a timeout for draining
-	timeout := time.After(5 * time.Second)
-	drainCount := 0
-
-	for {
-		select {
-		case <-timeout:
-			if drainCount > 0 {
-				logger.Info("[KafkaProducer] Drain timeout reached", "processed_messages", drainCount)
-			}
-			return
-		case msg, ok := <-p.MsgChan:
-			if !ok {
-				// Channel is closed
-				if drainCount > 0 {
-					logger.Info("[KafkaProducer] Finished draining messages", "processed_messages", drainCount)
-				}
-				return
-			}
-
-			value, err := sonic.Marshal(msg)
-			if err != nil {
-				logger.Error("[KafkaProducer] failed to serialize message during drain", "error", err.Error())
-				continue
-			}
-
-			rec := &kgo.Record{
-				Topic: p.Topic,
-				Value: value,
-			}
-
-			if p.KeyField != "" {
-				if tmp, ok := GetCheckData(msg, p.KeyFieldList); ok {
-					rec.Key = []byte(tmp)
-				}
-			}
-
-			p.Client.Produce(context.Background(), rec, func(r *kgo.Record, err error) {
-				if err != nil {
-					logger.Error("[KafkaProducer] failed to produce message to topic during drain", "topic", p.Topic, "error", err)
-				}
-			})
-			drainCount++
-		}
+func (p *KafkaProducer) recordFailure(err error) {
+	logger.Error("[KafkaProducer] failed to send record", "topic", p.Topic, "error", err)
+	select {
+	case <-p.stopChan:
+		p.failed.Store(true)
+	default:
 	}
 }
 
-// Close gracefully shuts down the Kafka producer
 func (p *KafkaProducer) Close() {
-	close(p.stopChan)
-	p.Client.Close()
+	if err := p.CloseAndFlush(); err != nil {
+		logger.Error("[KafkaProducer] shutdown incomplete", "topic", p.Topic, "error", err)
+	}
+}
+
+func (p *KafkaProducer) CloseAndFlush() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	return p.closeWith(ctx, p.Client)
+}
+
+func (p *KafkaProducer) closeWith(ctx context.Context, client kafkaSink) error {
+	p.closeOnce.Do(func() {
+		close(p.stopChan)
+		select {
+		case <-p.done:
+			p.closeErr = client.Flush(ctx)
+		case <-ctx.Done():
+			p.closeErr = ctx.Err()
+		}
+		client.Close()
+		if p.closeErr == nil && p.failed.Load() {
+			p.closeErr = fmt.Errorf("failed to deliver Kafka records during shutdown")
+		}
+	})
+	return p.closeErr
 }
 
 // KafkaConsumer wraps a franz-go consumer with a channel-based interface.
