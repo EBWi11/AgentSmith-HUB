@@ -118,6 +118,9 @@ func TestReleasePending(t *testing.T) {
 	ctx := t.Context()
 	r, err := l.src.latest(ctx, true)
 	must(t, err)
+	if ttl := time.Until(l.src.expires); ttl <= time.Minute || ttl > 2*time.Minute {
+		t.Fatalf("unexpected release cache lifetime: %v", ttl)
+	}
 	ready := r.Assets
 	l.src.client.Transport = transport(func(req *http.Request) (*http.Response, error) {
 		if req.URL.String() != latestURL {

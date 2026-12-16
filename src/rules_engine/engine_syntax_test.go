@@ -1,9 +1,11 @@
 package rules_engine
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -44,6 +46,9 @@ func TestValidate_ChecklistRejectsInvalidCondition(t *testing.T) {
 	</checklist>`
 				raw := `<root type="DETECTION"><rule id="r1">` + fmt.Sprintf(scope.body, checklist) + `</rule></root>`
 				result, err := ValidateWithDetails("", raw)
+				if condition == "not unknown" && !errors.Is(Verify("", raw), ErrUnknownConditionReference) {
+					t.Errorf("missing typed validation error for %s", scope.name)
+				}
 				if err != nil || result.IsValid {
 					t.Errorf("condition %q: expected validation error, got %+v, %v", condition, result, err)
 				}
@@ -205,5 +210,22 @@ func TestVerify_UsesFileContentForDetailedValidation(t *testing.T) {
 	}
 	if err := Verify(path, invalid); err != nil {
 		t.Fatalf("expected the valid file to pass: %v", err)
+	}
+}
+
+func TestUnknownChecklistReferenceLocation(t *testing.T) {
+	raw := `<root type='DETECTION'>
+<rule id='legacy'>
+  <checklist condition="a"><check id="a" type="EQU" field="status">ready</check></checklist>
+  <!-- multiline
+       comment -->
+  <checklist condition="not a"><check id="b" type="EQU" field="status">ready</check></checklist>
+</rule></root>`
+	err := Verify("", raw)
+	if !errors.Is(err, ErrUnknownConditionReference) || !strings.Contains(err.Error(), `"a" (rule "legacy", line 6)`) {
+		t.Fatalf("expected location of second checklist, got %v", err)
+	}
+	if err := Verify("", strings.Replace(raw, "not a", "not b", 1)); err != nil {
+		t.Fatal(err)
 	}
 }

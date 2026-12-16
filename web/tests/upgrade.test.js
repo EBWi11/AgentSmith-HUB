@@ -1,10 +1,18 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { isLatestVersion, upgradeComparison, upgradeProgress, upgradeTargets, versionLabel } from '../src/utils/upgrade.js'
+import { isLatestVersion, upgradeComparison, upgradePollDelay, upgradeProgress, upgradeTargets, versionLabel } from '../src/utils/upgrade.js'
 
 const leader = { id: 'L', version: 'v1.2.0', leader: true }
 const follower = { id: 'F', version: 'v1.1.0', leader: false }
 const state = { self: leader, latest: 'v1.3.0', available: true, nodes: [follower, leader] }
+
+test('Overview polls releases every two minutes and speeds up during publishing and upgrades', () => {
+  assert.equal(upgradePollDelay(null), 120_000)
+  assert.equal(upgradePollDelay(state), 120_000)
+  assert.equal(upgradePollDelay({ pending: true }), 60_000)
+  assert.equal(upgradePollDelay({ job: { status: 'running' } }), 2_000)
+  assert.equal(upgradePollDelay({ job: { status: 'success' } }), 120_000)
+})
 
 test('Version check distinguishes current, unavailable and active upgrades', () => {
   assert.equal(versionLabel(state), 'New version v1.3.0')

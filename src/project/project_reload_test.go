@@ -10,6 +10,8 @@ import (
 	"errors"
 	"testing"
 	"time"
+
+	"github.com/alicebob/miniredis/v2"
 )
 
 func TestSharedRulesetReloadKeepsQueueAndRoutes(t *testing.T) {
@@ -369,5 +371,48 @@ func TestProjectReportsTimeoutWhileAgentStillHasOutput(t *testing.T) {
 	}
 	if err := p.waitForCompleteDataProcessingWithTimeout(2 * time.Second); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestRulesetRepairRespectsProjectIntent(t *testing.T) {
+	db := miniredis.RunT(t)
+	if err := common.RedisInit(db.Addr(), ""); err != nil {
+		t.Fatal(err)
+	}
+	defer common.GetRedisClient().Close()
+
+	const graph = "content: |\n  INPUT.audit -> RULESET.audit\n  RULESET.audit -> OUTPUT.audit\n"
+	configs := map[string]string{
+		"input":   "type: kafka\nkafka:\n  brokers: [127.0.0.1:1]\n  topic: audit\n  group: audit",
+		"output":  "type: print",
+		"ruleset": `<root type="DETECTION"><rule id="review"><checklist condition="a"><check id="a" type="EQU" field="status">ready</check></checklist></rule></root>`,
+	}
+	p, err := NewProjectForTesting(graph, "audit-recovery", func(kind, id string) (string, error) {
+		return configs[kind], nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	SetProject(p.Id, p)
+	defer DeleteProject(p.Id)
+	p.SetProjectStatus(common.StatusError, rules_engine.ErrUnknownConditionReference)
+	if err := common.SetProjectUserIntention(p.Id, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.HotReloadRuleset("audit", "test"); err != nil || p.GetStatus() != common.StatusError {
+		t.Fatalf("started despite stop intent: %s %v", p.GetStatus(), err)
+	}
+	if err := common.SetProjectUserIntention(p.Id, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.HotReloadRuleset("other", "test"); err != nil || p.GetStatus() != common.StatusError {
+		t.Fatalf("unrelated change restarted project: %s %v", p.GetStatus(), err)
+	}
+	if err := p.HotReloadRuleset("audit", "test"); err != nil {
+		t.Fatal(err)
+	}
+	defer p.StopForTesting(time.Second)
+	if p.GetStatus() != common.StatusRunning || p.GetError() != nil {
+		t.Fatalf("failed to recover: %s %v", p.GetStatus(), p.GetError())
 	}
 }

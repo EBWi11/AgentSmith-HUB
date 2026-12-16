@@ -84,7 +84,7 @@ let observedJobId
 <script setup>
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { hubApi } from '../api'
-import { isLatestVersion, upgradeComparison, upgradeProgress, upgradeTargets, versionLabel } from '../utils/upgrade'
+import { isLatestVersion, upgradeComparison, upgradePollDelay, upgradeProgress, upgradeTargets, versionLabel } from '../utils/upgrade'
 import WorkspaceDialog from './WorkspaceDialog.vue'
 
 const state = ref(null)
@@ -127,8 +127,7 @@ function closeUpdates() {
 
 function schedule() {
   clearTimeout(timer)
-  const delay = running.value ? 2000 : state.value?.pending ? 60_000 : 15 * 60_000
-  if (!disposed) timer = setTimeout(() => check(), delay)
+  if (!disposed) timer = setTimeout(() => check(), upgradePollDelay(state.value))
 }
 
 function reloadDashboard() {

@@ -44,12 +44,13 @@ type SyncListener struct {
 // Only the acknowledged cursor is visible to heartbeats. Keep partial work
 // under syncMu so retries never replay a successful delete, init or restart.
 type followerSyncBatch struct {
-	version   int64
-	plans     map[string]*projectRefreshPlan
-	commands  []deferredProjectCommand
-	done      map[int64]bool
-	refreshed map[string]int64
-	total     int
+	blockedVersion int64
+	version        int64
+	plans          map[string]*projectRefreshPlan
+	commands       []deferredProjectCommand
+	done           map[int64]bool
+	refreshed      map[string]int64
+	total          int
 }
 
 func newFollowerSyncBatch() *followerSyncBatch {
@@ -303,7 +304,7 @@ func (sl *SyncListener) SyncInstructions(toVersion string) (result error) {
 		startVersion = 0
 	} else if endVersion <= startVersion {
 		return nil
-	} else if sl.pendingSync != nil && endVersion < sl.pendingSync.version {
+	} else if sl.pendingSync != nil && (endVersion < sl.pendingSync.version || endVersion == sl.pendingSync.blockedVersion) {
 		return errSyncBackoff
 	}
 
@@ -394,6 +395,20 @@ func (sl *SyncListener) SyncInstructions(toVersion string) (result error) {
 			if supersededDefinition(instruction, instructions[index+1:]) {
 				batch.done[instruction.Version] = true
 				continue
+			}
+			// Older snapshots may contain a ruleset rejected by the leader's
+			// loader but retained for editing. Mirror that error on cold replay
+			// only. A requested start must still validate before we acknowledge.
+			if startVersion == 0 && instruction.Operation == "add" && instruction.ComponentType == "ruleset" &&
+				errors.Is(err, rules_engine.ErrUnknownConditionReference) {
+				name := instruction.ComponentName
+				if _, exists := project.GetRuleset(name); !exists {
+					project.SetRuleset(name, rules_engine.NewInvalidRuleset("", instruction.Content, name, err))
+					common.SetRawConfig("ruleset", name, instruction.Content)
+					logger.Error("Follower retained invalid ruleset for repair", "ruleset", name, "version", instruction.Version, "error", err)
+					batch.done[instruction.Version] = true
+					continue
+				}
 			}
 			return fmt.Errorf("failed instructions: v%d %s %s %s: %w", instruction.Version, instruction.Operation, instruction.ComponentType, instruction.ComponentName, err)
 		}
@@ -749,19 +764,29 @@ func (sl *SyncListener) executeDeferredProjectCommands(batch *followerSyncBatch)
 	}
 
 	var failures error
+	onlyInvalidReferences := true
 	for _, command := range batch.commands {
 		if _, exists := project.GetProject(command.projectName); !exists {
+			onlyInvalidReferences = false
 			failures = errors.Join(failures, fmt.Errorf("deferred project command v%d %s %s references missing project",
 				command.version, command.operation, command.projectName))
 			continue
 		}
 		if err := globalProjectCmdHandler.ExecuteCommandWithOptions(command.projectName, command.operation, true); err != nil {
+			if !errors.Is(err, rules_engine.ErrUnknownConditionReference) {
+				onlyInvalidReferences = false
+			}
 			failures = errors.Join(failures, fmt.Errorf("failed to execute deferred project command v%d %s %s: %w",
 				command.version, command.operation, command.projectName, err))
 			continue
 		}
 		batch.done[command.version] = true
 		batch.refreshed[command.projectName] = batch.version
+	}
+	// A missing ID needs new configuration. Keep the cursor unacknowledged
+	// but don't repeat deterministic start failures on every heartbeat.
+	if failures != nil && onlyInvalidReferences {
+		batch.blockedVersion = batch.version
 	}
 	return failures
 }

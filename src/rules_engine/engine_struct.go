@@ -216,6 +216,7 @@ type Ruleset struct {
 
 // Checklist contains the logical condition and nodes to check.
 type Checklist struct {
+	sourceLine     int
 	Condition      string       `xml:"condition,attr"`
 	CheckNodes     []CheckNodes `xml:"node"`
 	ThresholdNodes []Threshold  `xml:"threshold"` // Add support for threshold nodes
@@ -487,6 +488,7 @@ type Plugin struct {
 
 // ValidationError represents a validation error with line number
 type ValidationError struct {
+	cause   error
 	Line    int    `json:"line"`
 	Message string `json:"message"`
 	Detail  string `json:"detail,omitempty"`
@@ -530,6 +532,7 @@ func ValidateWithDetails(path string, raw string) (*ValidationResult, error) {
 			Line:    lineNum,
 			Message: "XML parsing error",
 			Detail:  err.Error(),
+			cause:   fmt.Errorf("XML parsing error: %w", err),
 		})
 		return result, nil
 	}
@@ -604,27 +607,18 @@ func getLineNumber(xmlContent, pattern string, occurrence int) int {
 func findElementInRule(xmlContent, ruleID, pattern string, ruleIndex, elementIndex int) int {
 	lines := strings.Split(xmlContent, "\n")
 	var ruleStartLine, ruleEndLine int
-
-	if ruleID != "" && strings.TrimSpace(ruleID) != "" {
-		// Find rule by ID - only match rule tags, not other elements
+	if ruleID != "" {
 		for i, line := range lines {
 			if strings.Contains(line, "<rule") && strings.Contains(line, fmt.Sprintf(`id="%s"`, ruleID)) {
 				ruleStartLine = i + 1
 				break
 			}
 		}
-	} else {
-		// Find rule by index
-		ruleCount := 0
-		for i, line := range lines {
-			if strings.Contains(line, "<rule") {
-				if ruleCount == ruleIndex {
-					ruleStartLine = i + 1
-					break
-				}
-				ruleCount++
-			}
-		}
+	}
+	// Valid XML can use single quotes or split the start tag across lines.
+	// Never index lines[-1] when the literal ID search misses.
+	if ruleStartLine == 0 {
+		ruleStartLine = getLineNumber(xmlContent, "<rule", ruleIndex)
 	}
 
 	// Find the end of current rule
@@ -640,7 +634,7 @@ func findElementInRule(xmlContent, ruleID, pattern string, ruleIndex, elementInd
 
 	// Search for pattern within the rule boundaries
 	patternCount := 0
-	for i := ruleStartLine - 1; i < ruleEndLine-1; i++ {
+	for i := ruleStartLine - 1; i < ruleEndLine; i++ {
 		if strings.Contains(lines[i], pattern) {
 			if patternCount == elementIndex {
 				return i + 1
@@ -654,54 +648,7 @@ func findElementInRule(xmlContent, ruleID, pattern string, ruleIndex, elementInd
 
 // findThresholdElementLine finds the exact line number of the threshold element
 func findThresholdElementLine(xmlContent, ruleID string, ruleIndex int) int {
-	lines := strings.Split(xmlContent, "\n")
-	var ruleStartLine, ruleEndLine int
-
-	if ruleID != "" && strings.TrimSpace(ruleID) != "" {
-		// Find rule by ID
-		for i, line := range lines {
-			if strings.Contains(line, "<rule") && strings.Contains(line, fmt.Sprintf(`id="%s"`, ruleID)) {
-				ruleStartLine = i + 1
-				break
-			}
-		}
-	} else {
-		// Find rule by index
-		ruleCount := 0
-		for i, line := range lines {
-			if strings.Contains(line, "<rule") {
-				if ruleCount == ruleIndex {
-					ruleStartLine = i + 1
-					break
-				}
-				ruleCount++
-			}
-		}
-	}
-
-	// Find the end of current rule
-	for i := ruleStartLine; i < len(lines); i++ {
-		if strings.Contains(lines[i], "</rule>") {
-			ruleEndLine = i + 1
-			break
-		}
-	}
-	if ruleEndLine == 0 {
-		ruleEndLine = len(lines)
-	}
-
-	// Search for threshold element within the rule boundaries
-	// Look for both opening tag and closing tag patterns
-	for i := ruleStartLine - 1; i < ruleEndLine-1; i++ {
-		line := strings.TrimSpace(lines[i])
-		// Match threshold opening tag or self-closing tag
-		if strings.Contains(line, "<threshold") {
-			return i + 1
-		}
-	}
-
-	// Fallback to rule start line if threshold not found
-	return ruleStartLine
+	return findElementInRule(xmlContent, ruleID, "<threshold", ruleIndex, 0)
 }
 
 // validateRulesetStructure performs detailed validation of ruleset structure
@@ -1110,10 +1057,13 @@ func validateChecklist(checklist *Checklist, xmlContent, ruleID string, ruleInde
 
 	if err := checklist.validateConditionReferences(); err != nil {
 		result.IsValid = false
+		line := checklist.sourceLine
+		cause := fmt.Errorf("%w (rule %q, line %d)", err, ruleID, line)
 		result.Errors = append(result.Errors, ValidationError{
-			Line:    findElementInRule(xmlContent, ruleID, "<checklist", ruleIndex, 0),
-			Message: err.Error(),
+			Line:    line,
+			Message: cause.Error(),
 			Detail:  fmt.Sprintf("Rule ID: %s, Condition: %s", ruleID, checklist.Condition),
+			cause:   cause,
 		})
 	}
 }
@@ -1943,8 +1893,8 @@ func Verify(path string, raw string) error {
 
 	if valiRes != nil && len(valiRes.Errors) > 0 {
 		first := valiRes.Errors[0]
-		if first.Message == "XML parsing error" && first.Detail != "" {
-			return fmt.Errorf("%s: %s", first.Message, first.Detail)
+		if first.cause != nil {
+			return first.cause
 		}
 		return fmt.Errorf("%s", first.Message)
 	}
@@ -1989,6 +1939,12 @@ func Verify(path string, raw string) error {
 	}
 
 	return nil
+}
+
+// NewInvalidRuleset preserves rejected configuration for display and repair.
+// Runtime creation still rebuilds and validates the XML via NewFromExisting.
+func NewInvalidRuleset(path, raw, id string, err error) *Ruleset {
+	return &Ruleset{RulesetID: id, Path: path, RawConfig: raw, Status: common.StatusError, Err: err}
 }
 
 // NewRuleset creates a new resource from an XML file
@@ -3247,6 +3203,9 @@ func (cl *Checklist) compileCondition() error {
 	return nil
 }
 
+// ErrUnknownConditionReference cannot be resolved by retrying the same XML.
+var ErrUnknownConditionReference = errors.New("unknown checklist condition reference")
+
 func (cl *Checklist) validateConditionReferences() error {
 	if !cl.ConditionFlag {
 		return nil
@@ -3264,7 +3223,7 @@ func (cl *Checklist) validateConditionReferences() error {
 	}
 	for _, token := range cl.ConditionAST.Tokens {
 		if token.Type == Literal && !ids[token.Data] {
-			return fmt.Errorf("unknown checklist condition reference %q", token.Data)
+			return fmt.Errorf("%w %q", ErrUnknownConditionReference, token.Data)
 		}
 	}
 	return nil

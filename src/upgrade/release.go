@@ -191,7 +191,7 @@ func (s *source) latest(ctx context.Context, fresh bool) (release, error) {
 			}
 		}
 	}
-	ttl := 15 * time.Minute
+	ttl := 2 * time.Minute
 	if err != nil {
 		ttl = time.Minute
 		r = release{}

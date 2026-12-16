@@ -11,6 +11,7 @@ import (
 
 	"AgentSmith-HUB/common"
 	"AgentSmith-HUB/project"
+	"AgentSmith-HUB/rules_engine"
 )
 
 func recoveryFixture(t *testing.T) (*SyncListener, *fakeClusterRedis) {
@@ -260,5 +261,102 @@ func TestFollowerDeleteReplayPreservesRealStopFailure(t *testing.T) {
 	}
 	if _, ok := project.GetProject(busy.Id); ok || sl.GetCurrentVersion() != "sess.2" {
 		t.Fatal("delete did not converge")
+	}
+}
+
+// Use real start convergence without writing operation history to Redis.
+type unrecordedStartHandler struct{ fakeProjectCommandHandler }
+
+func (h *unrecordedStartHandler) ExecuteCommandWithOptions(id, action string, _ bool) error {
+	p, _ := project.GetProject(id)
+	return p.StartConverged()
+}
+
+const legacyUnknownReference = `<root type="DETECTION">
+<rule id="review">
+<checklist condition="container_privileged">
+<check id="wrong" type="EQU" field="status">ready</check>
+</checklist></rule></root>`
+
+func TestFollowerLegacyRulesetSnapshotAndCorrection(t *testing.T) {
+	sl, store := recoveryFixture(t)
+	t.Cleanup(project.SetProjectConfigStoreForTest(func(string, string) error { return nil }))
+	handler := &fakeProjectCommandHandler{}
+	globalProjectCmdHandler = handler
+	sl.currentVersion = 0
+	store.putInstruction(t, 1, "input", "demo", "add", testInputRaw)
+	store.putInstruction(t, 2, "output", "demo", "add", "type: print\n")
+	store.putInstruction(t, 3, "ruleset", "audit", "add", legacyUnknownReference)
+	store.putInstruction(t, 4, "project", "dependent", "add", "content: |\n  INPUT.demo -> RULESET.audit\n  RULESET.audit -> OUTPUT.demo\n")
+	store.putInstruction(t, 5, "project", "healthy", "add", testProjectRaw)
+	store.putInstruction(t, 6, "project", "healthy", "start", "")
+	if err := sl.SyncInstructions("sess.6"); err != nil {
+		t.Fatal(err)
+	}
+	rs, ok := project.GetRuleset("audit")
+	if !ok || rs.Status != common.StatusError || !errors.Is(rs.Err, rules_engine.ErrUnknownConditionReference) || rs.RawConfig != legacyUnknownReference {
+		t.Fatal("missing error placeholder")
+	}
+	if !strings.Contains(rs.Err.Error(), `"container_privileged" (rule "review", line 3)`) {
+		t.Fatalf("missing location: %v", rs.Err)
+	}
+	if raw, _ := common.GetRawConfig("ruleset", "audit"); raw != legacyUnknownReference {
+		t.Fatal("lost original XML")
+	}
+	if _, ok := project.GetProject("dependent"); !ok || !slices.Equal(handler.calls, []string{"start:healthy"}) {
+		t.Fatalf("unrelated start blocked or dependent project lost: %v", handler.calls)
+	}
+
+	// A requested start must fail closed, without acknowledging the cursor.
+	globalProjectCmdHandler = &unrecordedStartHandler{}
+	store.putInstruction(t, 7, "project", "dependent", "start", "")
+	if err := sl.SyncInstructions("sess.7"); !errors.Is(err, rules_engine.ErrUnknownConditionReference) || sl.GetCurrentVersion() != "sess.6" {
+		t.Fatalf("unexpected start outcome: %v, cursor %s", err, sl.GetCurrentVersion())
+	}
+	if p, _ := project.GetProject("dependent"); p.GetStatus() != common.StatusError {
+		t.Fatal("invalid ruleset was allowed to run")
+	}
+
+	sl.retryAt = time.Time{}
+	if err := sl.SyncInstructions("sess.7"); !errors.Is(err, errSyncBackoff) {
+		t.Fatalf("retried missing reference without a configuration change: %v", err)
+	}
+
+	// Repair on the leader must retry the pending command, not earlier successes.
+	globalProjectCmdHandler = handler
+	fixed := strings.Replace(legacyUnknownReference, "wrong", "container_privileged", 1)
+	store.putInstruction(t, 8, "ruleset", "audit", "push_change", fixed)
+	if err := sl.SyncInstructions("sess.8"); err != nil {
+		t.Fatal(err)
+	}
+	rs, ok = project.GetRuleset("audit")
+	if !ok || rs.Err != nil || rs.RawConfig != fixed || !slices.Equal(handler.calls, []string{"start:healthy", "start:dependent"}) || sl.GetCurrentVersion() != "sess.8" {
+		t.Fatalf("correction did not converge: %v", handler.calls)
+	}
+}
+
+func TestFollowerDoesNotRelaxLiveOrUnrelatedValidation(t *testing.T) {
+	for _, op := range []string{"add", "update", "local_push", "push_change"} {
+		t.Run(op, func(t *testing.T) {
+			sl, store := recoveryFixture(t)
+			fixed := strings.Replace(legacyUnknownReference, "wrong", "container_privileged", 1)
+			if err := sl.createComponentInstance("ruleset", "audit", fixed); err != nil {
+				t.Fatal(err)
+			}
+			before, _ := project.GetRuleset("audit")
+			store.putInstruction(t, 2, "ruleset", "audit", op, legacyUnknownReference)
+			if err := sl.SyncInstructions("sess.2"); !errors.Is(err, rules_engine.ErrUnknownConditionReference) {
+				t.Fatalf("unexpected result: %v", err)
+			}
+			if got, _ := project.GetRuleset("audit"); got != before || sl.GetCurrentVersion() != "sess.1" {
+				t.Fatal("replaced working ruleset or acknowledged failed update")
+			}
+		})
+	}
+	sl, store := recoveryFixture(t)
+	sl.currentVersion = 0
+	store.putInstruction(t, 1, "ruleset", "broken", "add", "<root>")
+	if err := sl.SyncInstructions("sess.1"); err == nil {
+		t.Fatal("accepted malformed XML")
 	}
 }

@@ -1620,6 +1620,14 @@ func (p *Project) HotReloadRuleset(rulesetID, triggeredBy string) (err error) {
 	defer common.ProjectOperationMu.Unlock()
 
 	if p.GetStatus() != common.StatusRunning {
+		// Restore a failed startup after its XML is repaired. Recheck both
+		// identity and intent under the lifecycle lock: refresh is asynchronous.
+		if p.GetStatus() == common.StatusError && errors.Is(p.GetError(), rules_engine.ErrUnknownConditionReference) &&
+			p.CheckExist("RULESET", rulesetID) {
+			if current, ok := GetProject(p.Id); ok && current == p && shouldRestartProjectForComponentChange(p.Id, p) {
+				return p.Start(false)
+			}
+		}
 		return nil
 	}
 	template, exists := GetRuleset(rulesetID)
@@ -1732,6 +1740,10 @@ func (p *Project) startWithRetry() error {
 		// Start(true) acquires ProjectOperationMu for the duration of the attempt only.
 		err := p.Start(true)
 		if err != nil {
+			// Retrying the same missing ID would delay unrelated projects by 35s.
+			if errors.Is(err, rules_engine.ErrUnknownConditionReference) {
+				return err
+			}
 			if attempt == maxRetries {
 				logger.Error("Failed to start project after all retry attempts", "project", p.Id, "final_error", err)
 				p.SetProjectStatus(common.StatusError, fmt.Errorf("failed to start project after %d attempts: %w", maxRetries+1, err))
@@ -2692,7 +2704,7 @@ func (p *Project) GetError() error {
 
 func (p *Project) SetProjectStatus(status common.Status, err error) {
 	p.statusMu.Lock()
-	if err != nil {
+	if err != nil || status == common.StatusRunning {
 		p.Err = err
 	}
 	p.Status = status

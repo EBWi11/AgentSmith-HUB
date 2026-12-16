@@ -1,3 +1,8 @@
+export function upgradePollDelay(state) {
+  if (state?.job?.status === 'running') return 2_000
+  return state?.pending ? 60_000 : 120_000
+}
+
 // Each segment has its own unit. Redis acknowledges verification and the
 // coordinator advances the node index only after restart and configuration sync.
 export function upgradeProgress(state) {

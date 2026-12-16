@@ -76,7 +76,7 @@ func ParseRuleset(rawRuleset []byte) (*Ruleset, error) {
 
 	for {
 		// Track current line before getting token
-		currentLine = decoder.line
+		currentLine, _ = decoder.InputPos()
 
 		token, err := decoder.Token()
 		if err == io.EOF {
@@ -145,6 +145,7 @@ func ParseRuleset(rawRuleset []byte) (*Ruleset, error) {
 				if currentRule != nil {
 					inChecklist = true
 					currentChecklist = &Checklist{
+						sourceLine: elementLine,
 						CheckNodes: []CheckNodes{},
 					}
 
@@ -454,7 +455,7 @@ func parseIterator(element xml.StartElement, decoder *XMLDecoder, elementLine in
 
 // parseIteratorChecklist parses a checklist element specifically within an iterator context
 func parseIteratorChecklist(element xml.StartElement, decoder *XMLDecoder, elementLine int) (Checklist, error) {
-	var checklist Checklist
+	checklist := Checklist{sourceLine: elementLine}
 
 	// Parse checklist attributes
 	for _, attr := range element.Attr {

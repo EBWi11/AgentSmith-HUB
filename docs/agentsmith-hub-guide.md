@@ -681,7 +681,7 @@ The default HUB image is `ghcr.io/ebwi11/agentsmith-hub:latest`. Set `HUB_IMAGE`
 
 #### Upgrading HUB from Overview
 
-On the leader, click the version indicator in **Overview** to upgrade all outdated online nodes together. HUB offers an update once both architectures' packages and SHA-256 files are uploaded. Each node downloads the package for its architecture. Checks are cached for 15 minutes, or one minute during publication. A **Latest** badge marks the current release. Only confirmation starts an upgrade. Overview reloads once when the rollout ends.
+On the leader, click the version indicator in **Overview** to upgrade all outdated online nodes together. HUB offers an update once both architectures' packages and SHA-256 files are uploaded. Each node downloads the package for its architecture. Overview checks every 2 minutes, and the backend caches results for 2 minutes. During publication, checks run every minute. During an upgrade, progress updates every 2 seconds. A **Latest** badge marks the current release. Only confirmation starts an upgrade. Overview reloads once when the rollout ends.
 
 HUB upgrades only to the latest release. Before and during an upgrade, **What's changed** lists every commit from the oldest online version through the target, including all intermediate releases, newest first. Click a short hash to open the commit or the version range to see the full comparison. Upgrades still work if the list is unavailable.
 
@@ -691,6 +691,8 @@ HUB upgrades only to the latest release. Before and during an upgrade, **What's 
 - The updater replaces only the executable, `lib/librure.so`, `web/` and `VERSION`. Configuration, credentials and startup scripts stay in place. Back up configuration first and avoid concurrent configuration changes.
 - If startup fails or the API cannot bind within 90 seconds, a temporary watchdog attempts to restore and restart the previous local version. A failure stops the rollout. Completed nodes keep their new versions. After power loss or termination of the entire process group, inspect `.hub-upgrade-*/previous/` for manual recovery.
 - **Operations History → HUB Upgrade** shows progress, node, job ID and errors. The leader also appends events to `logs/upgrades.jsonl`. No cron job is needed.
+
+If an older configuration reports `unknown checklist condition reference`, inspect the named rule on the leader. Each reference in `condition` must match a check or threshold ID in the same `<checklist>`, including case. Apply the correction and check project status on each node. If you see `Waiting for configuration sync`, restore sync before upgrading from Overview.
 
 ### 2.1 Temporary and Official Files
 

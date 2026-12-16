@@ -468,27 +468,23 @@ func loadLocalComponents() {
 	// rulesets
 	for _, f := range traverseComponents(path.Join(root, "ruleset"), ".xml") {
 		id := common.GetFileNameWithoutExt(f)
-		if content, err := os.ReadFile(f); err == nil {
-			// Update global config map
-			common.SetRawConfig("ruleset", id, string(content))
+		// Validate and publish the same snapshot even if a file changes during startup.
+		content, err := os.ReadFile(f)
+		if err != nil {
+			logger.Error("Failed to read ruleset", "file", f, "error", err)
+			project.SetRuleset(id, rules_engine.NewInvalidRuleset(f, "", id, err))
+			continue
 		}
-		if rs, err := rules_engine.NewRuleset(f, "", id); err != nil {
+		raw := string(content)
+		common.SetRawConfig("ruleset", id, raw)
+		rs, err := rules_engine.NewRuleset("", raw, id)
+		if err != nil {
 			logger.Error("Failed to load ruleset", "file", f, "error", err)
-			// Create an error placeholder ruleset to show in list
-			errorRuleset := &rules_engine.Ruleset{
-				RulesetID: id,
-				Path:      f,
-				Status:    common.StatusError,
-				Err:       err,
-			}
-			// Read raw config for display purposes
-			if content, readErr := os.ReadFile(f); readErr == nil {
-				errorRuleset.RawConfig = string(content)
-			}
-			project.SetRuleset(id, errorRuleset)
+			rs = rules_engine.NewInvalidRuleset(f, raw, id, err)
 		} else {
-			project.SetRuleset(id, rs)
+			rs.Path = f
 		}
+		project.SetRuleset(id, rs)
 	}
 	// Load ruleset .new files
 	for _, f := range traverseComponents(path.Join(root, "ruleset"), ".xml.new") {
