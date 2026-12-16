@@ -3,6 +3,7 @@ package common
 import (
 	"AgentSmith-HUB/logger"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"sync"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/bytedance/sonic"
 	"github.com/twmb/franz-go/pkg/kadm"
+	"github.com/twmb/franz-go/pkg/kerr"
 	"github.com/twmb/franz-go/pkg/kgo"
 	"github.com/twmb/franz-go/pkg/sasl"
 	"github.com/twmb/franz-go/pkg/sasl/plain"
@@ -119,6 +121,7 @@ func NewKafkaProducer(
 		kgo.SeedBrokers(brokers...),
 		kgo.DefaultProduceTopic(topic),
 		kgo.RecordPartitioner(kgo.RoundRobinPartitioner()),
+		kgo.MaxBufferedRecords(10_000), // Keep the pre-1.22 backpressure threshold.
 		kgo.ProducerBatchMaxBytes(1_000_000),
 		kgo.ProducerLinger(lingerDur),
 	}
@@ -224,8 +227,17 @@ func (p *KafkaProducer) run(client kafkaSink) {
 	}
 }
 
+// A replacement topic has a different identity. Never silently replay records
+// or carry offsets across the boundary.
+func kafkaTopicError(err error) error {
+	if errors.Is(err, kerr.UnknownTopicID) {
+		return fmt.Errorf("%w; if the topic was recreated, verify the new topic and restart the affected project", err)
+	}
+	return err
+}
+
 func (p *KafkaProducer) recordFailure(err error) {
-	logger.Error("[KafkaProducer] failed to send record", "topic", p.Topic, "error", err)
+	logger.Error("[KafkaProducer] failed to send record", "topic", p.Topic, "error", kafkaTopicError(err))
 	select {
 	case <-p.stopChan:
 		p.failed.Store(true)
@@ -332,21 +344,17 @@ func NewKafkaConsumer(brokers []string, group, topic string, compression KafkaCo
 		kgo.BlockRebalanceOnPoll(),
 	}
 
-	// Set offset reset strategy based on configuration
+	// Historically "none" inherited franz-go's earliest fallback. Preserve it
+	// explicitly now that the default reset policy is a time-based rewind.
+	offset := kgo.NewOffset().AtStart()
 	switch offsetReset {
 	case "latest":
-		opts = append(opts, kgo.ConsumeResetOffset(kgo.NewOffset().AtEnd()))
-	case "none":
-		// Don't set any reset offset - will fail if no committed offset exists
-		// This is useful for strict consumption requirements
-	case "earliest", "":
-		// Default to earliest to ensure no message loss
-		// This ensures that when no committed offset exists, start from the earliest available message
-		// When committed offset exists, continue from where it left off
-		opts = append(opts, kgo.ConsumeResetOffset(kgo.NewOffset().AtStart()))
+		offset = kgo.NewOffset().AtEnd()
+	case "", "earliest", "none":
 	default:
 		return nil, fmt.Errorf("invalid offset_reset value: %s (valid values: earliest, latest, none)", offsetReset)
 	}
+	opts = append(opts, kgo.ConsumeStartOffset(offset), kgo.ConsumeResetOffset(offset))
 
 	// Add performance optimizations
 	opts = append(opts,
@@ -448,7 +456,7 @@ func (c *KafkaConsumer) run(ctx context.Context, deliver func(context.Context, m
 
 func deliverKafkaFetches(ctx context.Context, fetches kgo.Fetches, deliver func(context.Context, map[string]interface{}) bool, commit func(context.Context) error) bool {
 	for _, fetchErr := range fetches.Errors() {
-		logger.Error("[KafkaConsumer] fetch error", "topic", fetchErr.Topic, "partition", fetchErr.Partition, "error", fetchErr.Err)
+		logger.Error("[KafkaConsumer] fetch error", "topic", fetchErr.Topic, "partition", fetchErr.Partition, "error", kafkaTopicError(fetchErr.Err))
 	}
 
 	records := fetches.RecordIter()
@@ -473,7 +481,7 @@ func deliverKafkaFetches(ctx context.Context, fetches kgo.Fetches, deliver func(
 	}
 	if hasRecords {
 		if err := commit(ctx); err != nil && ctx.Err() == nil {
-			logger.Error("[KafkaConsumer] failed to commit offsets", "error", err)
+			logger.Error("[KafkaConsumer] failed to commit offsets", "error", kafkaTopicError(err))
 		}
 	}
 	return true

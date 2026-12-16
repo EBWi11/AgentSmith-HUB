@@ -28,6 +28,7 @@ kafka:
     - "localhost:9093"
   topic: "security_events"
   group: "agentsmith_consumer"
+  offset_reset: "earliest"
   compression: "snappy"  # 可选：none, snappy, gzip
   balancer: "RangeAndCooperativeSticky" # 可选：消费者平衡策略（详见下方平衡器选项说明）
   # SASL 认证（可选）
@@ -43,6 +44,10 @@ kafka:
     cert_file: "/path/to/cert.pem"
     key_file: "/path/to/key.pem"
 ```
+
+消费者组优先从已提交的位点续读。没有已提交的位点时，`offset_reset` 默认为 `earliest`，从最早可用的消息开始。选择 `latest` 只接收新消息。为兼容旧配置，`none` 与 `earliest` 行为相同。
+
+如果删除并重建同名 Topic，支持 Topic ID 的集群可能返回 `UNKNOWN_TOPIC_ID`。确认新 Topic 和消费组位点后，重启受影响的项目以重新连接。检查输出日志，确认是否有发送失败的消息需要补发。
 
 ###### Kafka 消费者平衡器选项
 

@@ -67,7 +67,7 @@ kafka:
   # offset_reset controls where to start consuming when no committed offset exists
   # earliest: start from the beginning of the topic (default, recommended)
   # latest: start from the end of the topic (only new messages)
-  # none: fail if no committed offset exists
+  # none: legacy alias for earliest
   offset_reset: earliest
   # Uncomment below for SASL authentication
   # sasl:

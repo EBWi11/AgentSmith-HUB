@@ -28,6 +28,7 @@ kafka:
     - "localhost:9093"
   topic: "security_events"
   group: "agentsmith_consumer"
+  offset_reset: "earliest"
   compression: "snappy"  # Optional: none, snappy, gzip
   balancer: "RangeAndCooperativeSticky" # Optional: Consumer balancer strategy (see balancer options below)
   # SASL Authentication (optional)
@@ -43,6 +44,10 @@ kafka:
     cert_file: "/path/to/cert.pem"
     key_file: "/path/to/key.pem"
 ```
+
+Consumers resume from the group's committed offset when available. With no commit, `offset_reset` defaults to `earliest`, which reads from the first available record. Use `latest` for new records only. For compatibility, `none` behaves like `earliest`.
+
+Deleting and recreating a topic under the same name can cause `UNKNOWN_TOPIC_ID` on clusters that support topic IDs. Verify the new topic and group offsets, then restart the affected project to reconnect. Check the output logs for failed records that may need replay.
 
 ###### Kafka Consumer Balancer Options
 
