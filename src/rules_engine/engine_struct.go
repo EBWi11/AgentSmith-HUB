@@ -144,7 +144,8 @@ type Rule struct {
 
 	// writeExtraCap sizes the root clone so this rule's top-level writes and
 	// the hit markers fit without rehashing. Computed once at parse time.
-	writeExtraCap int
+	writeExtraCap       int
+	hasSharedThresholds bool
 }
 
 type Ruleset struct {
@@ -400,6 +401,7 @@ type PluginArg struct {
 // Threshold defines aggregation and counting logic for a rule.
 // It supports grouping by fields, time-based ranges, and different counting methods.
 type Threshold struct {
+	shared         bool                // referenced by more than one checklist in this rule
 	ID             string              `xml:"id,attr"` // ID for referencing in checklist conditions
 	group_by       string              // Field to group by; populated by the custom parser
 	GroupByList    map[string][]string // Parsed group by fields
@@ -3236,10 +3238,7 @@ func (cl *Checklist) compileCondition() error {
 // ErrUnknownConditionReference cannot be resolved by retrying the same XML.
 var ErrUnknownConditionReference = errors.New("unknown checklist condition reference")
 
-func (cl *Checklist) validateConditionReferences() error {
-	if !cl.ConditionFlag {
-		return nil
-	}
+func (cl *Checklist) conditionIDs() (map[string]bool, error) {
 	ids := make(map[string]bool, cl.nodeCount())
 	for _, node := range cl.CheckNodes {
 		ids[node.ID] = true
@@ -3253,9 +3252,20 @@ func (cl *Checklist) validateConditionReferences() error {
 	}
 	for _, iter := range cl.iterators {
 		if ids[iter.id] {
-			return fmt.Errorf("duplicate checklist condition ID %q", iter.id)
+			return nil, fmt.Errorf("duplicate checklist condition ID %q", iter.id)
 		}
 		ids[iter.id] = true
+	}
+	return ids, nil
+}
+
+func (cl *Checklist) validateConditionReferences() error {
+	if !cl.ConditionFlag {
+		return nil
+	}
+	ids, err := cl.conditionIDs()
+	if err != nil {
+		return err
 	}
 	for _, token := range cl.ConditionAST.Tokens {
 		if token.Type == Literal && !ids[token.Data] {

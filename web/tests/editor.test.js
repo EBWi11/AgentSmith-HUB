@@ -225,3 +225,11 @@ test('A rule checklist can reference a single-check iterator without leaking per
   assert.deepEqual(labels(xml('<root><rule><sequence><event><checklist condition="¦">' + items + '</checklist>')),
     ['direct', 'not'])
 })
+
+test('Rule checklist suggests only named sibling thresholds within its own rule', () => {
+  const rule = '<root><rule><threshold id="before"/><checklist condition="¦"><check id="local"/></checklist>' +
+    '<threshold/><threshold id="after"/><checklist><threshold id="nested"/></checklist>' +
+    '</rule><rule><threshold id="outside"/></rule></root>'
+  assert.deepEqual(labels(xml(rule)), ['local', 'before', 'after', 'not'])
+  assert.deepEqual(labels(xml('<root><rule><threshold id="before"/><iterator><checklist condition="¦"></checklist>')), ['not'])
+})

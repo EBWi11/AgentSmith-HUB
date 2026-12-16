@@ -692,7 +692,7 @@ HUB upgrades only to the latest release. Before and during an upgrade, **What's 
 - If startup fails or the API cannot bind within 90 seconds, a temporary watchdog attempts to restore and restart the previous local version. A failure stops the rollout. Completed nodes keep their new versions. After power loss or termination of the entire process group, inspect `.hub-upgrade-*/previous/` for manual recovery.
 - **Operations History → HUB Upgrade** shows progress, node, job ID and errors. The leader also appends events to `logs/upgrades.jsonl`. No cron job is needed.
 
-If an older configuration reports `unknown checklist condition reference`, inspect the named rule on the leader. IDs in `condition` are case-sensitive. They can refer to a check, a threshold, or a single-check iterator result in the same `<checklist>`. Apply the correction and check project status on each node. If you see `Waiting for configuration sync`, restore sync before upgrading from Overview.
+If an older configuration reports `unknown checklist condition reference`, inspect the named rule on the leader. IDs in `condition` are case-sensitive. They can refer to a check, a threshold, or a single-check iterator result in the same `<checklist>`, or a named threshold directly under the same rule. Apply the correction and check project status on each node. If you see `Waiting for configuration sync`, restore sync before upgrading from Overview.
 
 ### 2.1 Temporary and Official Files
 
@@ -1391,6 +1391,8 @@ Rule using conditional combinations:
 - `a or b or c`: Any condition satisfied
 - `(a or b) and not c`: a or b satisfied, and c not satisfied
 - `a and (b or (c and d))`: Complex nested conditions
+
+A rule-level `<threshold id="rapid_creation">` can appear before or after a checklist that uses `condition="excessive_permissions and rapid_creation"`. The first checklist to reference it counts the event. Other checklists reuse the result for that event. Unreferenced thresholds keep their original position as independent checks. Local IDs take precedence.
 
 **Example of using threshold in checklist:**
 ```xml

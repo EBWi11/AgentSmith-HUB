@@ -149,7 +149,7 @@ function conditionIds(text, parent, names, includeIterators) {
       if (includeIterators && depth === 0 && tag.name === 'iterator' && !tag.selfClosing) iteratorChildren = []
       if (depth === 1 && iteratorChildren) iteratorChildren.push(tag)
       if (depth === 0 && names.includes(tag.name)) {
-        if (tag.name === 'threshold') {
+        if (tag.name === 'threshold' && parent.name !== 'rule') {
           ids.push(tag.attrs.id || 'threshold_' + thresholds)
           thresholds++
         } else if (tag.attrs.id) ids.push(tag.attrs.id)
@@ -161,7 +161,14 @@ function conditionIds(text, parent, names, includeIterators) {
 }
 
 function conditionItems(context, range, kinds, parent, names, operators) {
-  const ids = conditionIds(context.text, parent, names, parent.name === 'checklist' && context.stack.at(-1)?.name === 'rule')
+  const owner = context.stack.at(-1)
+  const ruleChecklist = parent.name === 'checklist' && owner?.name === 'rule'
+  const ids = conditionIds(context.text, parent, names, ruleChecklist)
+  if (ruleChecklist) {
+    for (const id of conditionIds(context.text, owner, ['threshold'], false)) {
+      if (!ids.includes(id)) ids.push(id)
+    }
+  }
   const prefix = context.before.replace(/[\w-]*$/, '')
   const previous = prefix.trimEnd().match(/[\w-]+$/)?.[0].toLowerCase()
   const expectsOperator = /[\w)]\s*$/.test(prefix) && !operators.includes(previous)

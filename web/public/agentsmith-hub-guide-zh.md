@@ -691,7 +691,7 @@ UI、API 和 Kafka 默认只监听本机。通过 `HUB_HTTP_PORT`、`HUB_API_POR
 - 新程序启动失败或 90 秒内未绑定 API 时，临时守护进程尝试恢复本机旧文件并重启。任一节点失败即停止后续升级，已升级节点保留新版本。断电或进程被整体终止时需检查安装目录中的 `.hub-upgrade-*/previous/` 并手动恢复。
 - 在 **Operations History → HUB Upgrade** 查进度、节点、任务 ID 和失败原因。主节点另存 `logs/upgrades.jsonl`，无需 cron。
 
-升级旧版后若出现 `unknown checklist condition reference`，在主节点检查报错规则。`condition` 中的 ID 区分大小写，可以引用同一 `<checklist>` 的 check、threshold 或下文所述的单检查项 iterator 结果。修正后发布，核对各节点项目状态。若提示 `Waiting for configuration sync`，先恢复同步再从首页升级。
+升级旧版后若出现 `unknown checklist condition reference`，在主节点检查报错规则。`condition` 中的 ID 区分大小写，可以引用同一 `<checklist>` 的 check、threshold 或下文所述的单检查项 iterator 结果，也可以引用同一规则下具名的 threshold。修正后发布，核对各节点项目状态。若提示 `Waiting for configuration sync`，先恢复同步再从首页升级。
 
 ### 2.1 临时文件和正式文件
 
@@ -1384,6 +1384,8 @@ HUB 通过 Chat Completions 调用 GPT-6 Luna 时会发送 `reasoning_effort: no
 - `a or b or c`：任一条件满足；
 - `(a or b) and not c`：a或b满足，且c不满足；
 - `a and (b or (c and d))`：复杂嵌套条件。
+
+规则直属的 `<threshold id="rapid_creation">` 可以写在 `<checklist>` 前后，供 `condition="excessive_permissions and rapid_creation"` 引用。阈值在第一个引用它的 checklist 执行时计数，多个 checklist 共享同一事件的结果。未引用的阈值仍按原顺序独立判断。同名时优先使用 checklist 内的 ID。
 
 **在checklist中使用threshold的示例：**
 ```xml

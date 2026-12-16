@@ -346,6 +346,9 @@ func ParseRuleset(rawRuleset []byte) (*Ruleset, error) {
 
 			case "rule":
 				if currentRule != nil {
+					if err := currentRule.bindRuleThresholds(); err != nil {
+						return nil, err
+					}
 					currentRule.HitFields = collectHitFields(currentRule)
 					currentRule.writeExtraCap = ruleWriteExtraCapacity(currentRule)
 					ruleset.Rules = append(ruleset.Rules, *currentRule)
@@ -359,6 +362,58 @@ func ParseRuleset(rawRuleset []byte) (*Ruleset, error) {
 	// Initialize ruleset status to stopped
 	ruleset.Status = common.StatusStopped
 	return &ruleset, nil
+}
+
+// Resolve sibling thresholds after the whole rule is parsed so declaration
+// order does not matter. Local IDs take precedence over rule-level IDs.
+func (rule *Rule) bindRuleThresholds() error {
+	if len(rule.ThresholdMap) == 0 || len(rule.ChecklistMap) == 0 {
+		return nil
+	}
+	refs := make(map[string][]int)
+	for op, cl := range rule.ChecklistMap {
+		if cl.ConditionAST == nil {
+			continue
+		}
+		local, err := cl.conditionIDs()
+		if err != nil {
+			return fmt.Errorf("rule %q, line %d: %w", rule.ID, cl.sourceLine, err)
+		}
+		for id := range cl.ConditionAST.AllLiteral {
+			if !local[id] {
+				refs[id] = append(refs[id], op)
+			}
+		}
+	}
+	// A bound threshold is evaluated by its checklist, never again as
+	// a mandatory standalone step. Keep all other operations in order.
+	for _, op := range *rule.Queue {
+		if op.Type != T_Threshold {
+			continue
+		}
+		th := rule.ThresholdMap[op.ID]
+		targets, referenced := refs[th.ID]
+		if !referenced {
+			continue
+		}
+		if len(targets) == 0 {
+			return fmt.Errorf("rule %q: ambiguous threshold ID %q", rule.ID, th.ID)
+		}
+		th.shared = len(targets) > 1
+		rule.hasSharedThresholds = rule.hasSharedThresholds || th.shared
+		for _, target := range targets {
+			cl := rule.ChecklistMap[target]
+			cl.ThresholdNodes = append(cl.ThresholdNodes, th)
+			rule.ChecklistMap[target] = cl
+		}
+		refs[th.ID] = nil
+		delete(rule.ThresholdMap, op.ID)
+	}
+	*rule.Queue = slices.DeleteFunc(*rule.Queue, func(op EngineOperator) bool {
+		_, keep := rule.ThresholdMap[op.ID]
+		return op.Type == T_Threshold && !keep
+	})
+	return nil
 }
 
 func parseIterator(element xml.StartElement, decoder *XMLDecoder, elementLine int) (Iterator, error) {

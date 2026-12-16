@@ -954,12 +954,17 @@ func (r *Ruleset) executeRuleOperations(rule *Rule, data map[string]interface{},
 		// A mask-only transformation must not make an EXCLUDE rule drop the event.
 		ruleResult = len(rule.CheckMap)+len(rule.ChecklistMap)+len(rule.ThresholdMap)+len(rule.IteratorMap)+len(rule.SequenceMap) != 0
 	}
+	// A shared threshold increments only once per event and rule.
+	var sharedThresholds map[string]bool
+	if rule.hasSharedThresholds {
+		sharedThresholds = make(map[string]bool)
+	}
 	// Execute operations in the exact order specified by the Queue
 	for _, op := range *rule.Queue {
 		var modifiedRes map[string]interface{}
 		switch op.Type {
 		case T_CheckList:
-			checkResult := r.executeCheckList(rule, op.ID, data, ruleCache)
+			checkResult := r.executeCheckList(rule, op.ID, data, ruleCache, sharedThresholds)
 			if !checkResult {
 				ruleResult = false
 				// For detection rules, if check fails, stop execution
@@ -1040,7 +1045,7 @@ func (r *Ruleset) executeRuleOperations(rule *Rule, data map[string]interface{},
 }
 
 // executeCheckList executes a checklist operation
-func (r *Ruleset) executeCheckList(rule *Rule, operationID int, data map[string]interface{}, ruleCache map[string]common.CheckCoreCache) bool {
+func (r *Ruleset) executeCheckList(rule *Rule, operationID int, data map[string]interface{}, ruleCache map[string]common.CheckCoreCache, sharedThresholds map[string]bool) bool {
 	checklist, exists := rule.ChecklistMap[operationID]
 	if !exists {
 		return true
@@ -1088,7 +1093,13 @@ func (r *Ruleset) executeCheckList(rule *Rule, operationID int, data map[string]
 			thresholdID = fmt.Sprintf("threshold_%d", i)
 		}
 
-		thresholdResult := r.executeThresholdNode(threshold, rule.ID, data, ruleCache)
+		thresholdResult, cached := sharedThresholds[thresholdID]
+		if !threshold.shared || !cached {
+			thresholdResult = r.executeThresholdNode(threshold, rule.ID, data, ruleCache)
+			if threshold.shared {
+				sharedThresholds[thresholdID] = thresholdResult
+			}
+		}
 
 		switch {
 		case conditionValues != nil:
@@ -2405,7 +2416,7 @@ func (r *Ruleset) executeIterator(rule *Rule, operationID int, data map[string]i
 				}
 
 				// Use iteration context so inner checks/thresholds evaluate against iterator variable only
-				checklistResult := r.executeCheckList(tempRule, 1, iterationContext, itemCache)
+				checklistResult := r.executeCheckList(tempRule, 1, iterationContext, itemCache, nil)
 				if !checklistResult {
 					itemResult = false
 					break

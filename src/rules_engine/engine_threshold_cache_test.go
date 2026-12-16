@@ -521,3 +521,54 @@ func TestThreshold_SUM_Concurrent(t *testing.T) {
 	wg.Wait()
 	// No race or panic = pass
 }
+
+func TestRuleThresholdChecklist(t *testing.T) {
+	const threshold = `<threshold id="rapid_creation" group_by="actor" range="60s" local_cache="true">2</threshold>`
+	const checklist = `<checklist condition="excessive_permissions %s rapid_creation">
+		<check id="excessive_permissions" type="EQU" field="excessive">true</check>
+	</checklist>`
+	for _, tc := range []struct {
+		name, body string
+		want       []int
+	}{
+		{"forward", fmt.Sprintf(checklist, "and") + threshold, []int{0, 0, 1}},
+		{"backward", threshold + fmt.Sprintf(checklist, "and"), []int{0, 0, 1}},
+		{"or", threshold + fmt.Sprintf(checklist, "or"), []int{1, 0, 1, 0}},
+		{"shared", fmt.Sprintf(checklist, "or") + threshold + `<checklist condition="rapid_creation or rapid_creation"/>`, []int{0, 0, 1}},
+		{"local wins", `<checklist condition="rapid_creation"><check id="rapid_creation" type="EQU" field="excessive">true</check></checklist>` + threshold, []int{0, 0, 0}},
+		{"standalone", `<checklist condition="excessive_permissions"><check id="excessive_permissions" type="EQU" field="excessive">true</check></checklist>` + threshold, []int{0, 0, 0}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := `<root type="DETECTION"><rule id="COMP-003">` + tc.body + `</rule></root>`
+			if err := Verify("", raw); err != nil {
+				t.Fatal(err)
+			}
+			rs := buildThresholdRuleset(t, raw)
+			for i, want := range tc.want {
+				excessive := i == 0 || (i == 2 && tc.name != "or")
+				hits := rs.EngineCheck(map[string]any{"actor": "alice", "excessive": excessive})
+				if len(hits) != want {
+					t.Fatalf("event %d: got %d hits, want %d", i+1, len(hits), want)
+				}
+			}
+			if got := rs.EngineCheck(map[string]any{"actor": "bob", "excessive": false}); len(got) != 0 {
+				t.Fatal("counter leaked across actors")
+			}
+		})
+	}
+}
+
+func TestRuleThresholdScope(t *testing.T) {
+	const th = `<threshold id="rate" group_by="actor" range="60s" local_cache="true">1</threshold>`
+	const cl = `<checklist condition="ok or rate"><check id="ok" type="EQU" field="ok">true</check></checklist>`
+	for _, body := range []string{
+		cl + th + th,
+		cl + `</rule><rule id="other">` + th,
+		cl + `<checklist>` + th + `</checklist>`,
+		`<iterator type="ANY" field="items" variable="it">` + cl + `</iterator>` + th,
+	} {
+		if err := Verify("", `<root type="DETECTION"><rule id="r">`+body+`</rule></root>`); err == nil {
+			t.Fatalf("accepted ambiguous or out-of-scope threshold: %s", body)
+		}
+	}
+}
