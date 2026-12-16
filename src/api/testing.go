@@ -5,6 +5,7 @@ import (
 	"AgentSmith-HUB/common"
 	"AgentSmith-HUB/input"
 	"AgentSmith-HUB/local_plugin"
+	"AgentSmith-HUB/local_plugin/add_rule"
 	"AgentSmith-HUB/logger"
 	"AgentSmith-HUB/output"
 	"AgentSmith-HUB/plugin"
@@ -448,6 +449,11 @@ func testPlugin(c echo.Context) error {
 			}
 		} else if f, ok := local_plugin.LocalPluginInterfaceAndBoolRes[id]; ok {
 			// It's an interface result plugin
+			if id == "addRule" {
+				f = func(args ...any) (any, bool, error) {
+					return add_rule.EvalContext(add_rule.WithCaller(c.Request().Context(), add_rule.Caller{Preview: true}), args...)
+				}
+			}
 			interfaceResult, boolResult, err := f(args...)
 			result = map[string]interface{}{
 				"result":  interfaceResult,

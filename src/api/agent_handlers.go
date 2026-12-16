@@ -30,6 +30,7 @@ skills: []
 
 tools: []
 
+# Use at least 2 turns with tools or skills. The last turn is for the final JSON.
 max_rounds: 1
 timeout: 30s
 concurrency: 1

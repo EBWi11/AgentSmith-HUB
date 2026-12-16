@@ -3,6 +3,7 @@ package threatbook
 import (
 	"AgentSmith-HUB/common"
 	"AgentSmith-HUB/logger"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -267,7 +268,7 @@ func buildAPIURL(queryValue, queryType string) string {
 }
 
 // queryThreatBookAPIWithKey queries the ThreatBook API
-func queryThreatBookAPIWithKey(queryValue, queryType, apiKey string) (*ThreatBookResult, error) {
+func queryThreatBookAPIWithKey(ctx context.Context, queryValue, queryType, apiKey string) (*ThreatBookResult, error) {
 	// Use provided API key, fallback to environment variable
 	if apiKey == "" {
 		apiKey = getThreatBookAPIKey()
@@ -302,7 +303,7 @@ func queryThreatBookAPIWithKey(queryValue, queryType, apiKey string) (*ThreatBoo
 	data.Set("resource", queryValue)
 
 	// Create request
-	req, err := http.NewRequest("POST", apiURL, strings.NewReader(data.Encode()))
+	req, err := http.NewRequestWithContext(ctx, "POST", apiURL, strings.NewReader(data.Encode()))
 	if err != nil {
 		return nil, fmt.Errorf("failed to create request: %w", err)
 	}
@@ -406,6 +407,10 @@ func queryThreatBookAPIWithKey(queryValue, queryType, apiKey string) (*ThreatBoo
 // Args: queryValue string, queryType string, apiKey string (optional)
 // Returns: ThreatBookResult object with threat intelligence information
 func Eval(args ...interface{}) (interface{}, bool, error) {
+	return EvalContext(context.Background(), args...)
+}
+
+func EvalContext(ctx context.Context, args ...interface{}) (interface{}, bool, error) {
 	if len(args) < 2 || len(args) > 3 {
 		return nil, false, fmt.Errorf("threatBook requires 2-3 arguments: queryValue string, queryType string, apiKey string (optional)")
 	}
@@ -465,7 +470,7 @@ func Eval(args ...interface{}) (interface{}, bool, error) {
 	}
 
 	// Query ThreatBook API
-	result, err := queryThreatBookAPIWithKey(queryValue, queryType, apiKey)
+	result, err := queryThreatBookAPIWithKey(ctx, queryValue, queryType, apiKey)
 	if err != nil {
 		return &ThreatBookResult{
 			QueryValue: queryValue,

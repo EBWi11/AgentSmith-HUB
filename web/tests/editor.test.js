@@ -25,6 +25,7 @@ const catalog = type => ({
   outputs: [{ id: 'archive' }],
   plugins,
   skills: [{ id: 'triage' }],
+  rulesets: [{ id: 'review' }, { id: 'draft', type: 'new' }],
 })[type] || []
 
 function fixture(marked) {
@@ -190,4 +191,25 @@ test('smart indentation preserves XML scalar content, YAML prompts and Go raw st
   const goSource = 'package plugin\nfunc f() {\n a := `{\n literal\n }`\n  if true {\n x()\n}\n}'
   assert.equal(formatDocumentIndentation('go', goSource, '  '),
     'package plugin\nfunc f() {\n  a := `{\n literal\n }`\n  if true {\n    x()\n  }\n}')
+})
+
+test('Agent limits, read-only plugins and nested output schema', () => {
+  const root = yaml('¦', 'agent')
+  for (const key of ['writable_rulesets', 'allow_auto_apply', 'force_final', 'tool_timeout', 'tool_concurrency', 'read_only_tools', 'max_retries',
+    'max_context_bytes', 'max_total_tokens', 'max_tool_result_bytes', 'output_schema']) {
+    assert(named(root, key)?.documentation, key)
+  }
+  assert.deepEqual(labels(yaml('writable_rulesets: [¦]', 'agent')), ['review'])
+  assert.deepEqual(labels(yaml('allow_auto_apply: ¦', 'agent')), ['true', 'false'])
+  assert.deepEqual(labels(yaml('force_final: ¦', 'agent')), ['true', 'false'])
+  assert.deepEqual(labels(yaml('max_retries: ¦', 'agent')), ['1', '0', '2', '3'])
+  const { model, position } = fixture('read_only_tools: [¦]')
+  const choices = componentYamlSuggestions(model, position, 'agent',
+    () => [...plugins, { id: 'addRule' }, { id: 'suppressOnce' }, { id: 'suppress' }], languages)
+  assert.deepEqual(labels(choices), ['matchText', 'lookup'])
+  const schema = 'output_schema:\n  '
+  assert.deepEqual(labels(yaml(schema + 'type: ¦', 'agent')), ['object'])
+  assert(!named(yaml(schema + '¦', 'agent'), 'tools'))
+  assert(named(yaml(schema + 'properties:\n    score:\n      type: ¦', 'agent'), 'integer'))
+  assert(named(yaml(schema + 'properties:\n    tags:\n      items:\n        ¦', 'agent'), 'type'))
 })

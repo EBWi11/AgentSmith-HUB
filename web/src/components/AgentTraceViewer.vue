@@ -9,6 +9,7 @@
     </div>
 
     <template v-else>
+      <p v-if="usageSummary" class="mb-2 text-xs text-slate-600 tabular-nums">{{ usageSummary }}</p>
       <div class="space-y-3">
         <div
           v-for="(step, i) in steps"
@@ -60,7 +61,15 @@
               <span v-if="stepKind(step) === 'llm' && step.output_tool_calls?.length" class="text-xs text-gray-500">
                 {{ step.output_tool_calls.length }} planned tool(s)
               </span>
-              <span v-if="step.error" class="workspace-badge" data-tone="error">Failed</span>
+              <span v-if="step.usage" class="text-xs text-slate-600 tabular-nums">{{ formatUsage(step.usage) }}</span>
+              <span v-if="step.retries" class="text-xs text-amber-700">Retries {{ step.retries }}</span>
+              <span v-if="step.final_reason" class="workspace-badge">Final · {{ step.final_reason.replaceAll('_', ' ') }}</span>
+              <span v-if="step.compacted" class="workspace-badge">Context shortened</span>
+              <span v-if="step.reused" class="workspace-badge">Reused</span>
+              <span v-if="step.truncated" class="workspace-badge">Truncated</span>
+              <span v-if="step.skipped" class="workspace-badge">Skipped</span>
+              <span v-if="step.timed_out" class="workspace-badge" data-tone="error">Timed out</span>
+              <span v-else-if="step.error && !step.skipped" class="workspace-badge" data-tone="error">Failed</span>
             </summary>
 
             <div class="px-3 py-3 space-y-3 border-l-4 border-gray-300 ml-3 mr-2 mb-2 bg-gray-50/60 rounded-r-md">
@@ -210,6 +219,7 @@
 
 <script setup>
 import { computed } from 'vue'
+import { formatUsage, summarizeUsage } from '../utils/agentUsage.js'
 import LogPayload from './LogPayload.vue'
 
 const props = defineProps({
@@ -236,6 +246,8 @@ const steps = computed(() => {
     return []
   }
 })
+
+const usageSummary = computed(() => summarizeUsage(steps.value))
 
 const rawTrace = computed(() => {
   if (typeof props.trace !== 'string') return ''
@@ -331,10 +343,10 @@ function buildLlmInputMeta(step, stepIndex, allSteps) {
   }
 
   const prefixLen = llmInputCommonPrefixLen(prev, curr)
-  if (prefixLen === 0) {
+  if (step.compacted || prefixLen === 0) {
     return {
       mode: 'mismatch',
-      hint:
+      hint: step.compacted ? 'Older turns were removed to fit the context limit.' :
         'Could not align this input with the previous LLM step (prefix mismatch). Showing the full message list.',
       showDeltaBlock: true,
       delta: curr,

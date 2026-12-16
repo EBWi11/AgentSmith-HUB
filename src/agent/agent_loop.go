@@ -2,9 +2,11 @@ package agent
 
 import (
 	"AgentSmith-HUB/common"
+	"AgentSmith-HUB/local_plugin/add_rule"
 	"AgentSmith-HUB/logger"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"sync/atomic"
@@ -12,8 +14,8 @@ import (
 )
 
 // AgentTraceStep is one row in the persisted agent trace (Agent Logs / test API).
-// type "llm" = one chat completion request/response (full input messages + model output).
-// type "tool" = one executed tool with arguments and result string.
+// type "llm" = one model turn (request messages only for standalone tests).
+// type "tool" = one requested tool, including skipped or reused calls.
 type AgentTraceStep struct {
 	Type       string   `json:"type"` // "llm" | "tool"
 	Round      int      `json:"round"`
@@ -21,6 +23,10 @@ type AgentTraceStep struct {
 	DurationMS *float64 `json:"duration_ms,omitempty"`
 
 	// --- type == "llm" ---
+	Usage            *TokenUsage         `json:"usage,omitempty"`
+	Retries          int                 `json:"retries,omitempty"`
+	FinalReason      string              `json:"final_reason,omitempty"`
+	Compacted        bool                `json:"compacted,omitempty"`
 	Model            string              `json:"model,omitempty"`
 	InputMessages    []Message           `json:"input_messages,omitempty"`
 	OutputContent    string              `json:"output_content,omitempty"`
@@ -30,6 +36,10 @@ type AgentTraceStep struct {
 	Error            string              `json:"error,omitempty"`
 
 	// --- type == "tool" ---
+	Reused     bool   `json:"reused,omitempty"`
+	Skipped    bool   `json:"skipped,omitempty"`
+	Truncated  bool   `json:"truncated,omitempty"`
+	TimedOut   bool   `json:"timed_out,omitempty"`
 	ToolCallID string `json:"tool_call_id,omitempty"`
 	ToolKind   string `json:"tool_kind,omitempty"` // "skill" | "plugin" | "tool"
 	ToolName   string `json:"tool_name,omitempty"`
@@ -99,6 +109,7 @@ func newLLMTraceStep(round int, model string, input []Message, resp *ChatResult,
 	if resp == nil {
 		return step
 	}
+	step.Usage = resp.Usage
 	step.OutputContent = resp.Content
 	step.ReasoningContent = resp.ReasoningContent
 	step.ThinkingBlocks = resp.ThinkingBlocks
@@ -137,6 +148,7 @@ func (a *Agent) start(testing bool) error {
 	a.Err = nil
 	a.SetStatus(common.StatusStarting, nil)
 
+	a.testing = testing
 	a.stopChan = make(chan struct{})
 	stop := a.stopChan
 	if !testing {
@@ -399,66 +411,171 @@ func (a *Agent) processMessageWithTraceContext(parentCtx context.Context, msg ma
 	default:
 	}
 
+	cfg := a.Config
+	system := a.buildEffectiveSystemPrompt()
+	if cfg.OutputSchema != nil {
+		schema, _ := json.Marshal(cfg.OutputSchema)
+		system += "\nReturn one JSON object matching this schema: " + string(schema)
+	}
 	conversation := []Message{
-		{Role: "system", Content: a.buildEffectiveSystemPrompt()},
+		{Role: "system", Content: system},
 		{Role: "user", Content: formatMessageAsJSON(msg)},
 	}
-	toolDefs := a.buildAllToolDefinitions()
-	trace = make([]AgentTraceStep, 0)
-	model := strings.TrimSpace(a.Config.Model)
-
-	for round := 0; round < a.Config.MaxRounds; round++ {
+	defs := a.buildAllToolDefinitions()
+	var run *toolRun
+	if len(defs) != 0 {
+		ctx = add_rule.WithCaller(ctx, add_rule.Caller{
+			Agent: a.Id, Project: a.ProjectID, RunID: runID,
+			Preview: runID == "" || a.testing || a.testPipeline != nil,
+		})
+		run = a.newToolRun(runID, defs)
+	}
+	model := effectiveModel(cfg.Model)
+	used := 0
+	finalReason := ""
+	instruction := finalInstruction
+	fail := func(err string) (map[string]any, []AgentTraceStep) { return a.attachLlmError(msg, err), trace }
+	for round := 1; round <= cfg.MaxRounds; round++ {
 		if ctx.Err() != nil {
-			return a.attachLlmError(msg, fmt.Sprintf("agent timeout after %s", a.Config.Timeout)), trace
+			return fail(a.contextError(ctx))
 		}
-
-		inputSnap := cloneMessagesForTrace(conversation)
-		callStart := time.Now()
-		resp, err := callChatWithTools(
-			a.Config.Model, conversation, toolDefs,
-			a.Config.MaxTokens, a.Config.Temperature, a.Config.TokenLimitParam,
-			a.Config.ReasoningMode, a.Config.ReasoningBudgetTokens, ctx,
-		)
-		step := newLLMTraceStep(round+1, model, inputSnap, resp, err)
-		step.DurationMS = traceDurationMS(callStart)
-		trace = append(trace, step)
+		if finalReason == "" && round == cfg.MaxRounds && len(defs) > 0 && cfg.ForceFinal != nil && *cfg.ForceFinal {
+			finalReason = "round_limit"
+		}
+		tools := defs
+		if finalReason != "" {
+			tools = nil
+			conversation = append(conversation, Message{Role: "user", Content: instruction})
+		}
+		limit := cfg.MaxTokens
+		if cfg.MaxTotalTokens > 0 {
+			limit = min(limit, cfg.MaxTotalTokens-used)
+		}
+		var compacted bool
+		conversation, compacted, err = limitConversation(conversation, cfg.MaxContextBytes)
 		if err != nil {
-			return a.attachLlmError(msg, fmt.Sprintf("agent LLM call failed: %v", err)), trace
+			return fail(err.Error())
 		}
-
-		if len(resp.ToolCalls) > 0 {
-			conversation = append(conversation, resp.AssistantMessage())
-			for _, call := range resp.ToolCalls {
-				toolStart := time.Now()
-				toolResult, toolErr := a.executeFunctionCall(call, runID)
-				conversation = append(conversation, ToolResultMessage(call.ID, toolResult))
-				step := AgentTraceStep{
-					Type:       "tool",
-					Round:      round + 1,
-					At:         time.Now().UTC().Format(time.RFC3339Nano),
-					ToolCallID: call.ID,
-					ToolKind:   toolKindFromName(call.Function.Name),
-					ToolName:   call.Function.Name,
-					Arguments:  call.Function.Arguments,
-					Result:     toolResult,
-					DurationMS: traceDurationMS(toolStart),
-				}
-				if toolErr != nil {
-					step.Error = toolErr.Error()
-				}
-				trace = append(trace, step)
+		// Live tests expose request messages. Pipeline logs omit these snapshots.
+		var snap []Message
+		if runID == "" {
+			snap = cloneMessagesForTrace(conversation)
+		}
+		start := time.Now()
+		resp, retries, callErr := cfg.chat(ctx, conversation, tools, limit)
+		step := newLLMTraceStep(round, model, snap, resp, callErr)
+		step.DurationMS = traceDurationMS(start)
+		step.Retries, step.FinalReason, step.Compacted = retries, finalReason, compacted
+		trace = append(trace, step)
+		if ctx.Err() != nil {
+			return fail(a.contextError(ctx))
+		}
+		if callErr != nil {
+			return fail("agent LLM call failed: " + callErr.Error())
+		}
+		if cfg.MaxTotalTokens > 0 {
+			if resp.Usage == nil || resp.Usage.Total <= 0 {
+				return fail("max_total_tokens requires provider usage")
 			}
+			if resp.Usage.Total > cfg.MaxTotalTokens-used {
+				return fail("agent token budget exceeded")
+			}
+			used += resp.Usage.Total
+		}
+		if len(resp.ToolCalls) == 0 {
+			output, parseErr := a.validateOutput(resp.Content)
+			if parseErr == nil {
+				return a.attachLlmOutput(msg, output), trace
+			}
+			trace[len(trace)-1].Error = parseErr.Error()
+			if round == cfg.MaxRounds || finalReason == "output_repair" {
+				return fail(parseErr.Error())
+			}
+			if cfg.MaxTotalTokens > 0 && used >= cfg.MaxTotalTokens {
+				return fail("agent token budget exhausted")
+			}
+			// Correct the response once, with no tools and within the existing deadline.
+			conversation = append(conversation, resp.AssistantMessage())
+			instruction = "Correct your previous response. " + truncateText(parseErr.Error(), 1024) + "\n" + finalInstruction
+			finalReason = "output_repair"
 			continue
 		}
-
-		output := parseOutputMessage(resp.Content)
-		if output != nil {
-			return a.attachLlmOutput(msg, output), trace
+		if len(tools) == 0 {
+			trace[len(trace)-1].Error = "agent requested tools in a tool-free round"
+			return fail(trace[len(trace)-1].Error)
 		}
-		return a.attachLlmError(msg, "agent LLM response could not be parsed as JSON"), trace
+		if cfg.MaxTotalTokens > 0 && used >= cfg.MaxTotalTokens {
+			return fail("agent token budget exhausted")
+		}
+		results, reason := run.execute(ctx, round, resp.ToolCalls)
+		trace = append(trace, results...)
+		if ctx.Err() != nil {
+			return fail(a.contextError(ctx))
+		}
+		conversation = append(conversation, resp.AssistantMessage())
+		for _, result := range results {
+			conversation = append(conversation, ToolResultMessage(result.ToolCallID, result.Result))
+		}
+		finalReason = reason
 	}
+	return fail("agent max ReAct rounds exceeded")
+}
 
-	return a.attachLlmError(msg, "agent max ReAct rounds exceeded"), trace
+const finalInstruction = "Finish now using the available evidence. Return only the requested JSON object. Do not call tools. Report uncertainty and never claim an action succeeded without confirmation."
+
+func (a *Agent) contextError(ctx context.Context) string {
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return "agent canceled"
+	}
+	return "agent timeout after " + a.Config.Timeout
+}
+
+func (a *Agent) validateOutput(content string) (map[string]any, error) {
+	var output map[string]any
+	if a.outputSchema == nil {
+		output = parseOutputMessage(content)
+	} else {
+		if err := json.Unmarshal([]byte(content), &output); err != nil {
+			return nil, fmt.Errorf("expected one JSON object: %w", err)
+		}
+		if err := a.outputSchema.Validate(output); err != nil {
+			return nil, fmt.Errorf("output_schema: %w", err)
+		}
+	}
+	if output == nil {
+		return nil, errors.New("agent LLM response could not be parsed as JSON")
+	}
+	return output, nil
+}
+
+// Keep the system prompt, inbound event and latest exchange. Older exchanges
+// are removed as complete groups so tool_call_ids always have matching replies.
+func limitConversation(messages []Message, limit int) ([]Message, bool, error) {
+	if limit == 0 {
+		return messages, false, nil
+	}
+	raw, err := json.Marshal(messages)
+	if err != nil {
+		return nil, false, err
+	}
+	if len(raw) <= limit {
+		return messages, false, nil
+	}
+	for len(messages) > 2 && messages[2].Role == "assistant" {
+		end := 3
+		for end < len(messages) && messages[end].Role != "assistant" {
+			end++
+		}
+		if end == len(messages) {
+			break
+		}
+		messages = append(messages[:2], messages[end:]...)
+		raw, _ = json.Marshal(messages)
+		if len(raw) <= limit {
+			return messages, true, nil
+		}
+	}
+	return nil, false, errors.New("agent max_context_bytes exceeded by required messages")
 }
 
 func traceDurationMS(start time.Time) *float64 {
@@ -544,42 +661,13 @@ func parseOutputMessage(content string) map[string]interface{} {
 // extractJSON tries to extract a JSON object or array from LLM output
 // that may contain markdown fences or extra text.
 func extractJSON(s string) string {
-	start := -1
-	for i, c := range s {
-		if c == '{' || c == '[' {
-			start = i
-			break
-		}
-	}
+	start := strings.IndexAny(s, "{[")
 	if start == -1 {
 		return s
 	}
-
-	openChar := rune(s[start])
-	var closeChar rune
-	if openChar == '[' {
-		closeChar = ']'
-	} else {
-		closeChar = '}'
+	var raw json.RawMessage
+	if err := json.NewDecoder(strings.NewReader(s[start:])).Decode(&raw); err != nil {
+		return s
 	}
-
-	depth := 0
-	end := -1
-	for i := start; i < len(s); i++ {
-		ch := rune(s[i])
-		if ch == openChar {
-			depth++
-		} else if ch == closeChar {
-			depth--
-			if depth == 0 {
-				end = i + 1
-				break
-			}
-		}
-	}
-
-	if end > start {
-		return s[start:end]
-	}
-	return s
+	return string(raw)
 }

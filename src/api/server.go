@@ -60,6 +60,7 @@ func ServerStart(listener string) error {
 
 	// Create authenticated group for management endpoints
 	auth := e.Group("", buildAuthMiddleware(""))
+	e.POST(ruleWriterPath, receiveRule) // dedicated rule-writer credential only
 
 	registerSharedReadRoutes(auth)
 

@@ -1105,6 +1105,9 @@ func createComponent(componentType string, c echo.Context) error {
 }
 
 func createRuleset(c echo.Context) error {
+	rulesetWrites.Lock()
+	defer rulesetWrites.Unlock()
+
 	return createComponent("ruleset", c)
 }
 
@@ -1311,6 +1314,9 @@ func deleteComponent(componentType string, c echo.Context) error {
 }
 
 func deleteRuleset(c echo.Context) error {
+	rulesetWrites.Lock()
+	defer rulesetWrites.Unlock()
+
 	return deleteComponent("ruleset", c)
 }
 
@@ -1339,6 +1345,9 @@ func deletePlugin(c echo.Context) error {
 }
 
 func updateRuleset(c echo.Context) error {
+	rulesetWrites.Lock()
+	defer rulesetWrites.Unlock()
+
 	return updateComponent("ruleset", c)
 }
 
@@ -1803,6 +1812,9 @@ func cancelProjectUpgrade(c echo.Context) error {
 }
 
 func cancelRulesetUpgrade(c echo.Context) error {
+	rulesetWrites.Lock()
+	defer rulesetWrites.Unlock()
+
 	id := c.Param("id")
 
 	// Lock for memory operations
@@ -2555,6 +2567,9 @@ func searchInContent(content, query string) []ContentMatch {
 
 // deleteRulesetRule deletes a specific rule from a ruleset
 func deleteRulesetRule(c echo.Context) error {
+	rulesetWrites.Lock()
+	defer rulesetWrites.Unlock()
+
 	rulesetId := c.Param("id")
 	ruleId := c.Param("ruleId")
 
@@ -2640,6 +2655,9 @@ func deleteRulesetRule(c echo.Context) error {
 
 // addRulesetRule adds a new rule to a ruleset
 func addRulesetRule(c echo.Context) error {
+	rulesetWrites.Lock()
+	defer rulesetWrites.Unlock()
+
 	rulesetId := c.Param("id")
 
 	var request struct {
@@ -2969,20 +2987,29 @@ func validateAndExtractRuleId(ruleRaw string) (string, string, error) {
 
 	// Parse to check XML syntax
 	var tempRuleset struct {
+		Text  string `xml:",chardata"`
 		Rules []struct {
-			ID   string `xml:"id,attr"`
-			Name string `xml:"name,attr"`
-		} `xml:"rule"`
+			XMLName xml.Name
+			ID      string `xml:"id,attr"`
+			Name    string `xml:"name,attr"`
+		} `xml:",any"`
 	}
 
-	if err := xml.Unmarshal([]byte(tempXML), &tempRuleset); err != nil {
+	decoder := xml.NewDecoder(strings.NewReader(tempXML))
+	if err := decoder.Decode(&tempRuleset); err != nil {
 		return "", "", fmt.Errorf("XML syntax error: %v", err)
 	}
 
+	if decoder.InputOffset() != int64(len(tempXML)) {
+		return "", "", fmt.Errorf("unexpected content outside rule")
+	}
 	if len(tempRuleset.Rules) != 1 {
 		return "", "", fmt.Errorf("expected exactly one rule, got %d", len(tempRuleset.Rules))
 	}
 
+	if tempRuleset.Rules[0].XMLName.Local != "rule" || strings.TrimSpace(tempRuleset.Text) != "" {
+		return "", "", fmt.Errorf("expected a single rule element")
+	}
 	ruleId := strings.TrimSpace(tempRuleset.Rules[0].ID)
 	ruleName := strings.TrimSpace(tempRuleset.Rules[0].Name)
 
@@ -2995,34 +3022,33 @@ func validateAndExtractRuleId(ruleRaw string) (string, string, error) {
 
 // addRuleToXML adds a new rule to the XML before the closing </root> tag
 func addRuleToXML(xmlContent, ruleRaw string) (string, error) {
-	// Find the position of </root> and insert the rule before it
-	lines := strings.Split(xmlContent, "\n")
-	var result []string
-	inserted := false
-
-	for i := 0; i < len(lines); i++ {
-		line := lines[i]
-
-		// If we find the closing root tag, insert the rule before it
-		if strings.Contains(line, "</root>") && !inserted {
-			// Add the rule with proper indentation
-			ruleLines := strings.Split(ruleRaw, "\n")
-			for _, ruleLine := range ruleLines {
-				if strings.TrimSpace(ruleLine) != "" {
-					result = append(result, "    "+ruleLine)
-				}
-			}
-			inserted = true
+	// Locate the actual closing element, including for one-line XML. Do not
+	// indent inside a rule: multiline text and CDATA may be significant.
+	d := xml.NewDecoder(strings.NewReader(xmlContent))
+	depth := 0
+	for {
+		offset := d.InputOffset()
+		tok, err := d.Token()
+		if err != nil {
+			return "", fmt.Errorf("cannot locate closing root: %w", err)
 		}
-
-		result = append(result, line)
+		switch t := tok.(type) {
+		case xml.StartElement:
+			depth++
+		case xml.EndElement:
+			depth--
+			if depth == 0 && t.Name.Local == "root" {
+				if offset == d.InputOffset() {
+					return xmlContent[:offset-2] + ">\n    " + ruleRaw + "\n</root>" + xmlContent[offset:], nil
+				}
+				before := xmlContent[:offset]
+				if !strings.HasSuffix(before, "\n") {
+					before += "\n"
+				}
+				return before + "    " + ruleRaw + "\n" + xmlContent[offset:], nil
+			}
+		}
 	}
-
-	if !inserted {
-		return "", fmt.Errorf("could not find closing </root> tag to insert rule")
-	}
-
-	return strings.Join(result, "\n"), nil
 }
 
 // GetBatchPluginParameters returns parameter information for multiple plugins

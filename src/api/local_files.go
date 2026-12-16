@@ -693,6 +693,9 @@ func getLocalChanges(c echo.Context) error {
 
 // loadLocalChanges loads all local changes into memory
 func loadLocalChanges(c echo.Context) error {
+	rulesetWrites.Lock()
+	defer rulesetWrites.Unlock()
+
 	// Get all local changes first
 	changes := make([]map[string]interface{}, 0)
 	configRoot := common.Config.ConfigRoot
@@ -1016,6 +1019,9 @@ func loadLocalChanges(c echo.Context) error {
 
 // loadSingleLocalChange loads a single local change into memory
 func loadSingleLocalChange(c echo.Context) error {
+	rulesetWrites.Lock()
+	defer rulesetWrites.Unlock()
+
 	var req struct {
 		ID   string `json:"id"`
 		Type string `json:"type"`

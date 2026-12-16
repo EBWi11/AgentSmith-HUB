@@ -3,8 +3,11 @@ package agent
 import (
 	"AgentSmith-HUB/local_plugin"
 	"AgentSmith-HUB/plugin"
+	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
+	"strings"
 )
 
 // PluginToolCount returns the number of plugin tools resolved for the agent.
@@ -12,13 +15,13 @@ func (a *Agent) PluginToolCount() int {
 	return len(a.toolDefs)
 }
 
-func buildPluginToolDefinitions(toolsConfig interface{}) []ToolDefinition {
+func buildPluginToolDefinitions(cfg *AgentConfig) []ToolDefinition {
 	var defs []ToolDefinition
 
 	useAll := false
 	var allowList map[string]bool
 
-	switch v := toolsConfig.(type) {
+	switch v := cfg.Tools.(type) {
 	case string:
 		if v == "all" {
 			useAll = true
@@ -55,12 +58,27 @@ func buildPluginToolDefinitions(toolsConfig interface{}) []ToolDefinition {
 		if d := local_plugin.LocalPluginDesc[name]; d != "" {
 			desc = d
 		}
+		schema := buildParametersSchema(params)
+		if name == "addRule" {
+			props := schema["properties"].(map[string]any)
+			schema["additionalProperties"] = false
+			if ids := cfg.WritableRulesets; ids != nil {
+				if len(*ids) == 0 {
+					continue
+				}
+				props["rulesetId"].(map[string]any)["enum"] = *ids
+			}
+			if cfg.AllowAutoApply != nil && !*cfg.AllowAutoApply {
+				props["autoApply"].(map[string]any)["enum"] = []bool{false}
+				desc = "Validate and stage one XML rule for human review. Omit autoApply or set it to false. Tests only preview."
+			}
+		}
 		defs = append(defs, ToolDefinition{
 			Type: "function",
 			Function: FunctionDef{
 				Name:        "tool_" + name,
 				Description: desc,
-				Parameters:  buildParametersSchema(params),
+				Parameters:  schema,
 			},
 		})
 	}
@@ -106,7 +124,27 @@ func buildParametersSchema(params []plugin.PluginParameter) map[string]interface
 	return schema
 }
 
-func executePlugin(name string, args map[string]interface{}) (string, error) {
+func (a *Agent) invokePlugin(ctx context.Context, name string, args map[string]any) (string, error) {
+	tool := "tool_" + name
+	if !slices.ContainsFunc(a.toolDefs, func(def ToolDefinition) bool { return def.Function.Name == tool }) {
+		return "", fmt.Errorf("tool %q is not enabled for this agent", tool)
+	}
+	if name == "addRule" {
+		id, _ := args["rulesetId"].(string)
+		if ids := a.Config.WritableRulesets; ids != nil && !slices.Contains(*ids, strings.TrimSpace(id)) {
+			return "", fmt.Errorf("ruleset %q is not writable by this agent", id)
+		}
+		if v := a.Config.AllowAutoApply; v != nil && !*v {
+			if flag, ok := args["autoApply"]; ok && flag != false {
+				return "", fmt.Errorf("automatic rule publication is disabled for this agent")
+			}
+			args["autoApply"] = false
+		}
+	}
+	return executePlugin(ctx, name, args)
+}
+
+func executePlugin(ctx context.Context, name string, args map[string]interface{}) (string, error) {
 	p, exists := plugin.GetPlugin(name)
 
 	if !exists {
@@ -118,27 +156,53 @@ func executePlugin(name string, args map[string]interface{}) (string, error) {
 		paramList = agentParams
 	}
 
-	// Build function args from the map in parameter order
-	var funcArgs []interface{}
-	for _, param := range paramList {
-		if val, ok := args[param.Name]; ok {
-			funcArgs = append(funcArgs, val)
-		} else {
-			funcArgs = append(funcArgs, nil)
+	// addRule defaults to applying immediately. Reject misspellings and malformed
+	// booleans rather than silently turning a requested pending change into a write.
+	if name == "addRule" {
+		for key, value := range args {
+			switch key {
+			case "rulesetId", "ruleContent":
+			case "autoApply":
+				if _, ok := value.(bool); !ok {
+					return "", fmt.Errorf("autoApply must be a boolean")
+				}
+			default:
+				return "", fmt.Errorf("unknown addRule argument %q", key)
+			}
 		}
 	}
+	// Build function args from the map in parameter order
+	funcArgs := make([]any, len(paramList))
+	count := 0
+	for i, param := range paramList {
+		val, ok := args[param.Name]
+		if ok {
+			funcArgs[i], count = val, i+1
+		} else if param.Required {
+			return "", fmt.Errorf("missing required argument %q", param.Name)
+		}
+	}
+	// Variadic plugins distinguish omitted optional arguments from explicit null.
+	funcArgs = funcArgs[:count]
 
 	// Try interface+bool return first, fall back to bool-only
 	if p.ReturnType == "interface{}" {
-		result, ok, err := p.FuncEvalOther(funcArgs...)
+		result, ok, err := p.FuncEvalOtherContext(ctx, funcArgs...)
 		if err != nil {
 			return "", err
 		}
 		if !ok {
 			return `{"result": null, "match": false}`, nil
 		}
-		data, _ := json.Marshal(map[string]interface{}{"result": result, "match": ok})
-		return string(data), nil
+		// The plugin keeps its string return type for rulesets. A model should
+		// receive the structured status directly, without a second JSON decode.
+		if name == "addRule" {
+			if raw, ok := result.(string); ok {
+				result = json.RawMessage(raw)
+			}
+		}
+		data, err := json.Marshal(map[string]interface{}{"result": result, "match": ok})
+		return string(data), err
 	}
 
 	boolResult, err := p.FuncEvalCheckNode(funcArgs...)
@@ -146,12 +210,4 @@ func executePlugin(name string, args map[string]interface{}) (string, error) {
 		return "", err
 	}
 	return fmt.Sprintf(`{"match": %t}`, boolResult), nil
-}
-
-func parseJSONArgs(raw string) map[string]interface{} {
-	var args map[string]interface{}
-	if err := json.Unmarshal([]byte(raw), &args); err != nil {
-		return make(map[string]interface{})
-	}
-	return args
 }

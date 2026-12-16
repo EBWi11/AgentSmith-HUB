@@ -4,6 +4,7 @@ import (
 	"AgentSmith-HUB/local_plugin/cidr_match"
 	"AgentSmith-HUB/local_plugin/is_private_ip"
 	"AgentSmith-HUB/local_plugin/parse_json_data"
+	"context"
 
 	// time plugins
 	tday "AgentSmith-HUB/local_plugin/time/dayofweek"
@@ -108,6 +109,15 @@ var LocalPluginInterfaceAndBoolRes = map[string]func(...interface{}) (interface{
 	"threatBook": threatbook.Eval,
 }
 
+// HTTP plugins accept the Agent deadline while keeping their original Eval signature.
+var ContextEvaluators = map[string]func(context.Context, ...interface{}) (interface{}, bool, error){
+	"addRule":    addrule.EvalContext,
+	"virusTotal": virustotal.EvalContext,
+	"threatBook": threatbook.EvalContext,
+	"shodan":     shodan.EvalContext,
+	"llmCall":    llmcall.EvalContext,
+}
+
 // RegisterLLMCallIfConfigured registers the llmCall plugin when config has llm_api_key set.
 // Called from plugin package after loadHubConfig. Not registered in init so that config is available.
 func RegisterLLMCallIfConfigured() bool {
@@ -123,9 +133,9 @@ var LocalPluginDesc = map[string]string{
 	// hub API tools (for agent)
 	"addRule": "Tool: add a single rule to a ruleset. " +
 		"Args: rulesetId string, ruleContent string (one <rule>...</rule> XML), autoApply bool (optional, default true). " +
-		"When autoApply=true the rule is validated and takes effect immediately. " +
+		"With autoApply=true, applied means saved on the leader. Runtime activation may still be pending. " +
 		"When autoApply=false the rule is staged as a pending change for human review. " +
-		"On verify error the response body contains the validation details — fix the XML and retry.",
+		"Tests return preview only. Never report a preview or pending change as live. Do not retry conflicts or unknown outcomes.",
 	"getConfig": "Tool: read component configuration from in-process memory (fast, no HTTP). " +
 		"Args: componentType string (\"ruleset\"|\"input\"|\"output\"|\"project\"), id string (optional). " +
 		"With id: returns the raw config string for that component. " +

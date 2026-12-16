@@ -5,6 +5,7 @@ import (
 	"AgentSmith-HUB/local_plugin"
 	"AgentSmith-HUB/logger"
 	"bytes"
+	"context"
 	"fmt"
 	"go/ast"
 	"go/format"
@@ -991,6 +992,10 @@ func (p *Plugin) FuncEvalCheckNode(funcArgs ...interface{}) (bool, error) {
 }
 
 func (p *Plugin) FuncEvalOther(funcArgs ...interface{}) (interface{}, bool, error) {
+	return p.FuncEvalOtherContext(nil, funcArgs...)
+}
+
+func (p *Plugin) FuncEvalOtherContext(ctx context.Context, funcArgs ...interface{}) (interface{}, bool, error) {
 	var realArgs []reflect.Value
 
 	switch p.Type {
@@ -1011,7 +1016,11 @@ func (p *Plugin) FuncEvalOther(funcArgs ...interface{}) (interface{}, bool, erro
 					}
 				}()
 
-				result, success, err = f(funcArgs...)
+				if ctx != nil && local_plugin.ContextEvaluators[p.Name] != nil {
+					result, success, err = local_plugin.ContextEvaluators[p.Name](ctx, funcArgs...)
+				} else {
+					result, success, err = f(funcArgs...)
+				}
 				if err != nil {
 					logger.PluginError("Local plugin returned error", "plugin", p.Name, "error", err)
 				}

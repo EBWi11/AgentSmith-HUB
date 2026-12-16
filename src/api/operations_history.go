@@ -2,6 +2,7 @@ package api
 
 import (
 	"AgentSmith-HUB/common"
+	"AgentSmith-HUB/local_plugin/add_rule"
 	"AgentSmith-HUB/logger"
 	"encoding/json"
 	"fmt"
@@ -66,11 +67,22 @@ func getUnifiedOperationHistory(filter common.OperationHistoryFilter) ([]common.
 
 // RecordChangePush records a change push operation to Redis
 func RecordChangePush(componentType, componentID, oldContent, newContent, diff, status, errorMsg string) {
+	recordChangePush(componentType, componentID, oldContent, newContent, diff, status, errorMsg, nil)
+}
+
+func recordChangePush(componentType, componentID, oldContent, newContent, diff, status, errorMsg string, write *add_rule.Request) {
 	// Create details map with execution node information
 	details := map[string]interface{}{
 		"node_id":      common.Config.LocalIP,
 		"node_address": common.Config.LocalIP,
 		"executed_by":  common.Config.LocalIP,
+	}
+
+	if write != nil {
+		details["source"] = "addRule"
+		details["agent"] = write.Agent
+		details["project"] = write.Project
+		details["run_id"] = write.RunID
 	}
 
 	record := common.OperationRecord{

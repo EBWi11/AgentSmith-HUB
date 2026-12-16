@@ -57,7 +57,9 @@ system_prompt: |
   Example call pattern:
   {"rulesetId": "cwpp_whitelist", "ruleContent": "<rule id=\"whitelist_I001_xxx\" name=\"Whitelist: reason\"><check type=\"EQU\" field=\"field1\">value1</check></rule>"}
 
-  If the API returns a validation error, read the error, fix the XML, and retry (up to 2 retries).
+  Correct invalid XML at most twice. Never retry a conflict or an unknown write outcome.
+  Use the returned rule_id. Report preview, pending and already_added as such.
+  Only applied confirms the rule was saved on the leader. Do not claim all nodes are running it.
 
   ---
 
@@ -75,6 +77,8 @@ skills:
 - hub_ruleset_expert
 tools:
 - addRule
+# Replace with your existing review target before enabling this example.
+writable_rulesets: [cwpp_whitelist]
 max_rounds: 5
 timeout: 180s
 reasoning_mode: ""

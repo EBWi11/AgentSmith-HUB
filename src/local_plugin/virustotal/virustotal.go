@@ -3,6 +3,7 @@ package virustotal
 import (
 	"AgentSmith-HUB/common"
 	"AgentSmith-HUB/logger"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -157,7 +158,7 @@ func getVirusTotalAPIKey() string {
 }
 
 // queryVirusTotalAPIWithKey queries the VirusTotal API for file hash information
-func queryVirusTotalAPIWithKey(hash string, apiKey string) (*VirusTotalResult, error) {
+func queryVirusTotalAPIWithKey(ctx context.Context, hash string, apiKey string) (*VirusTotalResult, error) {
 	// Use provided API key, fallback to environment variable
 	if apiKey == "" {
 		apiKey = getVirusTotalAPIKey()
@@ -179,7 +180,7 @@ func queryVirusTotalAPIWithKey(hash string, apiKey string) (*VirusTotalResult, e
 	url := fmt.Sprintf("%s/files/%s", vtAPIBaseURL, hash)
 
 	// Create request
-	req, err := http.NewRequest("GET", url, nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create request: %w", err)
 	}
@@ -268,6 +269,10 @@ func queryVirusTotalAPIWithKey(hash string, apiKey string) (*VirusTotalResult, e
 // Args: hash string, apiKey string (optional)
 // Returns: VirusTotalResult object with detection information
 func Eval(args ...interface{}) (interface{}, bool, error) {
+	return EvalContext(context.Background(), args...)
+}
+
+func EvalContext(ctx context.Context, args ...interface{}) (interface{}, bool, error) {
 	if len(args) < 1 || len(args) > 2 {
 		return nil, false, fmt.Errorf("virusTotal requires 1-2 arguments: hash string, apiKey string (optional)")
 	}
@@ -309,7 +314,7 @@ func Eval(args ...interface{}) (interface{}, bool, error) {
 	}
 
 	// Query VirusTotal API
-	result, err := queryVirusTotalAPIWithKey(hashStr, apiKey)
+	result, err := queryVirusTotalAPIWithKey(ctx, hashStr, apiKey)
 	if err != nil {
 		return &VirusTotalResult{
 			Hash:  hashStr,

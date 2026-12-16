@@ -4,14 +4,17 @@ import (
 	"AgentSmith-HUB/common"
 	"AgentSmith-HUB/logger"
 	"AgentSmith-HUB/skill"
+	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/santhosh-tekuri/jsonschema/v6"
 	"gopkg.in/yaml.v3"
 )
 
@@ -40,7 +43,19 @@ type AgentConfig struct {
 	Tools           interface{}      `yaml:"tools"` // "all" or []string
 	MaxRounds       int              `yaml:"max_rounds"`
 	Timeout         string           `yaml:"timeout"`
-	Concurrency     eventConcurrency `yaml:"concurrency,omitempty" json:"concurrency"`
+	Concurrency     concurrencyLimit `yaml:"concurrency,omitempty" json:"concurrency"`
+
+	WritableRulesets   *[]string        `yaml:"writable_rulesets,omitempty"`
+	AllowAutoApply     *bool            `yaml:"allow_auto_apply,omitempty"`
+	ForceFinal         *bool            `yaml:"force_final,omitempty"`
+	ToolTimeout        string           `yaml:"tool_timeout,omitempty"`
+	ToolConcurrency    concurrencyLimit `yaml:"tool_concurrency,omitempty"`
+	ReadOnlyTools      []string         `yaml:"read_only_tools,omitempty"`
+	MaxToolResultBytes int              `yaml:"max_tool_result_bytes,omitempty"`
+	MaxContextBytes    int              `yaml:"max_context_bytes,omitempty"`
+	MaxTotalTokens     int              `yaml:"max_total_tokens,omitempty"`
+	MaxRetries         *int             `yaml:"max_retries,omitempty"`
+	OutputSchema       map[string]any   `yaml:"output_schema,omitempty"`
 
 	// Reasoning / thinking configuration for models that support it (e.g. kimi-k2.5).
 	// reasoning_mode:
@@ -58,19 +73,20 @@ type AgentConfig struct {
 	Path      string `yaml:"-"`
 }
 
-type eventConcurrency int
+type concurrencyLimit int
 
-func (n *eventConcurrency) UnmarshalYAML(node *yaml.Node) error {
+func (n *concurrencyLimit) UnmarshalYAML(node *yaml.Node) error {
 	var value int
 	if node.ShortTag() != "!!int" || node.Decode(&value) != nil || value < 1 {
 		return fmt.Errorf("concurrency must be a positive integer")
 	}
-	*n = eventConcurrency(value)
+	*n = concurrencyLimit(value)
 	return nil
 }
 
 type Agent struct {
 	testPipeline    *common.TestPipeline
+	testing         bool
 	Id              string        `json:"id"`
 	Status          common.Status `json:"status"`
 	StatusChangedAt *time.Time    `json:"status_changed_at,omitempty"`
@@ -88,6 +104,8 @@ type Agent struct {
 
 	skills           map[string]*SkillAdapter
 	toolDefs         []ToolDefinition
+	outputSchema     *jsonschema.Schema
+	toolSlots        chan struct{}
 	processTotal     uint64
 	processLatencyNs uint64 // cumulative nanoseconds for processed messages (for avg latency)
 	inFlight         atomic.Int64
@@ -105,40 +123,27 @@ type Agent struct {
 }
 
 func NewAgent(filePath, raw, id string) (*Agent, error) {
-	if err := Verify(filePath, raw); err != nil {
-		return nil, err
-	}
-
-	configData, err := loadConfig(filePath, raw)
+	cfg, schema, err := parseConfig(filePath, raw)
 	if err != nil {
 		return nil, err
 	}
-
-	var cfg AgentConfig
-	if err := yaml.Unmarshal([]byte(configData), &cfg); err != nil {
-		return nil, fmt.Errorf("parse agent config: %w", err)
-	}
-
-	cfg.RawConfig = configData
-	cfg.Path = filePath
-	applyDefaults(&cfg)
-
 	a := &Agent{
-		Id:         id,
-		Status:     common.StatusStopped,
-		Config:     &cfg,
-		Path:       filePath,
-		UpStream:   make(map[string]*chan map[string]interface{}),
-		DownStream: make(map[string]*chan map[string]interface{}),
-		skills:     make(map[string]*SkillAdapter),
-		RawConfig:  configData,
+		Id:           id,
+		Status:       common.StatusStopped,
+		Config:       cfg,
+		outputSchema: schema,
+		Path:         filePath,
+		UpStream:     make(map[string]*chan map[string]interface{}),
+		DownStream:   make(map[string]*chan map[string]interface{}),
+		skills:       make(map[string]*SkillAdapter),
+		RawConfig:    cfg.RawConfig,
 	}
 
 	if err := a.resolveSkills(); err != nil {
 		return nil, fmt.Errorf("resolve skills: %w", err)
 	}
 
-	a.toolDefs = buildPluginToolDefinitions(cfg.Tools)
+	a.initTools()
 
 	return a, nil
 }
@@ -162,6 +167,7 @@ func NewFromExisting(existing *Agent, pns string) (*Agent, error) {
 		Id:                  existing.Id,
 		Status:              common.StatusStopped,
 		Config:              cfg,
+		outputSchema:        existing.outputSchema,
 		Path:                existing.Path,
 		UpStream:            make(map[string]*chan map[string]interface{}),
 		DownStream:          make(map[string]*chan map[string]interface{}),
@@ -174,7 +180,7 @@ func NewFromExisting(existing *Agent, pns string) (*Agent, error) {
 		return nil, fmt.Errorf("resolve skills: %w", err)
 	}
 
-	a.toolDefs = buildPluginToolDefinitions(a.Config.Tools)
+	a.initTools()
 
 	return a, nil
 }
@@ -211,35 +217,93 @@ func ParseSkillIDsFromRaw(raw string) ([]string, error) {
 }
 
 func Verify(filePath, raw string) error {
-	configData, err := loadConfig(filePath, raw)
+	_, _, err := parseConfig(filePath, raw)
+	return err
+}
+
+func parseConfig(filePath, raw string) (*AgentConfig, *jsonschema.Schema, error) {
+	data, err := loadConfig(filePath, raw)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
-
 	var cfg AgentConfig
-	if err := yaml.Unmarshal([]byte(configData), &cfg); err != nil {
-		return fmt.Errorf("invalid YAML: %w", err)
+	if err := yaml.Unmarshal([]byte(data), &cfg); err != nil {
+		return nil, nil, fmt.Errorf("invalid YAML: %w", err)
 	}
-
+	if cfg.ToolConcurrency > 32 {
+		return nil, nil, fmt.Errorf("tool_concurrency must be between 1 and 32")
+	}
+	cfg.RawConfig, cfg.Path = data, filePath
+	applyDefaults(&cfg)
 	if strings.TrimSpace(cfg.SystemPrompt) == "" {
-		return fmt.Errorf("system_prompt is required")
+		return nil, nil, fmt.Errorf("system_prompt is required")
 	}
-
 	if SkillResolver != nil {
 		for _, sk := range cfg.Skills {
 			if _, ok := SkillResolver(sk); !ok {
-				return fmt.Errorf("unknown skill: %s", sk)
+				return nil, nil, fmt.Errorf("unknown skill: %s", sk)
 			}
 		}
 	}
-
-	if cfg.Timeout != "" {
-		if _, err := time.ParseDuration(cfg.Timeout); err != nil {
-			return fmt.Errorf("invalid timeout: %w", err)
+	for field, value := range map[string]string{"timeout": cfg.Timeout, "tool_timeout": cfg.ToolTimeout} {
+		if value == "" {
+			continue
+		}
+		if d, err := time.ParseDuration(value); err != nil || d <= 0 {
+			return nil, nil, fmt.Errorf("invalid %s: expected a positive duration", field)
 		}
 	}
-
-	return nil
+	if cfg.MaxTokens < 1 {
+		return nil, nil, fmt.Errorf("max_tokens must be positive")
+	}
+	if cfg.MaxRounds < 1 {
+		return nil, nil, fmt.Errorf("max_rounds must be positive")
+	}
+	if int(cfg.Concurrency) > math.MaxInt/int(cfg.ToolConcurrency) {
+		return nil, nil, fmt.Errorf("concurrency * tool_concurrency is too large")
+	}
+	if *cfg.MaxRetries < 0 || *cfg.MaxRetries > 3 {
+		return nil, nil, fmt.Errorf("max_retries must be between 0 and 3")
+	}
+	for field, n := range map[string]int{"max_tool_result_bytes": cfg.MaxToolResultBytes, "max_context_bytes": cfg.MaxContextBytes, "max_total_tokens": cfg.MaxTotalTokens} {
+		if n < 0 {
+			return nil, nil, fmt.Errorf("%s must be non-negative", field)
+		}
+	}
+	if cfg.WritableRulesets != nil {
+		for _, id := range *cfg.WritableRulesets {
+			if id == "" || id != strings.TrimSpace(id) {
+				return nil, nil, fmt.Errorf("invalid writable_rulesets entry %q", id)
+			}
+		}
+	}
+	for _, name := range cfg.ReadOnlyTools {
+		switch name {
+		case "", "addRule", "suppress", "suppressOnce":
+			return nil, nil, fmt.Errorf("invalid read_only_tools entry %q", name)
+		}
+	}
+	var schema *jsonschema.Schema
+	if cfg.OutputSchema != nil {
+		if typ, ok := cfg.OutputSchema["type"].(string); ok && typ != "object" {
+			return nil, nil, fmt.Errorf("output_schema must describe a JSON object")
+		}
+		if _, err := json.Marshal(cfg.OutputSchema); err != nil {
+			return nil, nil, fmt.Errorf("output_schema must be JSON-compatible: %w", err)
+		}
+		compiler := jsonschema.NewCompiler()
+		// A config must never cause the compiler to read another file or URL.
+		compiler.UseLoader(jsonschema.SchemeURLLoader{})
+		const uri = "urn:hub:agent-output"
+		if err := compiler.AddResource(uri, cfg.OutputSchema); err != nil {
+			return nil, nil, fmt.Errorf("output_schema: %w", err)
+		}
+		schema, err = compiler.Compile(uri)
+		if err != nil {
+			return nil, nil, fmt.Errorf("output_schema: %w", err)
+		}
+	}
+	return &cfg, schema, nil
 }
 
 func (a *Agent) SetStatus(status common.Status, err error) {
@@ -452,6 +516,15 @@ func readFile(path string) ([]byte, error) {
 }
 
 func applyDefaults(cfg *AgentConfig) {
+	if cfg.ToolConcurrency == 0 {
+		cfg.ToolConcurrency = 1
+	}
+	if cfg.MaxRetries == nil {
+		cfg.MaxRetries = new(1)
+	}
+	if cfg.ForceFinal == nil {
+		cfg.ForceFinal = new(true)
+	}
 	if cfg.MaxTokens == 0 {
 		cfg.MaxTokens = 4096
 	}
@@ -479,6 +552,12 @@ func applyDefaults(cfg *AgentConfig) {
 	}
 }
 
+func (a *Agent) initTools() {
+	a.toolDefs = buildPluginToolDefinitions(a.Config)
+	// A legacy call keeps its slot until it returns, even if the event times out.
+	a.toolSlots = make(chan struct{}, int(a.Config.Concurrency*a.Config.ToolConcurrency))
+}
+
 func (a *Agent) buildAllToolDefinitions() []ToolDefinition {
 	var defs []ToolDefinition
 
@@ -500,10 +579,16 @@ func jsonError(msg string) string {
 	return string(data)
 }
 
-func (a *Agent) executeFunctionCall(call ToolCall, runID string) (string, error) {
+func (a *Agent) executeFunctionCall(ctx context.Context, call ToolCall, runID string) (string, error) {
 	name := call.Function.Name
 	rawArgs := call.Function.Arguments
-	args := parseJSONArgs(rawArgs)
+	var args map[string]any
+	if strings.TrimSpace(rawArgs) == "" {
+		rawArgs = "{}"
+	}
+	if err := json.Unmarshal([]byte(rawArgs), &args); err != nil || args == nil {
+		return "", fmt.Errorf("invalid tool arguments: expected a JSON object")
+	}
 	kind := toolKindFromName(name)
 	log := logger.GetAgentLogger().With(
 		"agent", a.Id, "project", a.ProjectID, "project_node_sequence", a.ProjectNodeSequence,
@@ -515,10 +600,15 @@ func (a *Agent) executeFunctionCall(call ToolCall, runID string) (string, error)
 	var err error
 	switch kind {
 	case "skill":
-		skillID, funcName, ok := strings.Cut(strings.TrimPrefix(name, "skill__"), "__")
+		qualified := strings.TrimPrefix(name, "skill__")
+		sep := strings.LastIndex(qualified, "__")
+		if sep <= 0 {
+			return "", fmt.Errorf("invalid skill name %q", name)
+		}
+		skillID, funcName := qualified[:sep], qualified[sep+2:]
 		log = log.With("skill", skillID, "function", funcName)
 		log.Info("Agent tool call start")
-		if sk := a.skills[skillID]; ok && sk != nil {
+		if sk := a.skills[skillID]; sk != nil {
 			result, err = sk.Execute(funcName, args)
 		} else {
 			err = fmt.Errorf("skill not found")
@@ -527,14 +617,14 @@ func (a *Agent) executeFunctionCall(call ToolCall, runID string) (string, error)
 		pluginName := strings.TrimPrefix(name, "tool_")
 		log = log.With("plugin", pluginName)
 		log.Info("Agent tool call start")
-		result, err = executePlugin(pluginName, args)
+		result, err = a.invokePlugin(ctx, pluginName, args)
 	default:
 		err = fmt.Errorf("unknown function")
 	}
 	durationMS := time.Since(start).Milliseconds()
 	if err != nil {
 		log.Error("Agent tool call failed", "error", err, "duration_ms", durationMS)
-		return jsonError(err.Error()), err
+		return "", err
 	}
 	log.Info("Agent tool call success", "duration_ms", durationMS, "result", truncateForLog(result))
 	return result, nil

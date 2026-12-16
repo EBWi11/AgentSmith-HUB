@@ -5,10 +5,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -58,7 +62,18 @@ type Message struct {
 // provider-specific fields (e.g. thinking / reasoning options) when needed.
 type chatRequestWithTools map[string]interface{}
 
+// TokenUsage mirrors provider counters. Cached tokens are a subset of prompt tokens.
+type TokenUsage struct {
+	Prompt        *int `json:"prompt_tokens,omitempty"`
+	Completion    *int `json:"completion_tokens,omitempty"`
+	Total         int  `json:"total_tokens,omitempty"`
+	PromptDetails *struct {
+		Cached int `json:"cached_tokens"`
+	} `json:"prompt_tokens_details,omitempty"`
+}
+
 type chatResponseWithTools struct {
+	Usage   *TokenUsage `json:"usage,omitempty"`
 	Choices []struct {
 		Message struct {
 			Role      string     `json:"role"`
@@ -78,6 +93,7 @@ type chatResponseWithTools struct {
 
 // ChatResult is the parsed response from a tool-aware LLM call.
 type ChatResult struct {
+	Usage            *TokenUsage
 	Content          string
 	ToolCalls        []ToolCall
 	Role             string
@@ -105,6 +121,17 @@ func ToolResultMessage(toolCallID, content string) Message {
 	}
 }
 
+func effectiveModel(model string) string {
+	model = strings.TrimSpace(model)
+	if model == "" && common.Config != nil {
+		model = strings.TrimSpace(common.Config.LLMModel)
+	}
+	if model == "" {
+		return common.DefaultLLMModel
+	}
+	return model
+}
+
 // callChatWithTools performs a single tool-aware LLM call.
 // tokenLimitParam: "max_tokens" | "max_completion_tokens" | "auto" (see common.LLMTokenLimitField).
 // reasoningMode:
@@ -125,12 +152,7 @@ func callChatWithTools(model string, messages []Message, tools []ToolDefinition,
 	}
 	baseURL = strings.TrimSuffix(baseURL, "/")
 
-	if model == "" {
-		model = strings.TrimSpace(common.Config.LLMModel)
-		if model == "" {
-			model = common.DefaultLLMModel
-		}
-	}
+	model = effectiveModel(model)
 	if maxTokens <= 0 {
 		maxTokens = defaultMaxTokens
 	}
@@ -203,7 +225,7 @@ func callChatWithTools(model string, messages []Message, tools []ToolDefinition,
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("LLM API HTTP %d: %s", resp.StatusCode, string(respBody))
+		return nil, &chatHTTPError{resp.StatusCode, resp.Header.Get("Retry-After"), string(respBody)}
 	}
 
 	var chatResp chatResponseWithTools
@@ -218,13 +240,68 @@ func callChatWithTools(model string, messages []Message, tools []ToolDefinition,
 	}
 
 	choice := chatResp.Choices[0]
+	if u := chatResp.Usage; u != nil && u.Total == 0 && u.Prompt != nil && u.Completion != nil {
+		u.Total = *u.Prompt + *u.Completion
+	}
 	return &ChatResult{
+		Usage:            chatResp.Usage,
 		Content:          strings.TrimSpace(choice.Message.Content),
 		ToolCalls:        choice.Message.ToolCalls,
 		Role:             choice.Message.Role,
 		ReasoningContent: choice.Message.ReasoningContent,
 		ThinkingBlocks:   choice.Message.ThinkingBlocks,
 	}, nil
+}
+
+type chatHTTPError struct {
+	status           int
+	retryAfter, body string
+}
+
+func (e *chatHTTPError) Error() string {
+	return fmt.Sprintf("LLM API HTTP %d: %s", e.status, e.body)
+}
+
+func retryDelay(err error, attempt int) (time.Duration, bool) {
+	delay := 250 * time.Millisecond << attempt
+	var status *chatHTTPError
+	if errors.As(err, &status) {
+		switch status.status {
+		case 429, 500, 502, 503, 504:
+			if seconds, err := strconv.ParseUint(status.retryAfter, 10, 32); err == nil {
+				delay = time.Duration(seconds) * time.Second
+			} else if at, err := http.ParseTime(status.retryAfter); err == nil {
+				delay = max(0, time.Until(at))
+			}
+			return delay, true
+		}
+		return 0, false
+	}
+	var network net.Error
+	return delay, errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) ||
+		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) ||
+		(errors.As(err, &network) && (network.Timeout() || network.Temporary()))
+}
+
+// Retries only repeat an LLM request. Tool execution is outside this function.
+func (cfg *AgentConfig) chat(ctx context.Context, messages []Message, tools []ToolDefinition, limit int) (*ChatResult, int, error) {
+	for retries := 0; ; retries++ {
+		resp, err := callChatWithTools(cfg.Model, messages, tools, limit, cfg.Temperature,
+			cfg.TokenLimitParam, cfg.ReasoningMode, cfg.ReasoningBudgetTokens, ctx)
+		if err == nil || ctx.Err() != nil || cfg.MaxRetries == nil || retries >= *cfg.MaxRetries {
+			return resp, retries, err
+		}
+		delay, retry := retryDelay(err, retries)
+		deadline, bounded := ctx.Deadline()
+		if !retry || (bounded && time.Until(deadline) <= delay) {
+			return nil, retries, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, retries, ctx.Err()
+		case <-time.After(delay):
+		}
+	}
 }
 
 // shouldEnableKimiThinking determines whether to attach Kimi-style "thinking" params.

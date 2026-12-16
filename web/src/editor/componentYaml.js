@@ -21,6 +21,15 @@ const kafka = {
 }
 const sls = { endpoint: {}, access_key_id: {}, access_key_secret: {}, project: {}, logstore: {} }
 
+const outputSchema = {
+  type: values('object', 'string', 'number', 'integer', 'boolean', 'array', 'null'),
+  properties: { fields: {}, propertyMap: true },
+  required: list(), additionalProperties: boolean, description: {}, enum: list(),
+  minimum: {}, maximum: {}, pattern: {},
+}
+outputSchema.items = block(outputSchema)
+const writes = new Set(['addRule', 'suppress', 'suppressOnce'])
+
 const schemas = {
   input: {
     type: values(...kafkaTypes, 'aliyun_sls'),
@@ -57,7 +66,19 @@ const schemas = {
     model: {}, temperature: {}, max_tokens: values('4096'),
     token_limit_param: values('max_tokens', 'max_completion_tokens', 'auto'),
     system_prompt: literal, skills: list('skills'), tools: list('plugins', ['all']),
-    max_rounds: values('5'), timeout: values('60s'), concurrency: values('1', '2', '4', '8'),
+    max_rounds: { ...values('5'), documentation: 'Model turns per event, including final output and any correction.' },
+    timeout: values('60s'), concurrency: values('1', '2', '4', '8'),
+    writable_rulesets: { ...list('rulesets'), documentation: 'Exact Ruleset IDs allowed for addRule. An empty list disables it. Requires tools permission.' },
+    allow_auto_apply: { ...boolean, documentation: 'Set false for manual approval. Tests only validate addRule and never save changes.' },
+    force_final: { ...boolean, documentation: 'Reserve the last turn for JSON without tools. Default true.' },
+    tool_timeout: { ...values('5s', '10s', '30s'), documentation: 'Deadline per tool, including queue time. Defaults to the event deadline.' },
+    tool_concurrency: { ...values('1', '2', '4', '8'), documentation: 'Concurrent read-only calls per event, 1–32. Default 1.' },
+    read_only_tools: { ...list('plugins'), exclude: writes, documentation: 'Plugins safe to run concurrently and reuse within an event. Must also be enabled in tools.' },
+    max_tool_result_bytes: { ...values('0', '8192'), documentation: 'Truncate each tool reply at this many UTF-8 bytes. 0 disables.' },
+    max_context_bytes: { ...values('0', '65536'), documentation: 'Limit serialized messages by removing older complete turns. 0 disables.' },
+    max_total_tokens: { ...values('0', '16384'), documentation: 'Per-event budget based on provider usage. 0 disables.' },
+    max_retries: { ...values('1', '0', '2', '3'), documentation: 'Extra attempts per model request for transient failures. Tools are never retried here.' },
+    output_schema: { ...block({ ...outputSchema, type: values('object') }), documentation: 'Validate the final JSON object locally. One correction if a turn remains.' },
     reasoning_mode: values('disabled', 'enabled', 'auto'), reasoning_budget_tokens: {}, memory_notes: list(),
   },
   skill: { description: {}, content: literal },
@@ -118,7 +139,7 @@ function yamlContext(lines, lineIndex, before, root) {
     if (parent.literal || parent.entry?.list) continue
     const [ , spaces, key, value ] = line.match(mapping) ?? []
     if (!key) continue
-    const entry = parent.fields?.[key]
+    const entry = parent.entry?.propertyMap ? block(outputSchema) : parent.fields?.[key]
     const scanned = scanLine(value)
     const scalar = value.slice(0, scanned.comment).trim()
     if (blockScalar.test(scalar)) {
@@ -224,7 +245,7 @@ export function componentYamlSuggestions(model, position, componentType, catalog
   function suggestValue(entry, start, isList) {
     if (!entry) return []
     const ids = isList && entry.components
-      ? (catalog(entry.components) || []).filter(item => item.type !== 'new').map(item => item.id)
+      ? (catalog(entry.components) || []).filter(item => item.type !== 'new' && !entry.exclude?.has(item.id)).map(item => item.id)
       : []
     return yamlValue(line, start, position, isList ? ids : entry.choices || [],
       isList ? kinds.Reference : kinds.EnumMember, isList)
@@ -270,7 +291,7 @@ export function componentYamlSuggestions(model, position, componentType, catalog
     }
     return true
   }).map(([label, entry]) => ({
-    label, kind: kinds.Property, range,
+    label, kind: kinds.Property, range, documentation: entry.documentation,
     insertText: hasColon ? label : label + (entry.literal ? ': |\n\t$0' : entry.fields ? ':\n\t$0' : ': '),
     insertTextRules: languages.CompletionItemInsertTextRule.InsertAsSnippet,
   }))

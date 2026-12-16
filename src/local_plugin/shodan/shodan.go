@@ -3,6 +3,7 @@ package shodan
 import (
 	"AgentSmith-HUB/common"
 	"AgentSmith-HUB/logger"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -163,7 +164,7 @@ func getShodanAPIKey() string {
 }
 
 // queryShodanAPIWithKey queries the Shodan API for IP information
-func queryShodanAPIWithKey(ip string, apiKey string) (*ShodanResult, error) {
+func queryShodanAPIWithKey(ctx context.Context, ip string, apiKey string) (*ShodanResult, error) {
 	// Use provided API key, fallback to environment variable
 	if apiKey == "" {
 		apiKey = getShodanAPIKey()
@@ -185,7 +186,7 @@ func queryShodanAPIWithKey(ip string, apiKey string) (*ShodanResult, error) {
 	url := fmt.Sprintf("%s/%s?key=%s", shodanAPIBaseURL, ip, apiKey)
 
 	// Create request
-	req, err := http.NewRequest("GET", url, nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create request: %w", err)
 	}
@@ -305,6 +306,10 @@ func truncateString(s string, maxLen int) string {
 // Args: ip string, apiKey string (optional)
 // Returns: ShodanResult object with infrastructure information
 func Eval(args ...interface{}) (interface{}, bool, error) {
+	return EvalContext(context.Background(), args...)
+}
+
+func EvalContext(ctx context.Context, args ...interface{}) (interface{}, bool, error) {
 	if len(args) < 1 || len(args) > 2 {
 		return nil, false, fmt.Errorf("shodan requires 1-2 arguments: ip string, apiKey string (optional)")
 	}
@@ -343,7 +348,7 @@ func Eval(args ...interface{}) (interface{}, bool, error) {
 	}
 
 	// Query Shodan API
-	result, err := queryShodanAPIWithKey(ipStr, apiKey)
+	result, err := queryShodanAPIWithKey(ctx, ipStr, apiKey)
 	if err != nil {
 		return &ShodanResult{
 			IP:    ipStr,

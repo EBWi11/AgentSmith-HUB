@@ -3,6 +3,7 @@ package llm_call
 import (
 	"AgentSmith-HUB/common"
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -41,7 +42,7 @@ type chatResponse struct {
 }
 
 // callLLM performs a single chat completion using apiKey and baseURL from common.Config
-func callLLM(systemPrompt, userMessage, model string, maxTokens int) (string, error) {
+func callLLM(ctx context.Context, systemPrompt, userMessage, model string, maxTokens int) (string, error) {
 	if common.Config == nil || strings.TrimSpace(common.Config.LLMApiKey) == "" {
 		return "", fmt.Errorf("LLM API key not configured: set llm_api_key in config.yaml")
 	}
@@ -88,7 +89,7 @@ func callLLM(systemPrompt, userMessage, model string, maxTokens int) (string, er
 	}
 
 	url := baseURL + "/chat/completions"
-	req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(raw))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(raw))
 	if err != nil {
 		return "", fmt.Errorf("create request: %w", err)
 	}
@@ -125,6 +126,10 @@ func callLLM(systemPrompt, userMessage, model string, maxTokens int) (string, er
 // apiKey and baseURL are read from config (llm_api_key, llm_base_url); plugin is only registered when llm_api_key is set.
 // Args: systemPrompt string (required), userMessage string|object (optional), model string (optional), maxTokens int (optional).
 func Eval(args ...interface{}) (interface{}, bool, error) {
+	return EvalContext(context.Background(), args...)
+}
+
+func EvalContext(ctx context.Context, args ...interface{}) (interface{}, bool, error) {
 	if len(args) < 1 {
 		return nil, false, fmt.Errorf("llmCall requires at least 1 argument: systemPrompt string")
 	}
@@ -168,7 +173,7 @@ func Eval(args ...interface{}) (interface{}, bool, error) {
 		}
 	}
 
-	reply, err := callLLM(systemPrompt, userMessage, model, maxTokens)
+	reply, err := callLLM(ctx, systemPrompt, userMessage, model, maxTokens)
 	if err != nil {
 		return nil, false, err
 	}

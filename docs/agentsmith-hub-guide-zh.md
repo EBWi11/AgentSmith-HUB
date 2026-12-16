@@ -382,7 +382,7 @@ system_prompt: |                   # 发送给 LLM 的系统提示词
 skills: []                         # 挂载的 Skill 组件 ID 列表
 tools: []                          # 插件工具："all" 或名称列表；用 [] 可避免下发大量工具定义
 
-max_rounds: 1                      # 每条消息最大 ReAct 工具调用轮数（默认: 5）
+max_rounds: 1                      # 模型总轮数，单轮适合无工具任务
 timeout: 30s                       # 单条消息处理超时（如 30s、1m）
 concurrency: 1                     # 每个 Agent 节点同时处理的事件数上限
 
@@ -407,9 +407,20 @@ memory_notes:
 | `system_prompt` | **是** | 发给 LLM 的系统指令。建议让 LLM 只输出少量 JSON 字段，由框架合并到事件中。 |
 | `skills` | 否 | Skill ID 列表，为 Agent 提供工具和知识。 |
 | `tools` | 否 | `"all"` 暴露所有插件为工具；`[]` 或名称列表可限制。不需要工具时用 `[]` 可降低延迟。 |
-| `max_rounds` | 否 | 每条消息最大 ReAct 轮数（工具调用循环）。默认 `5`。 |
+| `max_rounds` | 否 | 每条事件的模型轮数上限，含最终输出和纠错，默认 `5`。 |
+| `writable_rulesets` | 否 | 限制 `addRule` 可写的 Ruleset ID，精确匹配。省略时沿用原工具权限，`[]` 禁用写入。 |
+| `allow_auto_apply` | 否 | 默认 `true`。设为 `false` 时，省略 `autoApply` 仅暂存，显式请求直接发布会被拒绝。 |
+| `force_final` | 否 | 默认 `true`，启用工具时预留最后一轮只输出 JSON。设为 `false` 可恢复最后一轮仍提供工具的行为。 |
+| `tool_timeout` | 否 | 单次工具调用时限（含排队），如 `5s`。省略时沿用事件剩余时间。 |
+| `tool_concurrency` | 否 | 同一事件同一轮的只读工具并发上限，范围 1–32，默认 `1`。 |
+| `read_only_tools` | 否 | 可并行、可复用的只读插件 ID，默认空。仍需在 `tools` 中授权。 |
+| `max_tool_result_bytes` | 否 | 每条工具回复的 UTF-8 字节上限，超出时截断并标记，默认 `0` 不限。 |
+| `max_context_bytes` | 否 | 序列化后 `messages` 的字节上限，不计工具定义。默认 `0` 不限。 |
+| `max_total_tokens` | 否 | 按模型服务返回的用量累计单条事件的 token，默认 `0` 不限。 |
+| `max_retries` | 否 | 单轮模型请求失败后的额外尝试次数，范围 0–3，默认 `1`。 |
+| `output_schema` | 否 | 用 JSON Schema 在本地校验模型返回的单个 JSON 对象。默认关闭，禁止从外部加载引用。 |
 | `concurrency` | 否 | 每个 HUB 实例上，单个 Agent 节点同时处理的事件数上限。须为正整数，默认 `1`。设为更高值时，事件可能不按输入顺序到达下游。 |
-| `timeout` | 否 | 时间字符串。若处理超过此时长会中止 LLM 调用。默认 `30s`。 |
+| `timeout` | 否 | 单条事件总时限，含模型、重试和工具调用，默认 `60s`。 |
 | `reasoning_mode` | 否 | 推理开关：`disabled`（默认）、`enabled`、`auto`（是否发送 provider/model 特定推理参数）。 |
 | `reasoning_budget_tokens` | 否 | 推理预算 token（仅对兼容的 provider/model 生效）。 |
 | `memory_notes` | 否 | 长期指导信息，会并入有效 system prompt。也可以通过 Memory 工作流（自动 Memory Agent）自动追加/更新。推荐 YAML 字符串数组；兼容旧版多行字符串。 |
@@ -422,7 +433,37 @@ memory_notes:
 2. Agent 将事件以 JSON 形式与 `system_prompt` 及（若配置）skills/plugins 的工具定义一并发送给 LLM。
 3. LLM 可直接返回 JSON，或在 **ReAct 循环**中调用工具，最多 `max_rounds` 轮。
 4. LLM 输出的 JSON 会合并到事件的 **`msg["llm"][agentId]`** 下，因此同一流中多个 Agent 不会互相覆盖。框架还会在该映射中写入 `agent`（agent id）和 `processing_time_ms`（毫秒）。
-5. 若 LLM 失败或超时，框架会把错误写入 `msg["llm"][agentId]["error"]` 并设置 `_no_forward: true`，因此该消息不会再转发给任何下游组件。
+5. 调用失败、超时或超出预算时，错误写入 `msg["llm"][agentId]["error"]`，事件仍会转发。
+
+#### 带工具的事件研判
+
+```yaml
+system_prompt: |
+  Review the event. Return a JSON object with verdict and evidence.
+  Use unknown if the available evidence is insufficient.
+tools: [getConfig, base64Decode]
+read_only_tools: [getConfig, base64Decode]
+tool_concurrency: 2
+tool_timeout: 5s
+max_rounds: 5
+timeout: 60s
+max_tool_result_bytes: 8192
+max_context_bytes: 65536
+max_total_tokens: 16384
+output_schema:
+  type: object
+  required: [verdict, evidence]
+  properties:
+    verdict: {type: string, enum: [allow, review, unknown]}
+    evidence: {type: string}
+  additionalProperties: false
+```
+
+- **轮次**。默认最后一轮只做研判。`max_rounds: 1` 时没有工具轮，查询后再总结至少需要两轮。若一轮只有重复请求或连续出现相同错误，下一轮提前总结。JSON 解析或校验失败时，剩余轮次内最多纠正一次，纠错阶段禁用工具。未配置 Schema 时仍兼容带说明文字、代码围栏的 JSON 和对象数组的首项。
+- **工具**。仅执行当前 Agent 发布给模型的工具。知识型 Skill 与声明为只读的插件可并行，按请求顺序回填结果。同一事件内相同工具和参数的成功查询可复用。其他插件串行执行、清空查询缓存，重复的同参操作会跳过。禁止把 `addRule`、`suppress`、`suppressOnce` 标为只读。自定义插件需自行确认无副作用。
+- **超时与重试**。单个工具超时后跳过尚未开始的批次，下一轮用已有证据总结。内置 HTTP 工具会取消请求，旧插件可继续运行并占用执行名额直至返回，写入结果需核实。仅模型请求遇到临时网络错误或 HTTP 429、500、502、503、504 时退避重试，遵守 `Retry-After`，不重放工具。单独测试 Agent 时沿用 5 分钟总时限。
+- **预算**。上下文超限时按整轮删除最早的工具调用和回复，保留系统提示、原事件和最近一次交互。仍超限则返回错误。启用 token 预算后，每次成功响应须提供用量，剩余额度会限制下轮输出。输入用量在请求后才可知，因此最后一次请求可能超额。工具内部调用不计入预算。
+- **排查**。Agent Logs 和单独测试的 Trace 展示模型上报的输入、输出、缓存和总 token，以及重试、复用、截断和最终轮原因。缓存命中已计入输入。生产日志省略重复的模型输入，单独测试可看消息详情。
 
 #### LLM 结果结构
 
@@ -528,7 +569,7 @@ timeout: 30s
 
 SKILL 是一个可复用的能力模块，Agent 可以引用 Skill 来获得工具和知识。Skill 采用**渐进披露**模式 —— LLM 预先看到工具描述，但只在需要时才获取完整内容。
 
-Skill 实现由配置推断：**二选一**填写 `builtin_ref` 或 `content`，全部通过外挂 YAML 配置。
+Skill 通过 YAML 的 `content` 提供参考内容。操作能力由 Agent 的 `tools` 中授权的插件提供。
 
 #### 知识型 Skill（content）
 
@@ -545,34 +586,10 @@ content: |
 
 | 字段 | 必填 | 说明 |
 |------|------|------|
-| `description` | **是** | 简短描述，作为工具描述展示给 LLM。 |
+| `description` | 否 | 简短描述，作为工具描述展示给 LLM。 |
 | `content` | **是** | 完整知识内容，通过 `get_reference` 按需返回。 |
 
 **工作原理：** 该 Skill 注册一个 `get_reference` 工具，以 `description` 字段作为工具描述。当 Agent 的 LLM 判断需要这些知识时，主动调用该工具获取完整 `content`。这保持了初始上下文精简，同时使深度知识按需可用。
-
-#### 内置引用型 Skill（builtin_ref）
-
-```yaml
-builtin_ref: hub_ruleset_editor    # 引用 Go 实现的内置技能
-
-description: |
-  View and edit AgentSmith-HUB rulesets.
-
-config:                             # 可选配置，传递给内置技能工厂
-  read_only: false
-```
-
-| 字段 | 必填 | 说明 |
-|------|------|------|
-| `builtin_ref` | **是** | 内置 Go 实现的名称。 |
-| `description` | 否 | 可读的描述信息。 |
-| `config` | 否 | 传递给内置工厂的键值对配置。 |
-
-#### 可用的 Builtin Skills
-
-| builtin_ref | 函数 | 说明 |
-|-------------|------|------|
-| `hub_ruleset_editor` | `list_rulesets`、`read_ruleset`、`verify_ruleset`、`write_ruleset` | 读取、验证和编辑 HUB Ruleset。写入操作会创建待审核的变更。设置 `config.read_only: true` 可禁用写入。 |
 
 #### 示例：Ruleset 编写知识型 Skill
 
@@ -602,26 +619,33 @@ system_prompt: |
 
 skills:
   - hub_ruleset_expert     # knowledge skill: 规则引擎参考知识
-  - hub_ruleset_editor     # builtin skill: Ruleset 读写操作
 
-tools: all
+tools: [getConfig, addRule]
+read_only_tools: [getConfig]
+writable_rulesets: [review_rules]
+allow_auto_apply: false
 max_rounds: 10
 timeout: 60s
 ```
 
-在此配置中，Agent 同时拥有知识（规则引擎参考文档）和操作能力（Ruleset CRUD）。LLM 可以通过 `get_reference` 查阅语法，列出/读取现有 Ruleset，验证 XML，以及写入变更 —— 全部在 ReAct 循环中完成。
+此配置只允许向已存在的 `review_rules` 新增规则，并要求人工发布。`getConfig` 返回本节点已加载的原始配置，可能含敏感字段。只授权确有需要的插件。
+
+**写入行为**
+
+- `addRule(rulesetId, ruleContent, autoApply)` 校验单条 XML 及合并后的 Ruleset。旧配置未设限制时，`autoApply` 默认 `true`，可显式传布尔值 `false` 暂存。已有草稿或磁盘修改未加载时拒绝写入。
+- Agent、Project、Ruleset 和内置插件测试只校验 `addRule`，返回 `preview`，不写入文件。`pending` 需要人工发布。`already_added` 返回已存在的规则 ID。
+- `applied` 表示 Leader 已保存并发布集群指令。`runtime: queued` 表示已安排异步刷新，仍需在运行节点确认生效。若发布失败或超时，先核对正式配置、操作历史和集群状态，避免重复提交。
+- Leader 本机直接执行。Follower 从 Redis 获取 Leader 的实际 API 地址和专用凭证，单次转发。升级时先升级 Leader，确保节点间 API 和 Redis 仅在可信网络可达。Agent YAML 和提示词无需填写 HUB Token。
 
 #### Skills / Tools 实操建议
 
 - 默认建议先用 `tools: []`，只按需开放必要插件，降低延迟和误调用概率。
 - 仅在通用助手型 Agent（例如规则编写 Copilot）中使用 `tools: all`。
-- 需要“会查资料 + 会执行操作”时，组合使用知识型 Skill（`content`）和内置 Skill（`builtin_ref`）。
-- 生产环境中，尽量将可写内置技能设置为只读（如 `config.read_only: true`）。
 
 #### Skills / Tools 调用排查
 
 - 工具不触发：在 `system_prompt` 明确“何时必须调用某工具”。
-- 工具调用过多：收紧提示词边界，并降低 `max_rounds`。
+- 工具调用过多时，在 Trace 中查看相同参数、工具错误和最终轮原因，再收紧提示词和工具授权。
 - 调错插件：把 `tools` 从 `all` 改为明确白名单。
 - 集群下写操作失败：确认请求命中 leader，而不是 follower。
 

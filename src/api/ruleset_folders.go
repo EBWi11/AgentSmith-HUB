@@ -179,8 +179,8 @@ func getRulesetFolders(c echo.Context) error {
 		}
 
 		folders = append(folders, map[string]interface{}{
-			"name":           name,
-			"ruleset_count":  rulesetCount + tempOnlyCount,
+			"name":          name,
+			"ruleset_count": rulesetCount + tempOnlyCount,
 		})
 	}
 
@@ -231,6 +231,9 @@ func createRulesetFolder(c echo.Context) error {
 
 // renameRulesetFolder renames a folder in the ruleset directory
 func renameRulesetFolder(c echo.Context) error {
+	rulesetWrites.Lock()
+	defer rulesetWrites.Unlock()
+
 	oldName := strings.TrimSpace(c.Param("name"))
 	if !isValidRulesetFolderName(oldName) {
 		return c.JSON(http.StatusBadRequest, map[string]string{
@@ -301,6 +304,9 @@ func renameRulesetFolder(c echo.Context) error {
 
 // deleteRulesetFolder deletes an empty folder from the ruleset directory
 func deleteRulesetFolder(c echo.Context) error {
+	rulesetWrites.Lock()
+	defer rulesetWrites.Unlock()
+
 	name := strings.TrimSpace(c.Param("name"))
 	if !isValidRulesetFolderName(name) {
 		return c.JSON(http.StatusBadRequest, map[string]string{
@@ -345,6 +351,9 @@ func deleteRulesetFolder(c echo.Context) error {
 
 // moveRuleset moves a ruleset to a different folder
 func moveRuleset(c echo.Context) error {
+	rulesetWrites.Lock()
+	defer rulesetWrites.Unlock()
+
 	id := c.Param("id")
 
 	var req struct {

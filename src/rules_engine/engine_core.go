@@ -2,7 +2,9 @@ package rules_engine
 
 import (
 	"AgentSmith-HUB/common"
+	"AgentSmith-HUB/local_plugin/add_rule"
 	"AgentSmith-HUB/logger"
+	"AgentSmith-HUB/plugin"
 	"context"
 	"fmt"
 	"maps"
@@ -20,6 +22,13 @@ import (
 
 const HitRuleIdFieldName = "_hub_hit_rule_id"
 const HitFieldsFieldName = "_hub_hit_fields"
+
+func (r *Ruleset) evalPlugin(p *plugin.Plugin, args ...any) (any, bool, error) {
+	if r.isTestMode && p.Name == "addRule" {
+		return p.FuncEvalOtherContext(add_rule.WithCaller(context.Background(), add_rule.Caller{Preview: true}), args...)
+	}
+	return p.FuncEvalOther(args...)
+}
 
 func (r *Ruleset) logPluginFailure(message, pluginName string, attrs ...any) {
 	logger.PluginErrorWithContext(message, append([]any{
@@ -1655,7 +1664,7 @@ func (r *Ruleset) applySequenceEventAppends(ruleID string, seq *Sequence, matche
 				}
 				continue
 			}
-			res, ok, err := appendOp.Plugin.FuncEvalOther(args...)
+			res, ok, err := r.evalPlugin(appendOp.Plugin, args...)
 			if err != nil {
 				r.logPluginFailure("Sequence append plugin failed", appendOp.Plugin.Name, "rule_id", ruleID, "event_id", eventID, "field", appendOp.FieldName, "error", err)
 			} else if ok {
@@ -2127,7 +2136,7 @@ func (r *Ruleset) executeAppend(rule *Rule, operationID int, memo *writeMemo, da
 			}
 		} else {
 			// For interface{} type plugins, use the original FuncEvalOther logic
-			res, ok, err := appendOp.Plugin.FuncEvalOther(args...)
+			res, ok, err := r.evalPlugin(appendOp.Plugin, args...)
 			if err == nil && ok {
 				if appendOp.FieldName == PluginArgFromRawSymbol {
 					if rmap, ok := res.(map[string]interface{}); ok {
@@ -2195,7 +2204,7 @@ func (r *Ruleset) executeModify(rule *Rule, operationID int, memo *writeMemo, da
 	}
 
 	// For interface{} type plugins, use FuncEvalOther
-	res, ok, err := modifyOp.Plugin.FuncEvalOther(args...)
+	res, ok, err := r.evalPlugin(modifyOp.Plugin, args...)
 	if err != nil || !ok {
 		if err != nil {
 			r.addRuntimeError(fmt.Sprintf("Modify plugin %s failed in rule %s: %v", modifyOp.Plugin.Name, rule.ID, err))
@@ -2276,7 +2285,7 @@ func (r *Ruleset) executePlugin(rule *Rule, operationID int, dataCopy map[string
 		}
 	} else {
 		// For interface{} type plugins, use FuncEvalOther (for side effects, result is ignored)
-		_, ok, err := pluginOp.Plugin.FuncEvalOther(args...)
+		_, ok, err := r.evalPlugin(pluginOp.Plugin, args...)
 		if err != nil {
 			r.addRuntimeError(fmt.Sprintf("Plugin %s failed in rule %s: %v", pluginOp.Plugin.Name, rule.ID, err))
 			// Log error with full context to Redis (plugin executor only logs to local file)

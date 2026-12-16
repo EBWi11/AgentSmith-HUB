@@ -383,7 +383,7 @@ system_prompt: |                   # System prompt sent to the LLM
 skills: []                         # List of skill component IDs to attach
 tools: []                          # Plugin tools: "all" or list of names; use [] to avoid sending many tool defs
 
-max_rounds: 1                      # Max ReAct tool-call rounds per message (default: 5)
+max_rounds: 1                      # One model turn for this tool-free task
 timeout: 30s                       # Per-message processing timeout (e.g. 30s, 1m)
 concurrency: 1                     # Maximum events in flight per Agent node
 
@@ -408,9 +408,20 @@ memory_notes:
 | `system_prompt` | **Yes** | System instruction for the LLM. Prefer prompts that ask for a small JSON (e.g. 2–3 fields) so the agent merges into the event without re-emitting the whole payload. |
 | `skills` | No | List of skill IDs. Skills provide tools/knowledge to the agent. |
 | `tools` | No | `"all"` exposes all plugins as tools; `[]` or a list of names to limit. Use `[]` when the agent does not need tools to reduce latency. |
-| `max_rounds` | No | Max ReAct rounds (tool-call loops) per message. Default `5`. |
+| `max_rounds` | No | Model turns per event, including final output and correction. Default `5`. |
+| `writable_rulesets` | No | Exact Ruleset IDs allowed for `addRule`. Omit to keep existing tool permissions. Use `[]` to disable writes. |
+| `allow_auto_apply` | No | Default `true`. When `false`, omitted `autoApply` stages a draft and an explicit request to publish is rejected. |
+| `force_final` | No | Reserve the last turn for JSON without tools. Defaults to `true`. Set to `false` to keep tools available on the last turn. |
+| `tool_timeout` | No | Per-call deadline including queue time, e.g. `5s`. Defaults to the remaining event time. |
+| `tool_concurrency` | No | Concurrent read-only calls within one turn of one event. Range 1–32, default `1`. |
+| `read_only_tools` | No | Plugin IDs safe for parallel execution and reuse. Empty by default. Each still needs permission in `tools`. |
+| `max_tool_result_bytes` | No | Truncate each tool reply at this many UTF-8 bytes and mark it in the trace. Default `0` disables the limit. |
+| `max_context_bytes` | No | Maximum serialized size of `messages`, excluding tool definitions. Default `0` disables the limit. |
+| `max_total_tokens` | No | Per-event token budget based on reported usage. Default `0` disables the budget. |
+| `max_retries` | No | Additional attempts per model request. Range 0–3, default `1`. |
+| `output_schema` | No | Validate a single JSON object locally against JSON Schema. Off by default. External references cannot be loaded. |
 | `concurrency` | No | Positive integer limiting simultaneous events per Agent node on each HUB instance. Defaults to `1`. With a higher value, events can reach downstream components out of input order. |
-| `timeout` | No | Duration string. Aborts the LLM call if processing exceeds this. Default `30s`. |
+| `timeout` | No | Overall deadline per event, including retries and tool calls. Default `60s`. |
 | `reasoning_mode` | No | Provider/model-specific reasoning toggle: `disabled` (default), `enabled`, or `auto`. |
 | `reasoning_budget_tokens` | No | Optional reasoning token budget for compatible providers/models. |
 | `memory_notes` | No | Durable guidance merged into the effective system prompt. Can also be automatically updated/extended via the Memory workflow (Memory Agent). Recommended format is a YAML string array; legacy multiline string is still accepted. |
@@ -423,7 +434,37 @@ When you publish a concurrency change, HUB waits for the current Agent to finish
 2. The agent sends the event as JSON to the LLM with `system_prompt` and (if configured) tool definitions from skills and plugins.
 3. The LLM may respond with a JSON object or invoke tools in a **ReAct loop**, up to `max_rounds`.
 4. The LLM’s JSON output is merged into the event under **`msg["llm"][agentId]`**, so multiple agents in the same flow do not overwrite each other. The framework also adds `agent` (agent id) and `processing_time_ms` (milliseconds) into that same map.
-5. If the LLM fails or times out, the agent writes an error to `msg["llm"][agentId]["error"]` and sets `_no_forward: true`, so the message is NOT forwarded to downstream components.
+5. On failure, timeout or budget exhaustion, HUB forwards the event with the error in `msg["llm"][agentId]["error"]`.
+
+#### Reviewing events with tools
+
+```yaml
+system_prompt: |
+  Review the event. Return a JSON object with verdict and evidence.
+  Use unknown if the available evidence is insufficient.
+tools: [getConfig, base64Decode]
+read_only_tools: [getConfig, base64Decode]
+tool_concurrency: 2
+tool_timeout: 5s
+max_rounds: 5
+timeout: 60s
+max_tool_result_bytes: 8192
+max_context_bytes: 65536
+max_total_tokens: 16384
+output_schema:
+  type: object
+  required: [verdict, evidence]
+  properties:
+    verdict: {type: string, enum: [allow, review, unknown]}
+    evidence: {type: string}
+  additionalProperties: false
+```
+
+- **Turns.** With the default final turn, `max_rounds: 1` leaves no tool turn. Allow at least two turns to query and summarize. A turn with only duplicates or repeated errors leads to an early final answer. A parse or schema failure allows one tool-free correction if a turn remains. Without a schema, text around JSON, Markdown fences and the first object of an array are still accepted.
+- **Tools.** Only definitions exposed by this Agent can run. Knowledge skills and declared read-only plugins can run concurrently. Results retain request order. Identical successful reads can be reused within the event. Other plugins run serially, invalidate cached reads and skip repeated actions with identical arguments. HUB rejects `addRule`, `suppress` and `suppressOnce` as read-only. Check custom plugins for side effects before opting in.
+- **Timeouts and retries.** A tool timeout skips pending batches and requests a final assessment with available evidence. Built-in HTTP tools cancel their requests. Legacy plugins can keep running and holding a slot until they return. Verify any uncertain write. Only model requests retry on transient network errors or HTTP 429, 500, 502, 503 or 504. Backoff honors `Retry-After`. Retries never replay tools. The standalone Agent test keeps its five-minute overall timeout.
+- **Budgets.** HUB drops the oldest complete tool exchanges first. If the system prompt, original event and latest exchange still exceed the context limit, the run fails. A token budget requires usage on each successful model response and caps the next output by the remaining balance. The final request may exceed the budget because input usage arrives after the request. Calls inside plugins are excluded.
+- **Trace.** Agent Logs and standalone tests show reported input, output, cached and total tokens, retries, reuse, truncation and the reason for the final turn. Cached tokens count toward input once. Stored logs omit repeated request messages. Standalone tests show the message history.
 
 #### LLM Result Shape
 
@@ -529,7 +570,7 @@ timeout: 30s
 
 SKILL is a reusable capability module that agents can reference. Skills provide tools and knowledge to the LLM through a **progressive disclosure** pattern — the LLM sees tool descriptions upfront but only fetches full content on demand.
 
-Skill implementation is inferred from config: set **either** `builtin_ref` **or** `content` (mutually exclusive). All skills are defined by external YAML config.
+Skills provide reference material through YAML `content`. Authorize action plugins through the Agent’s `tools` list.
 
 #### Knowledge-style Skill (content)
 
@@ -546,34 +587,10 @@ content: |
 
 | Field | Required | Description |
 |-------|----------|-------------|
-| `description` | **Yes** | Short description shown to the LLM as the tool description. |
+| `description` | No | Short description shown to the LLM as the tool description. |
 | `content` | **Yes** | Full knowledge content returned on demand via `get_reference`. |
 
 **How it works:** This skill registers a single tool `get_reference` with the description field as its tool description. When the agent's LLM decides it needs this knowledge, it calls the tool and receives the full `content`. This keeps the initial context lean while making deep knowledge available on demand.
-
-#### Builtin-ref Skill (Go implementation)
-
-```yaml
-builtin_ref: hub_ruleset_editor    # Reference to a Go-implemented skill
-
-description: |
-  View and edit AgentSmith-HUB rulesets.
-
-config:                             # Optional config passed to the builtin
-  read_only: false
-```
-
-| Field | Required | Description |
-|-------|----------|-------------|
-| `builtin_ref` | **Yes** | Name of the built-in Go implementation. |
-| `description` | No | Human-readable description. |
-| `config` | No | Key-value config passed to the builtin factory. |
-
-#### Available Builtin Skills
-
-| builtin_ref | Functions | Description |
-|-------------|-----------|-------------|
-| `hub_ruleset_editor` | `list_rulesets`, `read_ruleset`, `verify_ruleset`, `write_ruleset` | Read, verify, and edit HUB rulesets. Write creates pending changes for human review. Set `config.read_only: true` to disable writes. |
 
 #### Example: Knowledge-style Skill for Ruleset Authoring
 
@@ -603,26 +620,33 @@ system_prompt: |
 
 skills:
   - hub_ruleset_expert     # knowledge skill: rules engine reference
-  - hub_ruleset_editor     # builtin skill: read/write rulesets
 
-tools: all
+tools: [getConfig, addRule]
+read_only_tools: [getConfig]
+writable_rulesets: [review_rules]
+allow_auto_apply: false
 max_rounds: 10
 timeout: 60s
 ```
 
-In this setup, the agent has access to both knowledge (rules engine reference docs) and action (ruleset CRUD). The LLM can look up syntax via `get_reference`, list/read existing rulesets, verify XML, and write changes — all within the ReAct loop.
+This example permits additions only to the existing `review_rules` Ruleset and requires manual publication. Grant `getConfig` only when needed. It returns raw local configuration that may contain secrets.
+
+**Rule writes**
+
+- `addRule(rulesetId, ruleContent, autoApply)` validates one XML rule and the resulting Ruleset. Without a policy override, `autoApply` defaults to `true`. Pass the boolean `false` to stage a draft. Pending edits and unloaded disk changes block writes.
+- Agent, Project, Ruleset and built-in plugin tests only validate `addRule`. They return `preview` without saving. A `pending` change needs manual publication. An `already_added` result identifies the existing rule.
+- `applied` means the leader saved the configuration and published a cluster instruction. A `runtime` value of `queued` means asynchronous refresh is scheduled. Confirm activation on running nodes. After a timeout or publication failure, check the saved file, operation history and cluster status before retrying.
+- The leader executes locally. Followers discover the leader’s API address and dedicated credential in Redis and forward one request. Upgrade the leader first. Keep inter-node HTTP and Redis on a trusted network. No HUB token belongs in the Agent YAML or prompt.
 
 #### Skills & Tools Practical Guidance
 
 - Start with `tools: []` and add only the plugin tools you truly need; this reduces latency and accidental tool calls.
 - Use `tools: all` only for broad assistant agents (rule-authoring copilots, deep triage assistants).
-- Pair a **knowledge skill** (`content`) with a **builtin/action skill** (`builtin_ref`) when the agent both reasons and edits.
-- For production safety, set write-capable builtin skills to read-only where possible (for example, `config.read_only: true`).
 
 #### Troubleshooting Skills/Tools Calls
 
 - Tool not called: improve `system_prompt` with explicit "when to call tool X" conditions.
-- Tool called too often: tighten prompt constraints and lower `max_rounds`.
+- For excessive tool calls, check repeated arguments, errors and the final turn reason in Trace before narrowing the prompt and tool permissions.
 - Wrong plugin chosen: restrict `tools` to a short allowlist instead of `all`.
 - Write actions rejected in cluster: verify request hits leader node, not follower.
 

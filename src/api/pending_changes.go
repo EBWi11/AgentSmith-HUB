@@ -11,6 +11,7 @@ import (
 	"AgentSmith-HUB/project"
 	"AgentSmith-HUB/rules_engine"
 	"AgentSmith-HUB/skill"
+	"context"
 	"fmt"
 	"net/http"
 	"os"
@@ -322,6 +323,11 @@ func VerifySinglePendingChange(c echo.Context) error {
 
 // CancelPendingChange cancels a single pending change and removes associated files
 func CancelPendingChange(c echo.Context) error {
+	if strings.TrimSuffix(c.Param("type"), "s") == "ruleset" {
+		rulesetWrites.Lock()
+		defer rulesetWrites.Unlock()
+	}
+
 	changeType := c.Param("type")
 	id := c.Param("id")
 
@@ -414,6 +420,9 @@ func CancelPendingChange(c echo.Context) error {
 
 // CancelAllPendingChanges cancels all pending changes
 func CancelAllPendingChanges(c echo.Context) error {
+	rulesetWrites.Lock()
+	defer rulesetWrites.Unlock()
+
 	ensurePendingChangesSynced(false)
 
 	changes := globalPendingChangeManager.GetAllChanges()
@@ -540,16 +549,13 @@ func reloadComponentUnified(req *ComponentReloadRequest) ([]string, error) {
 
 	// Phase 3: Write to file (optional based on source)
 	var filePath string
-	if req.WriteToFile {
+	if req.WriteToFile && req.Type != "ruleset" {
 		configRoot := common.Config.ConfigRoot
 		switch req.Type {
 		case "input":
 			filePath = path.Join(configRoot, "input", req.ID+".yaml")
 		case "output":
 			filePath = path.Join(configRoot, "output", req.ID+".yaml")
-		case "ruleset":
-			// Use folder-aware path resolution for rulesets
-			filePath, _ = findRulesetPaths(req.ID)
 		case "project":
 			filePath = path.Join(configRoot, "project", req.ID+".yaml")
 		case "plugin":
@@ -578,9 +584,6 @@ func reloadComponentUnified(req *ComponentReloadRequest) ([]string, error) {
 				tempPath = path.Join(configRoot, "input", req.ID+".yaml.new")
 			case "output":
 				tempPath = path.Join(configRoot, "output", req.ID+".yaml.new")
-			case "ruleset":
-				// Use folder-aware path resolution for rulesets
-				_, tempPath = findRulesetPaths(req.ID)
 			case "project":
 				tempPath = path.Join(configRoot, "project", req.ID+".yaml.new")
 			case "agent":
@@ -589,16 +592,7 @@ func reloadComponentUnified(req *ComponentReloadRequest) ([]string, error) {
 				tempPath = path.Join(configRoot, "skill", req.ID+".yaml.new")
 			}
 
-			if tempPath != "" {
-				if _, err := os.Stat(tempPath); err == nil {
-					err = os.Remove(tempPath)
-					if err != nil {
-						logger.Error("Failed to remove temp file after successful apply", "path", tempPath, "error", err)
-					} else {
-						logger.Info("Temp file removed after successful apply", "path", tempPath)
-					}
-				}
-			}
+			removeAppliedDraft(tempPath)
 		}
 	}
 
@@ -644,28 +638,11 @@ func reloadComponentUnified(req *ComponentReloadRequest) ([]string, error) {
 		affectedProjects = project.GetAffectedProjects("output", req.ID)
 
 	case "ruleset":
-		// Create new component instance
-		var newRuleset *rules_engine.Ruleset
 		var err error
-		if req.WriteToFile && filePath != "" {
-			newRuleset, err = rules_engine.NewRuleset(filePath, "", req.ID)
-		} else {
-			newRuleset, err = rules_engine.NewRuleset("", req.NewContent, req.ID)
-		}
+		affectedProjects, err = installRuleset(context.Background(), req, false)
 		if err != nil {
-			return nil, fmt.Errorf("failed to create ruleset: %w", err)
+			return nil, err
 		}
-		if newRuleset.Path == "" {
-			// Loading local content must retain its folder for future updates
-			// and local-file deletion checks.
-			newRuleset.Path, _ = findRulesetPaths(req.ID)
-		}
-
-		// Replace in global registry using safe accessors
-		project.SetRuleset(req.ID, newRuleset)
-		project.DeleteRulesetNew(req.ID)
-
-		affectedProjects = project.GetAffectedProjects("ruleset", req.ID)
 
 	case "project":
 		// Serialize the project stop/swap path with other lifecycle operations so
@@ -784,14 +761,8 @@ func reloadComponentUnified(req *ComponentReloadRequest) ([]string, error) {
 
 	// Phase 5: Update global config maps and sync to followers
 	if common.IsCurrentNodeLeader() {
-		updateGlobalComponentConfigMap(req.Type, req.ID, req.NewContent)
-
-		// Sync to followers using instruction system
-		if err := cluster.GlobalInstructionManager.PublishComponentPushChange(req.Type, req.ID, req.NewContent, affectedProjects); err != nil {
-			logger.Error("Failed to publish component push change instruction", "type", req.Type, "id", req.ID, "error", err)
-			if req.Type == "plugin" {
-				return nil, fmt.Errorf("failed to publish plugin change: %w", err)
-			}
+		if err := publishComponent(req, affectedProjects); err != nil && req.Type == "plugin" {
+			return nil, fmt.Errorf("failed to publish plugin change: %w", err)
 		}
 	}
 
@@ -821,6 +792,26 @@ func reloadComponentUnified(req *ComponentReloadRequest) ([]string, error) {
 	return affectedProjects, nil
 }
 
+func removeAppliedDraft(path string) {
+	if path != "" {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			logger.Error("Failed to remove temp file after successful apply", "path", path, "error", err)
+		}
+	}
+}
+
+func publishComponent(req *ComponentReloadRequest, affected []string) error {
+	updateGlobalComponentConfigMap(req.Type, req.ID, req.NewContent)
+	if cluster.GlobalInstructionManager == nil {
+		return fmt.Errorf("cluster instruction manager unavailable")
+	}
+	err := cluster.GlobalInstructionManager.PublishComponentPushChange(req.Type, req.ID, req.NewContent, affected)
+	if err != nil {
+		logger.Error("Failed to publish component push change instruction", "type", req.Type, "id", req.ID, "error", err)
+	}
+	return err
+}
+
 // updateGlobalComponentConfigMap updates the global component config map
 func updateGlobalComponentConfigMap(componentType, id, content string) {
 	common.SetRawConfig(componentType, id, content)
@@ -844,6 +835,10 @@ func ApplySingleChange(c echo.Context) error {
 
 	logger.Info("ApplySingleChange request", "type", req.Type, "id", req.ID)
 
+	if req.Type == "ruleset" {
+		rulesetWrites.Lock()
+		defer rulesetWrites.Unlock()
+	}
 	// Get pending change using safe accessors
 	var content string
 	var oldContent string
@@ -922,6 +917,16 @@ func ApplySingleChange(c echo.Context) error {
 		return c.JSON(http.StatusInternalServerError, map[string]string{"error": "Failed to apply change: " + err.Error()})
 	}
 
+	projectsToRestart := scheduleRuntimeRefresh(req.Type, req.ID, affectedProjects)
+	message := "Change applied successfully"
+	if len(projectsToRestart) > 0 {
+		message += ", projects are restarting asynchronously"
+	}
+	markPendingChangesDirty()
+	return c.JSON(http.StatusOK, map[string]any{"message": message, "projects_to_restart": projectsToRestart})
+}
+
+func scheduleRuntimeRefresh(componentType, componentID string, affectedProjects []string) []string {
 	// Track projects that will actually be restarted
 	projectsToRestart := []string{}
 
@@ -943,27 +948,20 @@ func ApplySingleChange(c echo.Context) error {
 			}
 		}
 
-		// Then apply runtime refresh asynchronously.
-		go func() {
-			refreshAffectedProjectsForComponentChange(req.Type, req.ID, projectsToRestart, "change_push", true)
-		}()
-
-		markPendingChangesDirty()
-		return c.JSON(http.StatusOK, map[string]interface{}{
-			"message":             "Change applied successfully, projects are restarting asynchronously",
-			"projects_to_restart": projectsToRestart,
-		})
+		if len(projectsToRestart) > 0 {
+			go refreshAffectedProjectsForComponentChange(componentType, componentID, projectsToRestart, "change_push", true)
+		}
 	}
-
-	markPendingChangesDirty()
-	return c.JSON(http.StatusOK, map[string]interface{}{
-		"message":             "Change applied successfully",
-		"projects_to_restart": []string{},
-	})
+	return projectsToRestart
 }
 
 // CreateTempFile creates a temporary file for editing
 func CreateTempFile(c echo.Context) error {
+	if strings.TrimSuffix(c.Param("type"), "s") == "ruleset" {
+		rulesetWrites.Lock()
+		defer rulesetWrites.Unlock()
+	}
+
 	componentType := c.Param("type")
 	id := c.Param("id")
 
@@ -1162,6 +1160,11 @@ func CheckTempFile(c echo.Context) error {
 
 // DeleteTempFile deletes component's temporary file
 func DeleteTempFile(c echo.Context) error {
+	if strings.TrimSuffix(c.Param("type"), "s") == "ruleset" {
+		rulesetWrites.Lock()
+		defer rulesetWrites.Unlock()
+	}
+
 	componentType := c.Param("type")
 	id := c.Param("id")
 

@@ -21,6 +21,9 @@
       <!-- Right panel: Results -->
       <div class="dialog-pane">
         <h4 class="text-sm font-medium text-gray-700 mb-2">Results:</h4>
+        <p v-if="isAgent" class="mb-2 text-xs text-slate-500">
+          <code>addRule</code> only validates rules in tests. No rules are saved or published.
+        </p>
         <div class="dialog-results">
           <div v-if="testLoading" class="flex justify-center items-center h-full">
             <div class="animate-spin rounded-full h-8 w-8 border-b-2 border-primary"></div>
