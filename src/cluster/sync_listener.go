@@ -29,30 +29,36 @@ type SyncListener struct {
 	stopChan         chan struct{}
 	currentVersion   int64
 	baseVersion      string
-	executionFlagTTL time.Duration // TTL for execution flag, default 5 minutes
+	executionFlagTTL time.Duration // Redis expiration in seconds
 	mu               sync.RWMutex
-	// syncMu serialises concurrent SyncInstructions calls.  Previously sl.mu
-	// (a full write-lock) was held for the entire sync including Phase 2
-	// instruction execution, which blocked GetCurrentVersion (used by the
-	// heartbeat) for minutes when restarts were involved.  Now sl.mu is only
-	// held in short critical sections for reading/writing version fields, while
-	// syncMu ensures only one sync runs at a time.
-	syncMu      sync.Mutex
-	pendingSync *followerSyncBatch
+	// syncMu serializes reconciliation. Heartbeats only need mu to read
+	// the last acknowledged version, even during slow project restarts.
+	syncMu        sync.Mutex
+	pendingSync   *followerSyncBatch
+	resetRequired bool
+	retryTarget   string
+	retryAt       time.Time
+	retryDelay    time.Duration
 }
 
-// A batch reaches this checkpoint after all component instructions are applied.
-// It is owned by syncMu and discarded whenever the local registry is reset.
+// Only the acknowledged cursor is visible to heartbeats. Keep partial work
+// under syncMu so retries never replay a successful delete, init or restart.
 type followerSyncBatch struct {
-	version  int64
-	plans    map[string]*projectRefreshPlan
-	commands []deferredProjectCommand
-	applied  int
-	total    int
+	version   int64
+	plans     map[string]*projectRefreshPlan
+	commands  []deferredProjectCommand
+	done      map[int64]bool
+	refreshed map[string]int64
+	total     int
+}
+
+func newFollowerSyncBatch() *followerSyncBatch {
+	return &followerSyncBatch{done: make(map[int64]bool), refreshed: make(map[string]int64)}
 }
 
 type projectRefreshPlan struct {
 	projectName string
+	version     int64
 	source      string
 	restart     bool
 	rulesets    map[string]struct{}
@@ -72,7 +78,7 @@ type projectRuntimeRefresher interface {
 }
 
 var GlobalSyncListener *SyncListener
-var syncRetryDelay = 10 * time.Second
+var errSyncBackoff = errors.New("waiting to retry follower sync")
 
 // InitSyncListener initializes the sync listener
 func InitSyncListener(nodeID string) {
@@ -153,12 +159,14 @@ func (sl *SyncListener) ResetForFullResync() {
 	sl.syncMu.Lock()
 	defer sl.syncMu.Unlock()
 	logger.Info("Resetting follower for full resync", "old_version", sl.GetCurrentVersion())
+	// Advertise the reset immediately, but keep serving until we have read
+	// the complete replacement snapshot.
 	sl.pendingSync = nil
-	sl.clearAllLocalComponents()
+	sl.resetRequired = true
+	sl.retryTarget = ""
 	sl.mu.Lock()
 	sl.currentVersion = 0
 	sl.mu.Unlock()
-	logger.Info("Follower reset completed", "new_version", sl.GetCurrentVersion())
 }
 
 // Start starts the sync listener (follower only)
@@ -168,50 +176,6 @@ func (sl *SyncListener) Start() {
 	}
 
 	go sl.listenSyncCommands()
-}
-
-// waitForLeaderReadyIfNeeded waits if leader is in compaction mode (version 0)
-func (sl *SyncListener) waitForLeaderReadyIfNeeded(targetVersion string) error {
-	// Parse target version to check if it's 0
-	parts := strings.Split(targetVersion, ".")
-	if len(parts) != 2 {
-		return nil // Invalid format, let SyncInstructions handle it
-	}
-
-	versionNum, err := strconv.ParseInt(parts[1], 10, 64)
-	if err != nil || versionNum > 0 {
-		return nil // Version > 0 or parse error, proceed normally
-	}
-
-	// Leader is in compaction mode (version = 0), wait for it to complete
-
-	maxWaitTime := 5 * time.Minute // Maximum wait time
-	checkInterval := 1 * time.Second
-	deadline := time.Now().Add(maxWaitTime)
-
-	for time.Now().Before(deadline) {
-		time.Sleep(checkInterval)
-
-		// Re-read leader version
-		leaderVersion, err := clusterRedisGet("cluster:leader_version")
-		if err != nil {
-			logger.Error("Failed to get leader version while waiting", "error", err)
-			continue
-		}
-
-		// Check if compaction completed
-		parts := strings.Split(leaderVersion, ".")
-		if len(parts) == 2 {
-			if versionNum, err := strconv.ParseInt(parts[1], 10, 64); err == nil && versionNum > 0 {
-				return nil
-			}
-		}
-	}
-
-	logger.Error("Timeout waiting for leader compaction to complete, will try sync anyway",
-		"node_id", sl.nodeID,
-		"max_wait_time", maxWaitTime)
-	return nil
 }
 
 // listenSyncCommands listens for sync commands from leader
@@ -308,231 +272,221 @@ func (sl *SyncListener) handleSyncCommand(syncCmd map[string]interface{}) {
 		return
 	}
 
-	if err := sl.SyncInstructions(leaderVersion); err != nil {
-		logger.Error("Failed to sync instructions", "error", err)
+	if err := sl.SyncInstructions(leaderVersion); errors.Is(err, errSyncBackoff) {
+		return
+	} else if err != nil {
+		logger.Error("Failed to sync instructions", "node_id", sl.nodeID, "current_version", sl.GetCurrentVersion(), "target_version", leaderVersion, "error", err)
 	} else if action == "sync" && sl.GetCurrentVersion() == leaderVersion {
 		GlobalHeartbeatManager.requestHeartbeat()
 	}
 }
 
-func (sl *SyncListener) SyncInstructions(toVersion string) error {
-	// Serialise concurrent sync attempts.  Previously sl.mu (a full write-lock)
-	// was held for the entire function, which blocked GetCurrentVersion (used
-	// by the heartbeat goroutine) while project restarts were running inside
-	// Phase 2.  Now syncMu guards the "one sync at a time" invariant, while
-	// sl.mu is only held in brief critical sections to read/write version fields.
+func (sl *SyncListener) SyncInstructions(toVersion string) (result error) {
 	sl.syncMu.Lock()
 	defer sl.syncMu.Unlock()
 
-	// Wait if leader is in compaction mode (version 0)
-	if err := sl.waitForLeaderReadyIfNeeded(toVersion); err != nil {
-		return fmt.Errorf("failed to wait for leader ready: %w", err)
+	base, number, ok := strings.Cut(toVersion, ".")
+	endVersion, err := strconv.ParseInt(number, 10, 64)
+	if !ok || base == "" || err != nil || endVersion < 0 {
+		return fmt.Errorf("invalid target version: %s", toVersion)
 	}
-
-	leaderParts := strings.Split(toVersion, ".")
-	if len(leaderParts) != 2 {
-		return fmt.Errorf("invalid target version format: %s", toVersion)
-	}
-
-	endVersion, err := strconv.ParseInt(leaderParts[1], 10, 64)
-	if err != nil {
-		return fmt.Errorf("invalid target version number: %s", leaderParts[1])
-	}
-
-	// PHASE 0: Detect leader session change and reset if needed.
-	// Read baseVersion under a short RLock; do the expensive clearAllLocalComponents
-	// outside any lock so the heartbeat is not blocked.
-	sl.mu.RLock()
-	baseChanged := sl.baseVersion != leaderParts[0]
-	oldVersion := sl.getCurrentVersionUnsafe()
-	sl.mu.RUnlock()
-
-	if baseChanged {
-		sl.pendingSync = nil
-		logger.Info("Follower needs full sync due to leader session change",
-			"from", oldVersion,
-			"to", toVersion,
-			"old_base", sl.baseVersion,
-			"new_base", leaderParts[0])
-
-		// clearAllLocalComponents is slow (stops projects); run without sl.mu.
-		sl.clearAllLocalComponents()
-
-		sl.mu.Lock()
-		sl.baseVersion = leaderParts[0]
-		sl.currentVersion = 0
-		logger.Info("Follower state reset for full resync", "new_version", sl.getCurrentVersionUnsafe())
-		sl.mu.Unlock()
-	}
-
-	if sl.pendingSync != nil {
-		if err := sl.finishSyncBatch(sl.pendingSync); err != nil {
-			return err
-		}
+	// A zero cursor is the leader's compaction fence, never a snapshot.
+	// The next heartbeat requests the published cursor without blocking Pub/Sub.
+	if endVersion == 0 {
+		return errSyncBackoff
 	}
 	sl.mu.RLock()
 	startVersion := sl.currentVersion
+	reset := sl.resetRequired || sl.baseVersion != base
 	sl.mu.RUnlock()
-	if endVersion <= startVersion {
+	if reset {
+		startVersion = 0
+	} else if endVersion <= startVersion {
 		return nil
+	} else if sl.pendingSync != nil && endVersion < sl.pendingSync.version {
+		return errSyncBackoff
 	}
 
-	// PHASE 1: Read all instructions from Redis (sets execution flag to block leader compaction).
-	if err := sl.SetFollowerExecutionFlag(sl.nodeID); err != nil {
-		logger.Error("Failed to set execution flag", "error", err)
+	// Heartbeats keep requesting an unacknowledged cursor. Back off only
+	// that cursor, never a new configuration or a new leader session.
+	if sl.retryTarget == toVersion && time.Now().Before(sl.retryAt) {
+		return errSyncBackoff
 	}
-
-	var missingInstructions []int64
-	var instructions []Instruction
-	var compacted uint64
-	readStartTime := time.Now()
-
-	for version := startVersion + 1; version <= endVersion; version++ {
-		key := fmt.Sprintf("cluster:instruction:%d", version)
-		data, err := clusterRedisGet(key)
-		if data == GetDeletedIntentionsString() {
-			compacted++
-			continue
+	defer func() {
+		if errors.Is(result, errSyncBackoff) {
+			return
 		}
-
-		if err != nil {
-			missingInstructions = append(missingInstructions, version)
-			logger.Error("Instruction not found in Redis", "version", version, "error", err)
-			continue
+		if result == nil {
+			sl.retryTarget = ""
+			return
 		}
-
-		var instruction Instruction
-		if err := json.Unmarshal([]byte(data), &instruction); err != nil {
-			logger.Error("Failed to unmarshal instruction", "version", version, "error", err)
-			missingInstructions = append(missingInstructions, version)
-			continue
-		} else if instruction.ComponentType != "DELETE" {
-			instructions = append(instructions, instruction)
+		if sl.retryTarget != toVersion {
+			sl.retryDelay = 10 * time.Second
 		} else {
-			compacted++
+			sl.retryDelay = min(time.Minute, 2*sl.retryDelay)
+		}
+		sl.retryTarget = toVersion
+		sl.retryAt = time.Now().Add(sl.retryDelay)
+	}()
+
+	if err := confirmLeaderVersion(toVersion); err != nil {
+		return err
+	}
+
+	// Resume transient hot-reload waits without reapplying components.
+	if pending := sl.pendingSync; !reset && pending != nil && pending.plans != nil {
+		if err := sl.finishSyncBatch(pending); err != nil {
+			return err
+		}
+		startVersion = pending.version
+		if startVersion == endVersion {
+			return nil
 		}
 	}
 
-	_ = time.Since(readStartTime)
-
-	// Clear execution flag immediately — allows leader to proceed with compaction.
-	// Phase 2 execution does NOT need to block the leader.
-	if err := sl.ClearFollowerExecutionFlag(sl.nodeID); err != nil {
-		logger.Error("Failed to clear execution flag", "error", err)
+	instructions, err := sl.readInstructions(startVersion, endVersion)
+	if err != nil {
+		return err
 	}
-
-	logger.Info("Instructions read", "count", len(instructions), "compacted", compacted)
-
-	// Handle missing instructions: reset and retry after a delay.
-	// The delay is outside sl.mu so the heartbeat can still report the current version.
-	if len(missingInstructions) > 0 {
-		totalExpected := endVersion - startVersion
-		missingRatio := float64(len(missingInstructions)) / float64(totalExpected)
-		logger.Error("Missing instructions detected, will reset and retry after delay",
-			"missing_count", len(missingInstructions),
-			"total_expected", totalExpected,
-			"missing_ratio", fmt.Sprintf("%.2f%%", missingRatio*100),
-			"missing_versions", missingInstructions)
-
-		sl.clearAllLocalComponents()
+	if err := confirmLeaderVersion(toVersion); err != nil {
+		return err
+	}
+	if reset {
+		if err := sl.clearAllLocalComponents(); err != nil {
+			return err
+		}
+		sl.pendingSync = nil
+		sl.resetRequired = false
 		sl.mu.Lock()
-		sl.currentVersion = 0
-		sl.baseVersion = leaderParts[0]
+		sl.baseVersion, sl.currentVersion = base, 0
 		sl.mu.Unlock()
-
-		logger.Info("Sleeping 10 seconds before retry due to missing instructions")
-		time.Sleep(syncRetryDelay) // outside sl.mu — heartbeat unblocked
-
-		return fmt.Errorf("sync incomplete: %d missing instructions", len(missingInstructions))
 	}
 
-	// PHASE 2: Execute all instructions locally.
-	// No locks are held here — project restarts / hot-reloads acquire their own
-	// locks internally and may take seconds to minutes.  GetCurrentVersion() and
-	// the heartbeat remain fully responsive throughout.
-	logger.Info("Executing instructions", "count", len(instructions))
-	applied := 0
-	var failedInstructions []string
-	refreshPlans := buildProjectRefreshPlans(instructions)
-	deferredProjectCommands := buildDeferredProjectCommands(instructions)
+	batch := sl.pendingSync
+	if batch == nil {
+		batch = newFollowerSyncBatch()
+		sl.pendingSync = batch
+	}
 
+	batch.version = endVersion
+	batch.total = len(instructions)
+	// Resolve the winner before filtering successful commands. Otherwise an
+	// earlier start can reappear on retry after a successful stop.
+	batch.commands = buildDeferredProjectCommands(instructions)
+	batch.commands = slices.DeleteFunc(batch.commands, func(c deferredProjectCommand) bool {
+		return batch.done[c.version]
+	})
+	instructions = slices.DeleteFunc(instructions, func(i Instruction) bool {
+		return i.ComponentType == "project" && PROJECT_OPERATION[i.Operation]
+	})
+	plans := buildProjectRefreshPlans(instructions)
+	for _, cmd := range batch.commands {
+		delete(plans, cmd.projectName)
+	}
 	sortInstructionsForExecution(instructions)
-
-	for _, instruction := range instructions {
-		version := instruction.Version
-		if version == 0 {
+	for index, instruction := range instructions {
+		if batch.done[instruction.Version] {
 			continue
 		}
-		if instruction.ComponentType == "project" && PROJECT_OPERATION[instruction.Operation] {
-			continue
-		}
-
 		if err := sl.applyInstruction(instruction); err != nil {
-			logger.Error("Failed to apply instruction",
-				"version", version,
-				"component", instruction.ComponentName,
-				"operation", instruction.Operation,
-				"error", err)
-			failedInstructions = append(failedInstructions,
-				fmt.Sprintf("v%d: %s %s %s (failed: %v)",
-					version, instruction.Operation, instruction.ComponentType, instruction.ComponentName, err))
-		} else {
-			applied++
+			// An invalid historical definition must not prevent its corrected
+			// replacement from being applied. Never bypass a failed deletion.
+			if supersededDefinition(instruction, instructions[index+1:]) {
+				batch.done[instruction.Version] = true
+				continue
+			}
+			return fmt.Errorf("failed instructions: v%d %s %s %s: %w", instruction.Version, instruction.Operation, instruction.ComponentType, instruction.ComponentName, err)
 		}
+		batch.done[instruction.Version] = true
 	}
+	batch.plans = plans
+	return sl.finishSyncBatch(batch)
+}
 
-	if len(failedInstructions) != 0 {
-		return sl.resetAfterSyncFailure(endVersion, failedInstructions)
+func supersededDefinition(old Instruction, later []Instruction) bool {
+	if !CUD_OPERATION[old.Operation] || old.Operation == "delete" {
+		return false
 	}
-	return sl.finishSyncBatch(&followerSyncBatch{
-		version: endVersion, plans: refreshPlans, commands: deferredProjectCommands,
-		applied: applied, total: len(instructions),
+	// Do not mask failure to stop a live project. Only an invalid project
+	// definition can be replaced without completing that stop.
+	if old.ComponentType == "project" && project.Verify("", old.Content) == nil {
+		return false
+	}
+	return slices.ContainsFunc(later, func(next Instruction) bool {
+		return next.Version > old.Version && next.ComponentType == old.ComponentType &&
+			next.ComponentName == old.ComponentName && CUD_OPERATION[next.Operation]
 	})
 }
 
-func (sl *SyncListener) finishSyncBatch(batch *followerSyncBatch) error {
-	if err := sl.executeProjectRefreshPlans(batch.plans); err != nil {
-		if errors.Is(err, project.ErrReloadBusy) || errors.Is(err, project.ErrRestartInProgress) {
-			// Retry the outstanding refreshes and commands. Component changes
-			// were already applied, including deletes that cannot be replayed.
-			sl.pendingSync = batch
-			return fmt.Errorf("sync deferred: %w", err)
-		}
-		return sl.resetAfterSyncFailure(batch.version, []string{err.Error()})
+// Numbered keys are reused across leader sessions. Check the cursor
+// before processing a notification and again after reading the batch.
+func confirmLeaderVersion(target string) error {
+	current, err := clusterRedisGet("cluster:leader_version")
+	if err != nil {
+		return fmt.Errorf("cannot confirm leader snapshot %s: %w", target, err)
 	}
-	if err := sl.executeDeferredProjectCommands(batch.commands); err != nil {
-		return sl.resetAfterSyncFailure(batch.version, []string{err.Error()})
+	if current != target {
+		return errSyncBackoff
+	}
+	return nil
+}
+
+// Read the entire range before touching live components. Missing keys or a
+// Redis outage cannot be repaired by deleting a healthy local registry.
+func (sl *SyncListener) readInstructions(start, end int64) ([]Instruction, error) {
+	if err := sl.SetFollowerExecutionFlag(sl.nodeID); err != nil {
+		return nil, err
+	}
+	defer func() {
+		if err := sl.ClearFollowerExecutionFlag(sl.nodeID); err != nil {
+			logger.Error("Failed to clear execution flag", "error", err)
+		}
+	}()
+	var instructions []Instruction
+	for i := start; i < end; i++ {
+		version := i + 1
+		data, err := clusterRedisGet(fmt.Sprintf("cluster:instruction:%d", version))
+		if err != nil {
+			return nil, fmt.Errorf("missing instructions: v%d: %w", version, err)
+		}
+		if data == GetDeletedIntentionsString() {
+			continue
+		}
+		var instruction Instruction
+		if err := json.Unmarshal([]byte(data), &instruction); err != nil {
+			return nil, fmt.Errorf("invalid instruction v%d: %w", version, err)
+		}
+		if instruction.ComponentType == "DELETE" {
+			continue
+		}
+		if instruction.Version != version {
+			return nil, fmt.Errorf("instruction v%d contains version %d", version, instruction.Version)
+		}
+		instructions = append(instructions, instruction)
+	}
+	return instructions, nil
+}
+
+func (sl *SyncListener) finishSyncBatch(batch *followerSyncBatch) error {
+	if err := sl.executeProjectRefreshPlans(batch); err != nil {
+		if !errors.Is(err, project.ErrReloadBusy) && !errors.Is(err, project.ErrRestartInProgress) {
+			batch.plans = nil
+		}
+		return fmt.Errorf("failed instructions: %w", err)
+	}
+	batch.plans = nil
+	if err := sl.executeDeferredProjectCommands(batch); err != nil {
+		return fmt.Errorf("failed instructions: %w", err)
 	}
 	sl.pendingSync = nil
 	sl.mu.Lock()
 	sl.currentVersion = batch.version
 	version := sl.getCurrentVersionUnsafe()
 	sl.mu.Unlock()
-	logger.Info("Follower sync completed", "version", version, "processed", batch.applied, "instruction_count", batch.total)
+	logger.Info("Follower sync completed", "version", version, "instruction_count", batch.total)
 	return nil
 }
 
-func (sl *SyncListener) resetAfterSyncFailure(targetVersion int64, failedInstructions []string) error {
-	logger.Error("Phase 2 failed: some instructions failed, will reset and retry after delay",
-		"node_id", sl.nodeID,
-		"failed_count", len(failedInstructions),
-		"current_version", sl.GetCurrentVersion(),
-		"target_version", targetVersion,
-		"failed_instructions", strings.Join(failedInstructions, "; "))
-
-	sl.pendingSync = nil
-	sl.clearAllLocalComponents()
-	sl.mu.Lock()
-	sl.currentVersion = 0
-	sl.mu.Unlock()
-
-	logger.Info("Sleeping 10 seconds before retry due to execution failures")
-	time.Sleep(syncRetryDelay) // outside sl.mu — heartbeat unblocked
-
-	return fmt.Errorf("sync incomplete: %d failed instructions", len(failedInstructions))
-}
-
-// ClearFollowerExecutionFlag clears the execution flag for a follower
 func (sl *SyncListener) ClearFollowerExecutionFlag(nodeID string) error {
 	key := fmt.Sprintf("cluster:execution_flag:%s", nodeID)
 	return clusterRedisDel(key)
@@ -625,6 +579,7 @@ func buildProjectRefreshPlans(instructions []Instruction) map[string]*projectRef
 				}
 				plans[projectName] = plan
 			}
+			plan.version = max(plan.version, instruction.Version)
 			if source != "" {
 				plan.source = source
 			}
@@ -698,7 +653,8 @@ func buildDeferredProjectCommands(instructions []Instruction) []deferredProjectC
 	return commands
 }
 
-func (sl *SyncListener) executeProjectRefreshPlans(plans map[string]*projectRefreshPlan) error {
+func (sl *SyncListener) executeProjectRefreshPlans(batch *followerSyncBatch) error {
+	plans := batch.plans
 	projectNames := make([]string, 0, len(plans))
 	for projectName := range plans {
 		projectNames = append(projectNames, projectName)
@@ -707,6 +663,9 @@ func (sl *SyncListener) executeProjectRefreshPlans(plans map[string]*projectRefr
 
 	for _, projectName := range projectNames {
 		plan := plans[projectName]
+		if v, ok := batch.refreshed[projectName]; ok && plan.version <= v {
+			continue
+		}
 		proj, exists := project.GetProject(plan.projectName)
 		if !exists {
 			logger.Error("Follower: Project to refresh not found", "project", plan.projectName)
@@ -717,6 +676,7 @@ func (sl *SyncListener) executeProjectRefreshPlans(plans map[string]*projectRefr
 			return err
 		}
 		delete(plans, projectName)
+		batch.refreshed[projectName] = plan.version
 	}
 	return nil
 }
@@ -780,27 +740,30 @@ func executeProjectRefreshPlan(plan *projectRefreshPlan, proj projectRuntimeRefr
 	return nil
 }
 
-func (sl *SyncListener) executeDeferredProjectCommands(commands []deferredProjectCommand) error {
-	if len(commands) == 0 {
+func (sl *SyncListener) executeDeferredProjectCommands(batch *followerSyncBatch) error {
+	if len(batch.commands) == 0 {
 		return nil
 	}
 	if globalProjectCmdHandler == nil {
 		return fmt.Errorf("project command handler not initialized")
 	}
 
-	for _, command := range commands {
+	var failures error
+	for _, command := range batch.commands {
 		if _, exists := project.GetProject(command.projectName); !exists {
-			return fmt.Errorf("deferred project command v%d %s %s references missing project",
-				command.version, command.operation, command.projectName)
+			failures = errors.Join(failures, fmt.Errorf("deferred project command v%d %s %s references missing project",
+				command.version, command.operation, command.projectName))
+			continue
 		}
-
 		if err := globalProjectCmdHandler.ExecuteCommandWithOptions(command.projectName, command.operation, true); err != nil {
-			return fmt.Errorf("failed to execute deferred project command v%d %s %s: %w",
-				command.version, command.operation, command.projectName, err)
+			failures = errors.Join(failures, fmt.Errorf("failed to execute deferred project command v%d %s %s: %w",
+				command.version, command.operation, command.projectName, err))
+			continue
 		}
+		batch.done[command.version] = true
+		batch.refreshed[command.projectName] = batch.version
 	}
-
-	return nil
+	return failures
 }
 
 // applyInstruction applies a single instruction snapshot read during Phase 1.
@@ -852,112 +815,44 @@ func (sl *SyncListener) applyInstruction(instruction Instruction) error {
 	return nil
 }
 
-// clearAllLocalComponents clears all local components and projects when leader session changes
-// This function never fails - it will try best effort to clean everything
-// IMPORTANT: This ensures complete cleanup of all running resources before full resync
-func (sl *SyncListener) clearAllLocalComponents() {
-	logger.Info("Follower resetting all components",
-		"node_id", sl.nodeID,
-		"reason", "full_resync_required")
-
-	// Step 1: Stop ALL projects (running, starting, error state, even stopped ones)
-	// This ensures all inputs/outputs/channels are properly closed
-	var allProjects []*project.Project
-	project.ForEachProject(func(projectName string, proj *project.Project) bool {
-		allProjects = append(allProjects, proj)
-		return true
-	})
-
-	// Stop projects one by one, wait for each to complete
-	stoppedCount := 0
-	failedCount := 0
-	for _, proj := range allProjects {
-
-		// Force stop regardless of current status
-		if err := proj.Stop(true); err != nil {
-			logger.Error("Failed to stop project during cleanup, will force delete anyway",
-				"project", proj.Id,
-				"error", err)
-			failedCount++
-		} else {
-			stoppedCount++
+// Keep references on a real stop failure so a retry can finish cleanup.
+func (sl *SyncListener) clearAllLocalComponents() error {
+	logger.Info("Follower resetting all components", "node_id", sl.nodeID)
+	common.ProjectOperationMu.Lock()
+	defer common.ProjectOperationMu.Unlock()
+	projects := project.GetAllProjects()
+	for _, proj := range projects {
+		if proj.GetStatus() == common.StatusStopped {
+			continue
 		}
-
-		// Give a brief moment for resources to be released
-		time.Sleep(100 * time.Millisecond)
+		if err := proj.Stop(false); err != nil {
+			return fmt.Errorf("failed to stop project %s during cleanup: %w", proj.Id, err)
+		}
 	}
 
-	// Step 2: Collect all component IDs before deletion
-	var projectIDs, inputIDs, outputIDs, rulesetIDs, pluginIDs, agentIDs, skillIDs []string
-
-	project.ForEachProject(func(projectName string, _ *project.Project) bool {
-		projectIDs = append(projectIDs, projectName)
-		return true
-	})
-
-	for id := range project.GetAllInputs() {
-		inputIDs = append(inputIDs, id)
-	}
-
-	for id := range project.GetAllOutputs() {
-		outputIDs = append(outputIDs, id)
-	}
-
-	for id := range project.GetAllRulesets() {
-		rulesetIDs = append(rulesetIDs, id)
-	}
-
-	common.ForEachRawConfig("plugin", func(pluginID, _ string) bool {
-		pluginIDs = append(pluginIDs, pluginID)
-		return true
-	})
-
-	project.ForEachAgent(func(id string, _ *agent.Agent) bool {
-		agentIDs = append(agentIDs, id)
-		return true
-	})
-
-	project.ForEachSkill(func(id string, _ *skill.Skill) bool {
-		skillIDs = append(skillIDs, id)
-		return true
-	})
-
-	// Step 3: Delete all component instances
-	// Order: projects first, then agents, then skills, then the rest
-
-	for _, id := range projectIDs {
+	for id := range projects {
 		project.DeleteProject(id)
 	}
-
-	for _, id := range agentIDs {
+	for id := range project.GetAllAgents() {
 		project.DeleteAgent(id)
 	}
-
-	for _, id := range skillIDs {
+	for id := range project.GetAllSkills() {
 		project.DeleteSkill(id)
 	}
-
-	for _, id := range inputIDs {
+	for id := range project.GetAllInputs() {
 		project.DeleteInput(id)
 	}
-
-	for _, id := range outputIDs {
+	for id := range project.GetAllOutputs() {
 		project.DeleteOutput(id)
 	}
-
-	for _, id := range rulesetIDs {
+	for id := range project.GetAllRulesets() {
 		project.DeleteRuleset(id)
 	}
-
-	// Step 4: Clear all raw config maps (memory cleanup)
-	// This includes plugins, inputs, outputs, rulesets, projects
 	plugin.ResetManagedPluginsForResync()
 	common.ClearAllRawConfigsForAllTypes()
 
-	// Step 5: Give system a moment to fully release all resources
-	time.Sleep(500 * time.Millisecond)
-
 	logger.Info("Follower reset complete")
+	return nil
 }
 
 // createComponentInstance creates actual component instances from configuration
@@ -1039,27 +934,44 @@ func (sl *SyncListener) deleteComponentInstance(componentType, componentName str
 		logger.Debug("Deleted ruleset instance", "name", componentName)
 
 	case "project":
-		if proj, exists := project.GetProject(componentName); exists {
-			// Stop(true) handles non-stoppable states gracefully; no need to
-			// read proj.Status without a lock before calling it.
-			_ = proj.Stop(true)
+		common.ProjectOperationMu.Lock()
+		defer common.ProjectOperationMu.Unlock()
+		if proj, exists := project.GetProject(componentName); exists && proj.GetStatus() != common.StatusStopped {
+			if err := proj.Stop(false); err != nil {
+				return fmt.Errorf("stop project %s before deletion: %w", componentName, err)
+			}
 		}
 		project.DeleteProject(componentName)
 		logger.Debug("Deleted project instance", "name", componentName)
 
 	case "plugin":
+		if _, ok := plugin.GetPlugin(componentName); !ok {
+			if _, staged := plugin.GetPluginNew(componentName); !staged {
+				break
+			}
+		}
 		if _, err := project.SafeDeletePluginComponent(componentName); err != nil {
 			return fmt.Errorf("failed to delete plugin %s: %w", componentName, err)
 		}
 		logger.Debug("Deleted plugin instance", "name", componentName)
 
 	case "skill":
+		if _, ok := project.GetSkill(componentName); !ok {
+			if _, staged := project.GetSkillNew(componentName); !staged {
+				break
+			}
+		}
 		if _, err := project.SafeDeleteSkillComponent(componentName); err != nil {
 			return fmt.Errorf("failed to delete skill %s: %w", componentName, err)
 		}
 		logger.Debug("Deleted skill instance", "name", componentName)
 
 	case "agent":
+		if _, ok := project.GetAgent(componentName); !ok {
+			if _, staged := project.GetAgentNew(componentName); !staged {
+				break
+			}
+		}
 		if _, err := project.SafeDeleteAgentComponent(componentName); err != nil {
 			return fmt.Errorf("failed to delete agent %s: %w", componentName, err)
 		}
@@ -1075,11 +987,16 @@ func (sl *SyncListener) deleteComponentInstance(componentType, componentName str
 
 // updateComponentInstance updates existing component instances with new configuration
 func (sl *SyncListener) updateComponentInstance(componentType, componentName, content string) error {
-	// For updates, we delete the old instance and create a new one
-	if err := sl.deleteComponentInstance(componentType, componentName); err != nil {
-		logger.Error("Failed to delete old component instance during update", "type", componentType, "name", componentName, "error", err)
+	// Component constructors publish only after validation. A project also
+	// owns a live runtime which must stop before it can be replaced.
+	if componentType == "project" {
+		if err := project.Verify("", content); err != nil {
+			return err
+		}
+		if err := sl.deleteComponentInstance(componentType, componentName); err != nil {
+			return err
+		}
 	}
-
 	return sl.createComponentInstance(componentType, componentName, content)
 }
 

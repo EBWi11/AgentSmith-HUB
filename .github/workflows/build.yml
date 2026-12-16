@@ -132,13 +132,13 @@ jobs:
           exit 1
         fi
 
-    - name: Test upgrade, graceful shutdown, Kafka and Yaegi
+    - name: Test cluster sync, upgrade, graceful shutdown, Kafka and Yaegi
       if: matrix.arch == 'amd64'
       working-directory: src
       run: |
         export LD_LIBRARY_PATH="$PWD/../lib/linux/amd64"
         export CGO_LDFLAGS="-L$LD_LIBRARY_PATH"
-        go test -count=1 ./upgrade
+        go test -count=1 ./upgrade ./cluster
         go test -count=1 -run 'Test(Shutdown|Kafka|Yaegi|UpgradeManagementBoundary|ESAndClickHouseFlushTail)' . ./common ./plugin ./project ./api
 
     - name: Verify AMD64 CPU compatibility

@@ -120,9 +120,11 @@ func TestExecuteDeferredProjectCommandsFailsForMissingProjects(t *testing.T) {
 	globalProjectCmdHandler = handler
 
 	sl := &SyncListener{}
-	err := sl.executeDeferredProjectCommands([]deferredProjectCommand{
+	batch := newFollowerSyncBatch()
+	batch.commands = []deferredProjectCommand{
 		{projectName: "missing-project", operation: "restart", version: 7},
-	})
+	}
+	err := sl.executeDeferredProjectCommands(batch)
 	if err == nil {
 		t.Fatal("expected missing retained project command to fail the sync")
 	}

@@ -828,22 +828,31 @@ func (im *InstructionManager) InitializeLeaderInstructions() error {
 	})
 
 	// 7. Add all projects LAST (projects depend on all above components)
+	publishedProjects := make(map[string]struct{})
 	common.ForEachRawConfig("project", func(projectID, config string) bool {
 		if err := publishInstructionDirectly(projectID, "project", config, "add", nil, nil); err != nil {
 			logger.Error("Failed to publish project add instruction", "project", projectID, "error", err)
 			failedComponents = append(failedComponents, fmt.Sprintf("project:%s", projectID))
+		} else {
+			publishedProjects[projectID] = struct{}{}
 		}
 		return true
 	})
 
 	// 8. Start running projects
 
-	userIntentions, err := common.GetAllProjectUserIntentions()
+	userIntentions, err := clusterProjectIntentions()
 	if err != nil {
 		return fmt.Errorf("failed to load project user intentions during initialization: %w", err)
 	}
 	for projectID, wantRunning := range userIntentions {
 		if wantRunning {
+			// Older installations may retain intentions after a project is gone.
+			// Never publish a start without a definition in this snapshot.
+			if _, exists := publishedProjects[projectID]; !exists {
+				logger.Warn("Skipping stale project start intention", "project", projectID)
+				continue
+			}
 			if err := publishInstructionDirectly(projectID, "project", "", "start", nil, nil); err != nil {
 				logger.Error("Failed to publish project start instruction", "project", projectID, "error", err)
 				failedComponents = append(failedComponents, fmt.Sprintf("project_start:%s", projectID))

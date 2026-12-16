@@ -141,11 +141,9 @@ func TestCompactionHistoryStillReplaysOnFollowerAfterProjectStateMaterializes(t 
 	resetProjectStateForTest()
 
 	oldHandler := globalProjectCmdHandler
-	oldSyncRetryDelay := syncRetryDelay
 	restoreProjectConfigStore := project.SetProjectConfigStoreForTest(func(string, string) error { return nil })
 	defer func() {
 		globalProjectCmdHandler = oldHandler
-		syncRetryDelay = oldSyncRetryDelay
 		restoreProjectConfigStore()
 		resetProjectStateForTest()
 		common.SetNodeLeadership(false, "")
@@ -183,7 +181,6 @@ func TestCompactionHistoryStillReplaysOnFollowerAfterProjectStateMaterializes(t 
 	resetProjectStateForTest()
 	handler := &fakeProjectCommandHandler{}
 	globalProjectCmdHandler = handler
-	syncRetryDelay = 0
 
 	sl := &SyncListener{
 		nodeID:           "follower-test",
@@ -206,20 +203,17 @@ func TestCompactionHistoryStillReplaysOnFollowerAfterProjectStateMaterializes(t 
 	}
 }
 
-func TestSyncInstructionsResetsFollowerOnMissingInstruction(t *testing.T) {
+func TestSyncInstructionsDoesNotAdvanceOnMissingInstruction(t *testing.T) {
 	store := newFakeClusterRedis()
 	store.install(t)
 	resetProjectStateForTest()
 
-	oldSyncRetryDelay := syncRetryDelay
 	defer func() {
-		syncRetryDelay = oldSyncRetryDelay
 		resetProjectStateForTest()
 		common.SetNodeLeadership(false, "")
 	}()
 
 	common.SetNodeLeadership(false, "follower-test")
-	syncRetryDelay = 0
 
 	if _, err := store.set("cluster:leader_version", "sess.3", 0); err != nil {
 		t.Fatalf("failed to set leader version: %v", err)
@@ -261,18 +255,16 @@ func TestSyncInstructionsDoesNotAdvanceVersionWhenDeferredProjectCommandFails(t 
 	resetProjectStateForTest()
 
 	oldHandler := globalProjectCmdHandler
-	oldSyncRetryDelay := syncRetryDelay
 	defer func() {
 		globalProjectCmdHandler = oldHandler
-		syncRetryDelay = oldSyncRetryDelay
 		resetProjectStateForTest()
 		common.SetNodeLeadership(false, "")
 	}()
 
 	common.SetNodeLeadership(false, "follower-test")
 	globalProjectCmdHandler = &fakeProjectCommandHandler{}
-	syncRetryDelay = 0
 
+	store.set("cluster:leader_version", "sess.1", 0)
 	instruction := `{"version":1,"component_name":"missing-project","component_type":"project","operation":"stop","timestamp":1}`
 	if _, err := store.set("cluster:instruction:1", instruction, 0); err != nil {
 		t.Fatalf("failed to seed project stop instruction: %v", err)
@@ -500,12 +492,8 @@ func TestFollowerResumesAppliedBatchBeforeReadingNewInstructions(t *testing.T) {
 	existing := &project.Project{Id: projectID, Status: common.StatusStopped}
 	project.SetProject(projectID, existing)
 
-	// Version 2 already deleted this skill. A replay would treat the missing
-	// component as a failure and clear the follower's local registry.
-	if _, err := store.set("cluster:instruction:2",
-		`{"version":2,"component_name":"deleted-skill","component_type":"skill","operation":"delete"}`, 0); err != nil {
-		t.Fatal(err)
-	}
+	// Redis no longer has version 2. Resume its checkpoint before reading
+	// version 3, without going back to Redis for the applied instruction.
 	instruction := Instruction{
 		Version: 3, ComponentName: "new-output", ComponentType: "output", Operation: "add", Content: testOutputRaw,
 	}
@@ -518,11 +506,11 @@ func TestFollowerResumesAppliedBatchBeforeReadingNewInstructions(t *testing.T) {
 	}
 
 	sl := &SyncListener{nodeID: "follower-test", baseVersion: "sess", currentVersion: 1, executionFlagTTL: 1}
-	sl.pendingSync = &followerSyncBatch{
-		version: 2,
-		plans: map[string]*projectRefreshPlan{
-			projectID: {projectName: projectID, rulesets: map[string]struct{}{"new-ruleset": {}}},
-		},
+	store.set("cluster:leader_version", "sess.3", 0)
+	sl.pendingSync = newFollowerSyncBatch()
+	sl.pendingSync.version = 2
+	sl.pendingSync.plans = map[string]*projectRefreshPlan{
+		projectID: {projectName: projectID, rulesets: map[string]struct{}{"new-ruleset": {}}},
 	}
 	if err := sl.SyncInstructions("sess.3"); err != nil {
 		t.Fatal(err)

@@ -3,6 +3,7 @@ package cluster
 import "AgentSmith-HUB/common"
 
 var (
+	clusterProjectIntentions           = common.GetAllProjectUserIntentions
 	clusterRedisGet                    = common.RedisGet
 	clusterRedisSet                    = common.RedisSet
 	clusterRedisDel                    = common.RedisDel
@@ -17,6 +18,7 @@ var (
 )
 
 func resetClusterRedisHooks() {
+	clusterProjectIntentions = common.GetAllProjectUserIntentions
 	clusterRedisGet = common.RedisGet
 	clusterRedisSet = common.RedisSet
 	clusterRedisDel = common.RedisDel
