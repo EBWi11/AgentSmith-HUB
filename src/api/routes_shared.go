@@ -33,6 +33,7 @@ func registerSharedPublicRoutes(e *echo.Echo) {
 
 func registerSharedReadRoutes(auth *echo.Group) {
 	auth.GET("/upgrade", upgradeStatus)
+	auth.GET("/upgrade/changes", upgradeChanges)
 	auth.GET("/projects", getProjects)
 	auth.GET("/projects/:id", getProject)
 	auth.GET("/project-error/:id", getProjectError)

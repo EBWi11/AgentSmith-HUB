@@ -676,7 +676,9 @@ The default HUB image is `ghcr.io/ebwi11/agentsmith-hub:latest`. Set `HUB_IMAGE`
 
 #### Upgrading HUB from Overview
 
-On the leader, click the version indicator in **Overview**. Review the GitHub release and selected nodes, choose the online cluster or just the leader, then confirm. Checks are cached for 15 minutes. **Check again** refreshes immediately. Checks alone never install updates.
+On the leader, click the version indicator in **Overview** and choose the online cluster or just the leader. HUB offers an update once both architectures' packages and SHA-256 files are uploaded. Each node downloads the package for its architecture. Checks are cached for 15 minutes, or one minute during publication. **Check again** refreshes immediately. Only confirmation starts an upgrade.
+
+HUB upgrades only to the latest release. Before and during an upgrade, **What's changed** lists every commit from the oldest selected version through the target, including all intermediate releases, newest first. Click a short hash to open the commit or the version range to see the full comparison. Upgrades still work if the list is unavailable.
 
 - In-place upgrades support official Linux amd64 and arm64 packages. Older deployments need a one-time installation of a release containing the updater. Each node needs its own writable installation directory, temporary disk space, access to GitHub and the trusted cluster Redis. For containers, pull the new image and recreate the container.
 - Each selected node downloads locally and verifies SHA-256, the packaged version and the binary's `-version`. Nodes already on the release are skipped. The local archive is released after verification and extraction. Temporary files are removed on success. Followers restart one at a time, with heartbeat and configuration sync checks, then the leader restarts. Processing pauses on each restarting node. Upgrade offline nodes separately when they return.

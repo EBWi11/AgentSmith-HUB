@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -75,7 +76,14 @@ func fakeRelease(t *testing.T, tag, extra string) *source {
 	data := tarball(t, tag, extra)
 	name := binary + "-" + runtime.GOARCH + ".tar.gz"
 	sum := fmt.Sprintf("%x", sha256.Sum256(data))
-	metadata, err := json.Marshal(release{Tag: newTag, Assets: []asset{{Name: name, Size: int64(len(data)), Digest: "sha256:" + sum}, {Name: name + ".sha256"}}})
+	r := release{Tag: newTag}
+	for _, arch := range []string{"amd64", "arm64"} {
+		file := binary + "-" + arch + ".tar.gz"
+		r.Assets = append(r.Assets,
+			asset{Name: file, State: "uploaded", Size: int64(len(data)), Digest: "sha256:" + sum},
+			asset{Name: file + ".sha256", State: "uploaded", Size: int64(len(sum) + len(file) + 3)})
+	}
+	metadata, err := json.Marshal(r)
 	must(t, err)
 	if extra == "bad checksum" {
 		sum = strings.Repeat("0", 64)
@@ -86,6 +94,13 @@ func fakeRelease(t *testing.T, tag, extra string) *source {
 		switch {
 		case req.URL.String() == latestURL:
 			result = metadata
+		case req.Method == http.MethodHead:
+			for _, a := range r.Assets {
+				if req.URL.String() == r.assetURL(a.Name) {
+					return &http.Response{StatusCode: 200, ContentLength: a.Size, Body: http.NoBody}, nil
+				}
+			}
+			return nil, errors.New("unknown asset")
 		case strings.HasSuffix(req.URL.Path, "/"+newTag+"/"+name):
 			result = data
 		case strings.HasSuffix(req.URL.Path, "/"+newTag+"/"+name+".sha256"):
@@ -96,6 +111,50 @@ func fakeRelease(t *testing.T, tag, extra string) *source {
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(result))}, nil
 	})
 	return s
+}
+
+func TestReleasePending(t *testing.T) {
+	l, _ := testCluster(t)
+	ctx := t.Context()
+	r, err := l.src.latest(ctx, true)
+	must(t, err)
+	ready := r.Assets
+	l.src.client.Transport = transport(func(req *http.Request) (*http.Response, error) {
+		if req.URL.String() != latestURL {
+			t.Errorf("unexpected request %s", req.URL)
+		}
+		data, err := json.Marshal(r)
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(data))}, err
+	})
+	for i := range ready {
+		r.Assets = ready[:i]
+		st, err := l.Status(ctx, true)
+		must(t, err)
+		if !st.Pending || st.Available || st.Latest != "" || st.Error != "" {
+			t.Fatalf("%d assets: %+v", i, st)
+		}
+	}
+	r.Assets = append([]asset(nil), ready...)
+	r.Assets[0].State = "starter"
+	if _, err := l.Start(ctx, newTag, "leader", []string{"L"}); !errors.Is(err, errReleasePending) {
+		t.Fatalf("started during upload: %v", err)
+	}
+	r.Assets[0] = ready[0]
+	r.Assets[1].Size = 0
+	if _, err := l.src.latest(ctx, true); !errors.Is(err, errReleasePending) {
+		t.Fatalf("empty checksum: %v", err)
+	}
+	r.Assets = ready
+	st, err := l.Status(ctx, false)
+	must(t, err)
+	if !st.Pending || time.Until(l.src.expires) > time.Minute {
+		t.Fatal("unexpected pending cache")
+	}
+	st, err = l.Status(ctx, true)
+	must(t, err)
+	if st.Pending || !st.Available || st.Latest != newTag || st.Job != nil {
+		t.Fatalf("completed upload: %+v", st)
+	}
 }
 
 func TestRejectInvalidReleases(t *testing.T) {
@@ -140,6 +199,106 @@ func testCluster(t *testing.T) (*Manager, *Manager) {
 	l, f := node("L"), node("F")
 	l.Peers = func() []Node { return []Node{f.Self} }
 	return l, f
+}
+
+func TestUpgradeChanges(t *testing.T) {
+	l, f := testCluster(t)
+	ctx := t.Context()
+	f.Self.Version = "v0.1.9-beta.8"
+	original := l.src.client.Transport
+	var compared []string
+	l.src.client.Transport = transport(func(req *http.Request) (*http.Response, error) {
+		if req.URL.String() == latestURL {
+			return original.RoundTrip(req)
+		}
+		page, err := strconv.Atoi(req.URL.Query().Get("page"))
+		if err != nil || req.URL.Query().Get("per_page") != "100" || page != len(compared)%3+1 {
+			t.Fatalf("unexpected page: %s", req.URL)
+		}
+		compared = append(compared, req.URL.Path)
+		var items []string
+		for i := (page-1)*100 + 1; i <= min(page*100, 253); i++ {
+			items = append(items, fmt.Sprintf(`{"sha":"%040x","commit":{"message":"Title %d\n\nBody"}}`, i, i))
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"total_commits":253,"commits":[` + strings.Join(items, ",") + `]}`))}, nil
+	})
+	leader, err := l.Changes(ctx, "leader")
+	must(t, err)
+	if leader.Base != oldTag || leader.Target != newTag || len(leader.Commits) != 253 {
+		t.Fatalf("unexpected comparison: %s...%s (%d)", leader.Base, leader.Target, len(leader.Commits))
+	}
+	for i, c := range leader.Commits {
+		if c.Title != fmt.Sprintf("Title %d", 253-i) || c.SHA != fmt.Sprintf("%040x", 253-i) {
+			t.Fatalf("unexpected commit at %d: %+v", i, c)
+		}
+	}
+	cluster, err := l.Changes(ctx, "cluster")
+	must(t, err)
+	const prefix = "/repos/" + repo + "/compare/"
+	if cluster.Base != f.Self.Version || len(cluster.Commits) != 253 || len(compared) != 6 {
+		t.Fatalf("wrong release range: %s %v", cluster.Base, compared)
+	}
+	for i, path := range compared {
+		if path != prefix+[]string{oldTag, f.Self.Version}[i/3]+"..."+newTag {
+			t.Fatalf("wrong page range: %s", path)
+		}
+	}
+	_, err = l.Start(ctx, newTag, "cluster", []string{"F", "L"})
+	must(t, err)
+	f.Self.Version = newTag
+	during, err := l.Changes(ctx, "leader")
+	must(t, err)
+	if during.Base != cluster.Base || len(during.Commits) != 253 || len(compared) != 6 {
+		t.Fatalf("lost the original job range: %s %v", during.Base, compared)
+	}
+}
+
+func TestCompareRejectsPartialHistory(t *testing.T) {
+	var items []string
+	for i := 1; i <= 100; i++ {
+		items = append(items, fmt.Sprintf(`{"sha":"%040x","commit":{"message":"Title %d"}}`, i, i))
+	}
+	first := `{"total_commits":101,"commits":[` + strings.Join(items, ",") + `]}`
+	for _, second := range []string{
+		"", // rate limited
+		`{"total_commits":101,"commits":[]}`,
+		`{"total_commits":102,"commits":[` + items[0] + `]}`,
+		`{"total_commits":101,"commits":[` + items[0] + `]}`, // duplicate
+		`{"total_commits":101,"commits":[{"sha":"../bad"}]}`,
+	} {
+		s := github()
+		s.client.Transport = transport(func(req *http.Request) (*http.Response, error) {
+			if req.URL.Query().Get("page") == "1" {
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(first))}, nil
+			}
+			if second == "" {
+				return &http.Response{StatusCode: 429, Body: http.NoBody}, nil
+			}
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(second))}, nil
+		})
+		if got := s.compare(t.Context(), oldTag, newTag); got != nil {
+			t.Fatalf("returned %d commits for broken page %q", len(got), second)
+		}
+	}
+}
+
+func TestUpgradeChangesUnavailable(t *testing.T) {
+	l, _ := testCluster(t)
+	ctx := t.Context()
+	original := l.src.client.Transport
+	l.src.client.Transport = transport(func(req *http.Request) (*http.Response, error) {
+		if req.URL.String() == latestURL {
+			return original.RoundTrip(req)
+		}
+		return &http.Response{StatusCode: 429, Body: http.NoBody}, nil
+	})
+	changes, err := l.Changes(ctx, "leader")
+	must(t, err)
+	if changes.Base != oldTag || changes.Target != newTag || len(changes.Commits) != 0 {
+		t.Fatalf("missing comparison fallback: %+v", changes)
+	}
+	_, err = l.Start(ctx, newTag, "leader", []string{"L"})
+	must(t, err)
 }
 
 func TestRollingUpgrade(t *testing.T) {
@@ -391,7 +550,7 @@ func TestRateLimitedReleaseDiscovery(t *testing.T) {
 			if req.URL.String() == latestURL {
 				return &http.Response{StatusCode: 403, Body: http.NoBody}, nil
 			}
-			if req.Method == "HEAD" {
+			if req.Method == "HEAD" && req.URL.Path == "/"+repo+"/releases/latest" {
 				return &http.Response{StatusCode: 302, Body: http.NoBody, Header: http.Header{"Location": []string{location}}}, nil
 			}
 			return orig.RoundTrip(req)
@@ -404,10 +563,20 @@ func TestRateLimitedReleaseDiscovery(t *testing.T) {
 			continue
 		}
 		must(t, err)
-		if r.Tag != newTag || !r.redirectOnly {
+		if r.Tag != newTag || len(r.Assets) != 4 {
 			t.Fatal(r)
 		}
 		_, err = src.prepare(t.Context(), t.TempDir(), r, nil)
 		must(t, err)
+		fallback := src.client.Transport
+		src.client.Transport = transport(func(req *http.Request) (*http.Response, error) {
+			if req.Method == "HEAD" && strings.HasSuffix(req.URL.Path, "-arm64.tar.gz.sha256") {
+				return &http.Response{StatusCode: 404, Body: http.NoBody}, nil
+			}
+			return fallback.RoundTrip(req)
+		})
+		if _, err = src.latest(t.Context(), true); !errors.Is(err, errReleasePending) {
+			t.Fatalf("accepted incomplete release via redirect: %v", err)
+		}
 	}
 }

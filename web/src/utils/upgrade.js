@@ -34,12 +34,24 @@ export function versionLabel(state) {
     const step = bar?.segments[bar.stage]
     return step ? `Upgrading · ${step.name} ${step.label}` : `Upgrading to ${job.target}…`
   }
+  if (state.pending) return self.version
   if (!latest) return `${self.version} · Check failed`
   if (available) return self.version === latest ? `${latest} · Cluster update` : `New version ${latest}`
   return self.version === latest ? `${latest} · Up to date` : `${self.version} · Latest ${latest}`
 }
 
 export function upgradeTargets(state, scope) {
-  if (!state?.self.leader || !state.available || !state.latest || state.job?.status === 'running') return []
+  if (!state?.self.leader || state.pending || !state.available || !state.latest || state.job?.status === 'running') return []
   return state.nodes.filter(n => (scope === 'cluster' || n.leader) && n.version !== state.latest)
+}
+
+export function upgradeComparison(state, scope) {
+  const job = state?.job?.status === 'running' ? state.job : null
+  if (!job && (!state?.available || state.pending || !state.latest)) return null
+  const target = job?.target ?? state.latest
+  const selected = job?.scope ?? scope
+  const nodes = job?.nodes ?? state.nodes.filter(n => selected === 'cluster' || n.leader)
+  const versions = [...new Set(nodes.map(n => n.version).filter(v => v && v !== target))].sort()
+  if (!versions.length) return null
+  return { scope: selected, target, key: [target, selected, ...versions].join('/') }
 }

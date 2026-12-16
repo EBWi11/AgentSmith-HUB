@@ -19,6 +19,18 @@ func TestUpgradeManagementBoundary(t *testing.T) {
 	auth := e.Group("", buildAuthMiddleware("local-test"))
 	registerSharedReadRoutes(auth)
 	auth.POST("/upgrade", startUpgrade)
+	for _, tc := range []struct {
+		token string
+		want  int
+	}{{"", http.StatusUnauthorized}, {"local-test", http.StatusBadRequest}} {
+		req := httptest.NewRequest("GET", "/upgrade/changes?scope=other", nil)
+		req.Header.Set("token", tc.token)
+		rec := httptest.NewRecorder()
+		e.ServeHTTP(rec, req)
+		if rec.Code != tc.want {
+			t.Errorf("upgrade changes got %d want %d", rec.Code, tc.want)
+		}
+	}
 	for _, c := range []struct {
 		method, body, token string
 		want                int

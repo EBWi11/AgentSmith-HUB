@@ -25,29 +25,57 @@ import (
 )
 
 const (
-	repo       = "EBWi11/AgentSmith-HUB"
-	latestURL  = "https://api.github.com/repos/" + repo + "/releases/latest"
-	binary     = "agentsmith-hub"
-	maxArchive = 512 << 20
+	repo        = "EBWi11/AgentSmith-HUB"
+	latestURL   = "https://api.github.com/repos/" + repo + "/releases/latest"
+	binary      = "agentsmith-hub"
+	maxArchive  = 512 << 20
+	maxChecksum = 1024
 )
 
 var files = []string{"web", "lib/librure.so", "VERSION", binary}
 
+// The release workflow publishes these separately. Wait for both architectures
+// so a mixed cluster can prepare the same release on every node.
+var requiredAssets = []string{
+	binary + "-amd64.tar.gz", binary + "-amd64.tar.gz.sha256",
+	binary + "-arm64.tar.gz", binary + "-arm64.tar.gz.sha256",
+}
+
+var errReleasePending = errors.New("release packages are not ready yet")
+
 type asset struct {
 	Name   string `json:"name"`
+	State  string `json:"state"`
 	Size   int64  `json:"size"`
 	Digest string `json:"digest"`
 }
 type release struct {
-	redirectOnly bool
-	Tag          string  `json:"tag_name"`
-	Assets       []asset `json:"assets"`
-	Draft        bool    `json:"draft"`
-	Prerelease   bool    `json:"prerelease"`
+	Tag        string  `json:"tag_name"`
+	Assets     []asset `json:"assets"`
+	Draft      bool    `json:"draft"`
+	Prerelease bool    `json:"prerelease"`
+}
+
+func (r release) assetURL(name string) string {
+	return "https://github.com/" + repo + "/releases/download/" + r.Tag + "/" + name
+}
+
+func (r release) uploaded(name string) (asset, error) {
+	for _, a := range r.Assets {
+		if a.Name != name || a.State != "uploaded" || a.Size <= 0 {
+			continue
+		}
+		if a.Size > maxArchive || (strings.HasSuffix(name, ".sha256") && a.Size > maxChecksum) {
+			return asset{}, fmt.Errorf("invalid size for %s", name)
+		}
+		return a, nil
+	}
+	return asset{}, errReleasePending
 }
 
 type source struct {
 	client  *http.Client
+	changes changeCache
 	mu      sync.Mutex
 	cached  release
 	err     error
@@ -82,11 +110,33 @@ func (s *source) latestRedirect(ctx context.Context) (release, error) {
 	if res.StatusCode != http.StatusFound || !ok || !isRelease(tag) {
 		return release{}, rateLimited
 	}
-	return release{Tag: tag, redirectOnly: true}, nil
+	// A tag redirect alone says nothing about the upload. Probe the files
+	// concurrently within the same discovery timeout, without downloading them.
+	r := release{Tag: tag, Assets: make([]asset, len(requiredAssets))}
+	var wg sync.WaitGroup
+	errs := make([]error, len(requiredAssets))
+	for i, name := range requiredAssets {
+		wg.Go(func() {
+			resp, err := s.request(ctx, http.MethodHead, r.assetURL(name))
+			if err != nil {
+				errs[i] = err
+				return
+			}
+			resp.Body.Close()
+			r.Assets[i] = asset{Name: name, State: "uploaded", Size: resp.ContentLength}
+		})
+	}
+	wg.Wait()
+	for _, err := range errs {
+		if err != nil {
+			return release{}, err
+		}
+	}
+	return r, nil
 }
 
-func (s *source) get(ctx context.Context, url string) (*http.Response, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+func (s *source) request(ctx context.Context, method, url string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, method, url, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -103,6 +153,9 @@ func (s *source) get(ctx context.Context, url string) (*http.Response, error) {
 		res.Body.Close()
 		if url == latestURL && (res.StatusCode == 403 || res.StatusCode == 429) {
 			return nil, rateLimited
+		}
+		if method == http.MethodHead && res.StatusCode == http.StatusNotFound {
+			return nil, errReleasePending
 		}
 		return nil, fmt.Errorf("GitHub returned HTTP %d", res.StatusCode)
 	}
@@ -121,7 +174,7 @@ func (s *source) latest(ctx context.Context, fresh bool) (release, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	res, err := s.get(ctx, latestURL)
+	res, err := s.request(ctx, http.MethodGet, latestURL)
 	var r release
 	if errors.Is(err, rateLimited) {
 		r, err = s.latestRedirect(ctx)
@@ -129,6 +182,13 @@ func (s *source) latest(ctx context.Context, fresh bool) (release, error) {
 		defer res.Body.Close()
 		if json.NewDecoder(io.LimitReader(res.Body, 2<<20)).Decode(&r) != nil || !isRelease(r.Tag) || r.Draft || r.Prerelease {
 			err = errors.New("invalid GitHub release")
+		}
+	}
+	if err == nil {
+		for _, name := range requiredAssets {
+			if _, err = r.uploaded(name); err != nil {
+				break
+			}
 		}
 	}
 	ttl := 15 * time.Minute
@@ -142,39 +202,27 @@ func (s *source) latest(ctx context.Context, fresh bool) (release, error) {
 
 func (s *source) download(ctx context.Context, r release, dest *os.File, report func(transfer)) error {
 	name := binary + "-" + runtime.GOARCH + ".tar.gz"
-	var archive asset
-	var checksum bool
-	for _, a := range r.Assets {
-		switch a.Name {
-		case name:
-			archive = a
-		case name + ".sha256":
-			checksum = true
-		}
-	}
-	if !r.redirectOnly && (!checksum || archive.Size <= 0 || archive.Size > maxArchive) {
-		return fmt.Errorf("missing or invalid %s or checksum", name)
-	}
-	url := "https://github.com/" + repo + "/releases/download/" + r.Tag + "/" + name
-	res, err := s.get(ctx, url+".sha256")
+	archive, err := r.uploaded(name)
 	if err != nil {
 		return err
 	}
-	b, err := io.ReadAll(io.LimitReader(res.Body, 1025))
+	url := r.assetURL(name)
+	res, err := s.request(ctx, http.MethodGet, url+".sha256")
+	if err != nil {
+		return err
+	}
+	b, err := io.ReadAll(io.LimitReader(res.Body, maxChecksum+1))
 	res.Body.Close()
 	fields := strings.Fields(string(b))
-	if err != nil || len(b) > 1024 || len(fields) != 2 || len(fields[0]) != 64 || fields[1] != name {
+	if err != nil || len(b) > maxChecksum || len(fields) != 2 || len(fields[0]) != 64 || fields[1] != name {
 		return errors.New("invalid checksum file")
 	}
-	res, err = s.get(ctx, url)
+	res, err = s.request(ctx, http.MethodGet, url)
 	if err != nil {
 		return err
 	}
 	defer res.Body.Close()
-	if r.redirectOnly {
-		archive.Size = max(res.ContentLength, 0)
-	}
-	if archive.Size > maxArchive || (res.ContentLength > 0 && archive.Size != res.ContentLength) {
+	if res.ContentLength > 0 && archive.Size != res.ContentLength {
 		return errors.New("unexpected release size")
 	}
 	hash := sha256.New()
@@ -185,7 +233,7 @@ func (s *source) download(ctx context.Context, r release, dest *os.File, report 
 		return err
 	}
 	digest := hex.EncodeToString(hash.Sum(nil))
-	if n > maxArchive || (archive.Size > 0 && n != archive.Size) || digest != fields[0] || (archive.Digest != "" && archive.Digest != "sha256:"+digest) {
+	if n != archive.Size || digest != fields[0] || (archive.Digest != "" && archive.Digest != "sha256:"+digest) {
 		return errors.New("release size or SHA-256 mismatch")
 	}
 	meter.Total = n

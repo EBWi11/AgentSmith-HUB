@@ -3,11 +3,11 @@
           @click="showUpdates">
     {{ running && error ? 'Upgrading · Reconnecting…' : !state && error ? 'Version unavailable' : versionLabel(state) }}
   </button>
-  <WorkspaceDialog v-if="open" title="HUB updates" size="sm" @close="closeUpdates">
+  <WorkspaceDialog v-if="open" title="HUB updates" :size="comparison ? 'md' : 'sm'" @close="closeUpdates">
     <div class="updates">
       <div class="row">
         <strong>Installed {{ state?.self.version || '—' }}</strong>
-        <a v-if="state?.latest" :href="'https://github.com/EBWi11/AgentSmith-HUB/releases/tag/' + state.latest"
+        <a v-if="state?.latest" :href="repository + '/releases/tag/' + state.latest"
            target="_blank" rel="noopener noreferrer">Release {{ state.latest }} ↗</a>
       </div>
       <div v-if="bar" class="stages">
@@ -47,8 +47,26 @@
           Processing pauses on each restarting node. A failure stops the rollout and leaves upgraded nodes in place.
         </p>
         <p v-else-if="blocked" class="warning">Resolve the issues on the selected nodes before upgrading.</p>
+        <p v-else-if="state.pending">Release files are still being published. HUB will check again in a minute.</p>
         <p v-else-if="state.self.version === state.latest">This node is up to date.</p>
       </template>
+      <section v-if="comparison" class="changes">
+        <div class="row">
+          <strong>What's changed <small v-if="changes?.commits?.length">({{ changes.commits.length }})</small></strong>
+          <a v-if="changes?.base" :href="`${repository}/compare/${changes.base}...${changes.target}`"
+             target="_blank" rel="noopener noreferrer">{{ changes.base }} → {{ changes.target }} ↗</a>
+        </div>
+        <ul v-if="changes?.commits?.length">
+          <li v-for="commit in changes.commits" :key="commit.sha">
+            <a :href="`${repository}/commit/${commit.sha}`" target="_blank" rel="noopener noreferrer">
+              <code>{{ commit.sha.slice(0, 7) }}</code>
+            </a>
+            <span>{{ commit.title }}</span>
+          </li>
+        </ul>
+        <p v-else-if="changes?.commits">No new commits between these versions.</p>
+        <p v-else>{{ changes ? 'Commit list unavailable. See GitHub for details.' : 'Loading commits…' }}</p>
+      </section>
       <RouterLink :to="{ name: 'OperationsHistory', query: { operation_type: 'upgrade' } }" @click="open = false">Upgrade history →</RouterLink>
     </div>
     <template #actions>
@@ -63,9 +81,9 @@
 </template>
 
 <script setup>
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { hubApi } from '../api'
-import { upgradeProgress, upgradeTargets, versionLabel } from '../utils/upgrade'
+import { upgradeComparison, upgradeProgress, upgradeTargets, versionLabel } from '../utils/upgrade'
 import WorkspaceDialog from './WorkspaceDialog.vue'
 
 const state = ref(null)
@@ -79,6 +97,19 @@ const reloadNeeded = ref(false)
 const bar = computed(() => running.value || observedJob.value === state.value?.job?.id ? upgradeProgress(state.value) : null)
 const targets = computed(() => upgradeTargets(state.value, scope.value))
 const blocked = computed(() => targets.value.some(node => node.block || !node.version))
+const repository = 'https://github.com/EBWi11/AgentSmith-HUB'
+const changes = ref(null)
+const comparison = computed(() => open.value && upgradeComparison(state.value, scope.value))
+// The same range survives progress polls and the transition into a running job.
+watch(() => comparison.value?.key, async (_, __, onCleanup) => {
+  changes.value = null
+  if (!comparison.value) return
+  const { scope, target } = comparison.value
+  let stale = false
+  onCleanup(() => { stale = true })
+  const result = await hubApi.getUpgradeChanges(scope).catch(() => null)
+  if (!stale) changes.value = result?.target === target ? result : {}
+})
 let timer
 let disposed = false
 
@@ -95,7 +126,8 @@ function closeUpdates() {
 
 function schedule() {
   clearTimeout(timer)
-  if (!disposed) timer = setTimeout(() => check(), running.value ? 2000 : 15 * 60 * 1000)
+  const delay = running.value ? 2000 : state.value?.pending ? 60_000 : 15 * 60_000
+  if (!disposed) timer = setTimeout(() => check(), delay)
 }
 
 async function check(refresh = false) {
@@ -153,6 +185,10 @@ onUnmounted(() => { disposed = true; clearTimeout(timer) })
 .row { display: flex; gap: 8px; flex-wrap: wrap; justify-content: space-between; align-items: center; }
 .updates p, .updates small { color: var(--workspace-muted); overflow-wrap: anywhere; }
 .updates li { border-top: 1px solid var(--workspace-line); padding: 9px 0; }
+.changes { display: grid; gap: 8px; }
+.changes ul { max-height: 165px; overflow-y: auto; }
+.changes li { display: flex; align-items: baseline; gap: 12px; font-size: .82rem; overflow-wrap: anywhere; }
+.changes code { white-space: nowrap; }
 .stages { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; font-size: .75rem; font-variant-numeric: tabular-nums; }
 .stages .row { gap: 2px; }
 .stages span { color: var(--workspace-muted); }

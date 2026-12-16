@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { upgradeProgress, upgradeTargets, versionLabel } from '../src/utils/upgrade.js'
+import { upgradeComparison, upgradeProgress, upgradeTargets, versionLabel } from '../src/utils/upgrade.js'
 
 const leader = { id: 'L', version: 'v1.2.0', leader: true }
 const follower = { id: 'F', version: 'v1.1.0', leader: false }
@@ -16,11 +16,28 @@ test('Version check distinguishes current, unavailable and active upgrades', () 
   assert.deepEqual(upgradeTargets(progress, 'cluster'), [])
 })
 
+test('Publishing releases show only the installed version and cannot be selected', () => {
+  const pending = { ...state, pending: true, latest: '', available: false }
+  assert.equal(versionLabel(pending), leader.version)
+  assert.deepEqual(upgradeTargets(pending, 'cluster'), [])
+  assert.deepEqual(upgradeTargets({ ...state, pending: true }, 'leader'), [])
+})
+
 test('Only the leader submits changes and only for the displayed, outdated nodes', () => {
   assert.deepEqual(upgradeTargets(state, 'leader'), [leader])
   assert.deepEqual(upgradeTargets(state, 'cluster'), [follower, leader])
   assert.deepEqual(upgradeTargets({ ...state, latest: leader.version }, 'cluster'), [follower])
   assert.deepEqual(upgradeTargets({ ...state, self: follower }, 'cluster'), [])
+})
+
+test('Commit range follows scope and remains stable after followers restart', () => {
+  assert.equal(upgradeComparison({ ...state, pending: true }, 'cluster'), null)
+  assert.equal(upgradeComparison({ ...state, latest: leader.version }, 'leader'), null)
+  const before = upgradeComparison(state, 'cluster')
+  assert.notEqual(before.key, upgradeComparison(state, 'leader').key)
+  const job = { target: state.latest, scope: 'cluster', nodes: state.nodes, status: 'running' }
+  const during = { job, nodes: [{ ...follower, version: state.latest }, leader] }
+  assert.deepEqual(upgradeComparison(during, 'leader'), before)
 })
 
 test('Download, verification and restart reflect separate observations', () => {

@@ -35,6 +35,22 @@ func upgradeStatus(c echo.Context) error {
 	return c.JSON(http.StatusOK, status)
 }
 
+func upgradeChanges(c echo.Context) error {
+	if upgrade.Default == nil {
+		return echo.NewHTTPError(503, "Upgrade manager unavailable")
+	}
+	scope := c.QueryParam("scope")
+	if scope != "cluster" && scope != "leader" {
+		return echo.NewHTTPError(400, "Invalid upgrade scope")
+	}
+	changes, err := upgrade.Default.Changes(c.Request().Context(), scope)
+	if err != nil {
+		return echo.NewHTTPError(503, "Release changes unavailable")
+	}
+	c.Response().Header().Set("Cache-Control", "no-store")
+	return c.JSON(http.StatusOK, changes)
+}
+
 func startUpgrade(c echo.Context) error {
 	if upgrade.Default == nil {
 		return echo.NewHTTPError(503, "Upgrade manager unavailable")

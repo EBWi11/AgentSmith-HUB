@@ -49,6 +49,7 @@ type Status struct {
 	Nodes     []Node    `json:"nodes"`
 	Latest    string    `json:"latest"`
 	Available bool      `json:"available"`
+	Pending   bool      `json:"pending,omitempty"`
 	Error     string    `json:"error,omitempty"`
 	Job       *Job      `json:"job,omitempty"`
 	Progress  *progress `json:"progress,omitempty"`
@@ -105,6 +106,10 @@ func (m *Manager) Status(ctx context.Context, fresh bool) (Status, error) {
 		return st, nil
 	}
 	r, err := m.src.latest(ctx, fresh)
+	if errors.Is(err, errReleasePending) {
+		st.Pending = true
+		return st, nil
+	}
 	if err != nil {
 		st.Error = err.Error()
 		return st, nil

@@ -240,7 +240,7 @@ api.interceptors.response.use(
         }
       }
     }
-    if (typeof window !== 'undefined' && window.$toast) {
+    if (!error.config?.silent && typeof window !== 'undefined' && window.$toast) {
       let msg = error.response?.data?.error || error.message || 'Unknown error';
       
       try {
@@ -267,6 +267,10 @@ let fetchComponentsByType;
 export const hubApi = {
   async getUpgradeStatus(refresh = false) {
     const response = await api.get('/upgrade', { params: refresh ? { refresh: 1 } : {}, timeout: 20000 });
+    return response.data;
+  },
+  async getUpgradeChanges(scope) {
+    const response = await api.get('/upgrade/changes', { params: { scope }, timeout: 25000, silent: true });
     return response.data;
   },
   async startUpgrade(request) {
