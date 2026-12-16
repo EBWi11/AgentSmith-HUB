@@ -60,12 +60,21 @@ jobs:
         ls -la web/public/*.md
     
     - name: Install build dependencies
+      shell: bash
       run: |
-        sudo apt-get update
-        sudo apt-get install -y build-essential
+        # Use the runner's Ubuntu mirrors only. Third-party feeds such as
+        # packages.microsoft.com are not needed to install GCC.
+        sources=$(mktemp -d)
+        for file in /etc/apt/sources.list.d/ubuntu.{sources,list}; do
+          if [[ -f "$file" ]]; then ln -s "$file" "$sources/"; fi
+        done
+        apt_opts=(-o "Dir::Etc::sourceparts=$sources" -o Acquire::Retries=3)
+        packages=(build-essential)
         if [ "${{ matrix.arch }}" = "arm64" ]; then
-          sudo apt-get install -y gcc-aarch64-linux-gnu
+          packages+=(gcc-aarch64-linux-gnu libc6-dev-arm64-cross)
         fi
+        sudo apt-get "${apt_opts[@]}" update
+        sudo apt-get "${apt_opts[@]}" install -y "${packages[@]}"
     
     - name: Build frontend
       run: |
