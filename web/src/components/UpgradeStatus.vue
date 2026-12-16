@@ -1,20 +1,29 @@
 <template>
   <button type="button" class="version" :class="{ available: state?.available || running }"
           @click="showUpdates">
-    {{ !state && error ? 'Version unavailable' : versionLabel(state) }}
+    {{ running && error ? 'Upgrading · Reconnecting…' : !state && error ? 'Version unavailable' : versionLabel(state) }}
   </button>
-  <WorkspaceDialog v-if="open" title="HUB updates" size="sm" @close="open = false">
+  <WorkspaceDialog v-if="open" title="HUB updates" size="sm" @close="closeUpdates">
     <div class="updates">
       <div class="row">
         <strong>Installed {{ state?.self.version || '—' }}</strong>
         <a v-if="state?.latest" :href="'https://github.com/EBWi11/AgentSmith-HUB/releases/tag/' + state.latest"
            target="_blank" rel="noopener noreferrer">Release {{ state.latest }} ↗</a>
       </div>
-      <p v-if="error || state?.error" role="alert" class="warning">{{ error || state.error }}</p>
+      <div v-if="bar" class="stages">
+        <div v-for="(step, index) in bar.segments" :key="step.name" :class="{ active: bar.stage === index }">
+          <div class="row">{{ step.name }} <span>{{ step.label }}</span></div>
+          <div class="track" role="progressbar" :aria-label="step.name" :aria-valuetext="step.label"
+               :aria-valuenow="step.value === null ? undefined : Math.floor(step.value * 100)">
+            <div :style="{ width: (step.value ?? 0) * 100 + '%' }"></div>
+          </div>
+        </div>
+      </div>
+      <p v-if="!running && (error || state?.error)" role="alert" class="warning">{{ error || state.error }}</p>
       <p v-if="state?.job" role="status" :class="{ warning: state.job.status === 'failed' }">
-        {{ state.job.target }} · {{ state.job.message }}
+        {{ state.job.target }} · {{ (running && error) || bar?.message || state.job.message }}
       </p>
-      <p v-if="running">The dashboard may briefly disconnect while the leader restarts. You can close this dialog.</p>
+      <p v-if="running">Updates continue if you close this dialog. The dashboard reconnects automatically.</p>
       <template v-else-if="state">
         <p v-if="!state.self.leader">Open the leader dashboard to manage upgrades.</p>
         <label v-else-if="state.available && state.nodes.length > 1" class="row">
@@ -43,7 +52,10 @@
       <RouterLink :to="{ name: 'OperationsHistory', query: { operation_type: 'upgrade' } }" @click="open = false">Upgrade history →</RouterLink>
     </div>
     <template #actions>
-      <button type="button" class="workspace-button" :disabled="busy" @click="check(true)">Check again</button>
+      <button v-if="running || reloadNeeded" type="button" class="workspace-button" @click="closeUpdates">
+        {{ running ? 'Close' : 'Reload dashboard' }}
+      </button>
+      <button v-else type="button" class="workspace-button" :disabled="busy" @click="check(true)">Check again</button>
       <button v-if="targets.length" type="button" class="workspace-button install" :disabled="busy || blocked || !!error"
               @click="start">Upgrade {{ targets.length }} {{ targets.length === 1 ? 'node' : 'nodes' }}</button>
     </template>
@@ -53,7 +65,7 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { hubApi } from '../api'
-import { upgradeTargets, versionLabel } from '../utils/upgrade'
+import { upgradeProgress, upgradeTargets, versionLabel } from '../utils/upgrade'
 import WorkspaceDialog from './WorkspaceDialog.vue'
 
 const state = ref(null)
@@ -62,6 +74,9 @@ const open = ref(false)
 const error = ref('')
 const scope = ref('cluster')
 const running = computed(() => state.value?.job?.status === 'running')
+const observedJob = ref(null)
+const reloadNeeded = ref(false)
+const bar = computed(() => running.value || observedJob.value === state.value?.job?.id ? upgradeProgress(state.value) : null)
 const targets = computed(() => upgradeTargets(state.value, scope.value))
 const blocked = computed(() => targets.value.some(node => node.block || !node.version))
 let timer
@@ -73,9 +88,14 @@ function showUpdates() {
   if (!running.value) check()
 }
 
+function closeUpdates() {
+  open.value = false
+  if (!running.value && reloadNeeded.value) window.location.reload()
+}
+
 function schedule() {
   clearTimeout(timer)
-  if (!disposed) timer = setTimeout(() => check(), running.value ? 3000 : 15 * 60 * 1000)
+  if (!disposed) timer = setTimeout(() => check(), running.value ? 2000 : 15 * 60 * 1000)
 }
 
 async function check(refresh = false) {
@@ -83,14 +103,16 @@ async function check(refresh = false) {
   busy.value = true
   try {
     const next = await hubApi.getUpgradeStatus(refresh)
-    if (running.value && state.value.self.version !== next.self.version && !disposed) {
-      window.location.reload()
-      return
-    }
+    if (disposed) return
+    // The leader can return with the new binary before followers have
+    // resynchronized. Keep the dialog open until we know the final result.
+    if (running.value && state.value.self.version !== next.self.version) reloadNeeded.value = true
     state.value = next
+    if (running.value) observedJob.value = next.job.id
+    else if (reloadNeeded.value && !open.value) window.location.reload()
     error.value = ''
   } catch {
-    error.value = running.value ? 'Waiting for the leader to reconnect…' : 'Version check unavailable. Try again.'
+    error.value = running.value ? 'Reconnecting to HUB…' : 'Version check unavailable. Try again.'
   } finally {
     busy.value = false
     schedule()
@@ -105,6 +127,7 @@ async function start() {
     state.value.job = await hubApi.startUpgrade({
       target: state.value.latest, scope: scope.value, nodes: targets.value.map(node => node.id)
     })
+    observedJob.value = state.value.job.id
   } catch (e) {
     error.value = e.response?.data?.message || 'Request not confirmed. Check the upgrade history before retrying.'
   } finally {
@@ -130,6 +153,16 @@ onUnmounted(() => { disposed = true; clearTimeout(timer) })
 .row { display: flex; gap: 8px; flex-wrap: wrap; justify-content: space-between; align-items: center; }
 .updates p, .updates small { color: var(--workspace-muted); overflow-wrap: anywhere; }
 .updates li { border-top: 1px solid var(--workspace-line); padding: 9px 0; }
+.stages { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; font-size: .75rem; font-variant-numeric: tabular-nums; }
+.stages .row { gap: 2px; }
+.stages span { color: var(--workspace-muted); }
+.stages .active { color: var(--workspace-accent, #245ac3); }
+.track { position: relative; height: 5px; overflow: hidden; border-radius: 4px; background: var(--workspace-line); margin-top: 6px; }
+.track div { height: 100%; background: var(--workspace-accent, #245ac3); transition: width .35s ease; }
+.active .track::after { content: ''; position: absolute; inset: 0; background: #245ac32b; animation: waiting 1.6s ease-in-out infinite alternate; }
+@keyframes waiting { from { opacity: .2; } to { opacity: 1; } }
+@media (max-width: 415px) { .stages .row { flex-direction: column; align-items: flex-start; } }
+@media (prefers-reduced-motion: reduce) { .active .track::after { animation: none; } .track div { transition: none; } }
 .updates select { border: 1px solid var(--workspace-line); padding: 5px 8px; border-radius: 7px; }
 .updates .warning { color: #b43127; }
 .workspace-button.install { background: #245ac3; border-color: #245ac3; color: white; }

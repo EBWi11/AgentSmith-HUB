@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { upgradeTargets, versionLabel } from '../src/utils/upgrade.js'
+import { upgradeProgress, upgradeTargets, versionLabel } from '../src/utils/upgrade.js'
 
 const leader = { id: 'L', version: 'v1.2.0', leader: true }
 const follower = { id: 'F', version: 'v1.1.0', leader: false }
@@ -21,4 +21,33 @@ test('Only the leader submits changes and only for the displayed, outdated nodes
   assert.deepEqual(upgradeTargets(state, 'cluster'), [follower, leader])
   assert.deepEqual(upgradeTargets({ ...state, latest: leader.version }, 'cluster'), [follower])
   assert.deepEqual(upgradeTargets({ ...state, self: follower }, 'cluster'), [])
+})
+
+test('Download, verification and restart reflect separate observations', () => {
+  const job = { status: 'running', index: -1, nodes: state.nodes, message: 'Verifying downloads' }
+  const progress = { downloaded: 5 * 1048576, total: 0, verified: 0 }
+  const running = { ...state, job, progress }
+  const bar = () => upgradeProgress(running)
+  assert.equal(bar().segments[0].value, null)
+  assert.equal(bar().segments[0].label, '5.0 MiB')
+  progress.total = 4 * progress.downloaded
+  assert.match(versionLabel(running), /Download 25%/)
+  progress.downloaded = progress.total
+  progress.verified = 1
+  assert.equal(bar().stage, 1)
+  assert.equal(bar().segments[1].label, '1/2')
+  job.index = 1
+  progress.syncing = true
+  assert.match(bar().message, /cluster sync/)
+  assert.deepEqual(bar().segments.map(s => s.value), [1, 1, 0.5])
+  job.status = 'failed'
+  assert.equal(bar(), null)
+  job.status = 'success'
+  assert.deepEqual(bar().segments.map(s => s.value), [1, 1, 1])
+})
+
+test('The first restart is not counted as complete, including on older servers', () => {
+  const job = { nodes: [leader], status: 'running', index: 0 }
+  assert.equal(upgradeProgress({ job }).segments[2].label, '0/1')
+  assert.equal(upgradeProgress({ job: { ...job, index: -1 } }).segments[0].value, null)
 })

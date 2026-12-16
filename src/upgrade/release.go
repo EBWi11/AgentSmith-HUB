@@ -85,7 +85,7 @@ func (s *source) latestRedirect(ctx context.Context) (release, error) {
 	return release{Tag: tag, redirectOnly: true}, nil
 }
 
-func (s *source) get(ctx context.Context, url string) (io.ReadCloser, error) {
+func (s *source) get(ctx context.Context, url string) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
@@ -106,7 +106,7 @@ func (s *source) get(ctx context.Context, url string) (io.ReadCloser, error) {
 		}
 		return nil, fmt.Errorf("GitHub returned HTTP %d", res.StatusCode)
 	}
-	return res.Body, nil
+	return res, nil
 }
 
 func isRelease(v string) bool {
@@ -121,13 +121,13 @@ func (s *source) latest(ctx context.Context, fresh bool) (release, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	body, err := s.get(ctx, latestURL)
+	res, err := s.get(ctx, latestURL)
 	var r release
 	if errors.Is(err, rateLimited) {
 		r, err = s.latestRedirect(ctx)
 	} else if err == nil {
-		defer body.Close()
-		if json.NewDecoder(io.LimitReader(body, 2<<20)).Decode(&r) != nil || !isRelease(r.Tag) || r.Draft || r.Prerelease {
+		defer res.Body.Close()
+		if json.NewDecoder(io.LimitReader(res.Body, 2<<20)).Decode(&r) != nil || !isRelease(r.Tag) || r.Draft || r.Prerelease {
 			err = errors.New("invalid GitHub release")
 		}
 	}
@@ -140,7 +140,7 @@ func (s *source) latest(ctx context.Context, fresh bool) (release, error) {
 	return r, err
 }
 
-func (s *source) download(ctx context.Context, r release, dest *os.File) error {
+func (s *source) download(ctx context.Context, r release, dest *os.File, report func(transfer)) error {
 	name := binary + "-" + runtime.GOARCH + ".tar.gz"
 	var archive asset
 	var checksum bool
@@ -156,30 +156,40 @@ func (s *source) download(ctx context.Context, r release, dest *os.File) error {
 		return fmt.Errorf("missing or invalid %s or checksum", name)
 	}
 	url := "https://github.com/" + repo + "/releases/download/" + r.Tag + "/" + name
-	body, err := s.get(ctx, url+".sha256")
+	res, err := s.get(ctx, url+".sha256")
 	if err != nil {
 		return err
 	}
-	b, err := io.ReadAll(io.LimitReader(body, 1025))
-	body.Close()
+	b, err := io.ReadAll(io.LimitReader(res.Body, 1025))
+	res.Body.Close()
 	fields := strings.Fields(string(b))
 	if err != nil || len(b) > 1024 || len(fields) != 2 || len(fields[0]) != 64 || fields[1] != name {
 		return errors.New("invalid checksum file")
 	}
-	body, err = s.get(ctx, url)
+	res, err = s.get(ctx, url)
 	if err != nil {
 		return err
 	}
-	defer body.Close()
+	defer res.Body.Close()
+	if r.redirectOnly {
+		archive.Size = max(res.ContentLength, 0)
+	}
+	if archive.Size > maxArchive || (res.ContentLength > 0 && archive.Size != res.ContentLength) {
+		return errors.New("unexpected release size")
+	}
 	hash := sha256.New()
-	n, err := io.Copy(io.MultiWriter(dest, hash), io.LimitReader(body, maxArchive+1))
+	meter := &downloadMeter{report: report, transfer: transfer{Total: archive.Size}}
+	meter.publish()
+	n, err := io.Copy(io.MultiWriter(dest, hash, meter), io.LimitReader(res.Body, maxArchive+1))
 	if err != nil {
 		return err
 	}
 	digest := hex.EncodeToString(hash.Sum(nil))
-	if n > maxArchive || (!r.redirectOnly && n != archive.Size) || digest != fields[0] || (archive.Digest != "" && archive.Digest != "sha256:"+digest) {
+	if n > maxArchive || (archive.Size > 0 && n != archive.Size) || digest != fields[0] || (archive.Digest != "" && archive.Digest != "sha256:"+digest) {
 		return errors.New("release size or SHA-256 mismatch")
 	}
+	meter.Total = n
+	meter.publish()
 	return dest.Sync()
 }
 
@@ -260,7 +270,7 @@ func installedVersion(root string) string {
 	return strings.TrimSpace(string(b))
 }
 
-func (s *source) prepare(ctx context.Context, root string, r release) (string, error) {
+func (s *source) prepare(ctx context.Context, root string, r release, report func(transfer)) (string, error) {
 	dir, err := os.MkdirTemp(root, ".hub-upgrade-")
 	if err != nil {
 		return "", err
@@ -282,7 +292,7 @@ func (s *source) prepare(ctx context.Context, root string, r release) (string, e
 	if err = os.Remove(archive); err != nil {
 		return "", fmt.Errorf("unlink temporary installer: %w", err)
 	}
-	if err = s.download(ctx, r, f); err != nil {
+	if err = s.download(ctx, r, f, report); err != nil {
 		return "", err
 	}
 	if _, err = f.Seek(0, 0); err != nil {

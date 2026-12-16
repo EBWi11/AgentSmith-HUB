@@ -132,6 +132,32 @@ func (m *Manager) Replace(p Installation, drained bool) error {
 const guardEnv = "HUB_INTERNAL_UPGRADE_GUARD"
 const readyEnv = "HUB_INTERNAL_UPGRADE_FD"
 
+// Start can succeed before the Linux loader discovers a missing shared
+// library. Require the watchdog itself to acknowledge startup before exec.
+func startGuard(guard *exec.Cmd) error {
+	r, w, err := os.Pipe()
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	guard.ExtraFiles = []*os.File{w} // descriptor 3 in the watchdog
+	err = guard.Start()
+	w.Close()
+	if err != nil {
+		return err
+	}
+	var ack [1]byte
+	if err = r.SetReadDeadline(time.Now().Add(10 * time.Second)); err == nil {
+		_, err = io.ReadFull(r, ack[:])
+	}
+	if err != nil || ack[0] != 1 {
+		_ = guard.Process.Kill()
+		_ = guard.Wait()
+		return errors.New("upgrade watchdog failed to start")
+	}
+	return nil
+}
+
 // Launch the previous, known-good executable as a short-lived watchdog.
 // A private pipe survives exec and is acknowledged only after API startup.
 func (p Installation) launchGuard() error {
@@ -144,7 +170,7 @@ func (p Installation) launchGuard() error {
 	guard := exec.Command(filepath.Join(p.backup(), binary), os.Args[1:]...)
 	guard.Stdin, guard.Stdout, guard.Stderr = r, os.Stdout, os.Stderr
 	guard.Env = append(os.Environ(), guardEnv+"="+strconv.Itoa(os.Getpid())+","+p.JobID, "LD_LIBRARY_PATH="+filepath.Join(p.backup(), "lib")+":"+os.Getenv("LD_LIBRARY_PATH"))
-	if err = guard.Start(); err != nil {
+	if err = startGuard(guard); err != nil {
 		return err
 	}
 	// Only the re-exec'd HUB may inherit the writer. If the guard kept a copy
@@ -212,6 +238,12 @@ func (p Installation) guard(parent int) error {
 		return err
 	}
 	defer proc.Release()
+	ack := os.NewFile(3, "watchdog-ready")
+	_, err = ack.Write([]byte{1})
+	ack.Close()
+	if err != nil {
+		return err
+	}
 	ready := make(chan byte, 1)
 	go func() {
 		var b [1]byte

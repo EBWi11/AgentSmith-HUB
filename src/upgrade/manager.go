@@ -45,12 +45,13 @@ type Job struct {
 	FailedNode string `json:"failed_node,omitempty"`
 }
 type Status struct {
-	Self      Node   `json:"self"`
-	Nodes     []Node `json:"nodes"`
-	Latest    string `json:"latest"`
-	Available bool   `json:"available"`
-	Error     string `json:"error,omitempty"`
-	Job       *Job   `json:"job,omitempty"`
+	Self      Node      `json:"self"`
+	Nodes     []Node    `json:"nodes"`
+	Latest    string    `json:"latest"`
+	Available bool      `json:"available"`
+	Error     string    `json:"error,omitempty"`
+	Job       *Job      `json:"job,omitempty"`
+	Progress  *progress `json:"progress,omitempty"`
 }
 
 type Manager struct {
@@ -100,6 +101,7 @@ func (m *Manager) Status(ctx context.Context, fresh bool) (Status, error) {
 	st := Status{Self: m.Self, Nodes: m.nodes(), Job: j}
 	if j != nil && j.Status == "running" {
 		st.Latest = j.Target
+		st.Progress = m.progress(ctx, j)
 		return st, nil
 	}
 	r, err := m.src.latest(ctx, fresh)
@@ -344,7 +346,7 @@ func (m *Manager) participate(ctx context.Context, j *Job, n Node) error {
 					err = checkLayout(m.root, m.Self.Version)
 				}
 				if err == nil {
-					m.stage, err = m.src.prepare(prep, m.root, r)
+					m.stage, err = m.src.prepare(prep, m.root, r, m.reporter(prep, j))
 				}
 				if err != nil {
 					m.failure = err.Error()

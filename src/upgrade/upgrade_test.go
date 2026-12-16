@@ -114,7 +114,7 @@ func TestRejectInvalidReleases(t *testing.T) {
 			r, err := s.latest(t.Context(), false)
 			must(t, err)
 			root := t.TempDir()
-			if _, err = s.prepare(t.Context(), root, r); err == nil {
+			if _, err = s.prepare(t.Context(), root, r, nil); err == nil {
 				t.Fatal("accepted invalid release")
 			}
 			list, err := os.ReadDir(root)
@@ -173,7 +173,17 @@ func TestRollingUpgrade(t *testing.T) {
 	if j.Index != -1 {
 		t.Fatal("must wait for all downloads")
 	}
+	status, err = l.Status(ctx, false)
+	must(t, err)
+	if p := status.Progress; p == nil || p.Total != 0 || p.Downloaded == 0 || p.Verified != 1 {
+		t.Fatalf("absent follower size must not imply 100%%: %+v", p)
+	}
 	must(t, f.tick(ctx))
+	status, err = l.Status(ctx, false)
+	must(t, err)
+	if p := status.Progress; p == nil || p.Total == 0 || p.Total != p.Downloaded || p.Verified != 2 {
+		t.Fatalf("incomplete download counters: %+v", p)
+	}
 	must(t, l.tick(ctx))
 	restart := func(m *Manager) {
 		t.Helper()
@@ -200,6 +210,11 @@ func TestRollingUpgrade(t *testing.T) {
 	if j.Index != 0 {
 		t.Fatal("advanced before follower synced")
 	}
+	status, err = l.Status(ctx, false)
+	must(t, err)
+	if status.Progress == nil || !status.Progress.Syncing || status.Job.Status != "running" {
+		t.Fatal("missing post-restart sync state")
+	}
 	f.Self.Block = ""
 	must(t, l.tick(ctx))
 	restart(l)
@@ -217,8 +232,31 @@ func TestRollingUpgrade(t *testing.T) {
 	}
 	status, err = l.Status(ctx, false)
 	must(t, err)
-	if status.Available {
+	if status.Available || status.Progress != nil {
 		t.Fatal("already up to date")
+	}
+}
+
+func TestDownloadUpdatesAreAdvisory(t *testing.T) {
+	ctx := t.Context()
+	l, f := testCluster(t)
+	j, err := l.Start(ctx, newTag, "cluster", []string{"F", "L"})
+	must(t, err)
+	l.reporter(ctx, j)(transfer{Downloaded: 10, Total: 20})
+	f.reporter(ctx, j)(transfer{Downloaded: 5, Total: 80})
+	if p := l.progress(ctx, j); p.Downloaded != 15 || p.Total != 100 || p.Verified != 0 {
+		t.Fatalf("expected byte-weighted download progress: %+v", p)
+	}
+	f.reporter(ctx, j)(transfer{Downloaded: 80, Total: 80})
+	l.reporter(ctx, j)(transfer{Downloaded: 20, Total: 20})
+	must(t, l.advance(ctx, j))
+	s, err := l.Status(ctx, false)
+	must(t, err)
+	if s.Job.Index != -1 || s.Progress.Verified != 0 {
+		t.Fatal("download progress must never authorize restarts")
+	}
+	if l.db.LLen(ctx, "cluster:ops_history").Val() != 1 {
+		t.Fatal("byte updates polluted Operations History")
 	}
 }
 
@@ -278,6 +316,12 @@ func TestPartialSwap(t *testing.T) {
 	}
 }
 
+func TestGuardMustAcknowledgeStartup(t *testing.T) {
+	if err := startGuard(exec.Command("sh", "-c", "exit 127")); err == nil {
+		t.Fatal("accepted a watchdog that exited before the handshake")
+	}
+}
+
 // Execute the real exec/pipe/watchdog handshake in a disposable installation.
 // The failing candidate exits before acknowledging startup.
 func TestUpgradeProcess(t *testing.T) {
@@ -303,14 +347,27 @@ func TestUpgradeProcess(t *testing.T) {
 			must(t, err)
 			content, err := os.ReadFile(exe)
 			must(t, err)
+			var library []byte
+			if runtime.GOOS == "linux" {
+				// The watchdog uses the previous release's library path.
+				// Both executable fixtures must have a real matching ELF library.
+				library, err = os.ReadFile(filepath.Join("../../lib/linux", runtime.GOARCH, "librure.so"))
+				must(t, err)
+			}
 			for dir, version := range map[string]string{root: oldTag, filepath.Join(root, ".hub-upgrade-test"): newTag} {
 				layout(t, dir, version)
 				must(t, os.WriteFile(filepath.Join(dir, binary), content, 0755))
+				if library != nil {
+					must(t, os.WriteFile(filepath.Join(dir, "lib/librure.so"), library, 0755))
+				}
 			}
 			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 			defer cancel()
 			cmd := exec.CommandContext(ctx, filepath.Join(root, binary), "-test.run=^TestUpgradeProcess$")
 			cmd.Env = append(os.Environ(), "HUB_TEST_UPGRADE_DIR="+root, fmt.Sprintf("HUB_TEST_FAIL=%t", fail))
+			if library != nil {
+				cmd.Env = append(cmd.Env, "LD_LIBRARY_PATH="+filepath.Join(root, "lib"))
+			}
 			cmd.Dir = root
 			cmd.WaitDelay = 10 * time.Second
 			out, err := cmd.CombinedOutput()
@@ -350,7 +407,7 @@ func TestRateLimitedReleaseDiscovery(t *testing.T) {
 		if r.Tag != newTag || !r.redirectOnly {
 			t.Fatal(r)
 		}
-		_, err = src.prepare(t.Context(), t.TempDir(), r)
+		_, err = src.prepare(t.Context(), t.TempDir(), r, nil)
 		must(t, err)
 	}
 }
