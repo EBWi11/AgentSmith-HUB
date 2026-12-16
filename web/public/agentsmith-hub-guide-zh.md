@@ -691,7 +691,7 @@ UI、API 和 Kafka 默认只监听本机。通过 `HUB_HTTP_PORT`、`HUB_API_POR
 - 新程序启动失败或 90 秒内未绑定 API 时，临时守护进程尝试恢复本机旧文件并重启。任一节点失败即停止后续升级，已升级节点保留新版本。断电或进程被整体终止时需检查安装目录中的 `.hub-upgrade-*/previous/` 并手动恢复。
 - 在 **Operations History → HUB Upgrade** 查进度、节点、任务 ID 和失败原因。主节点另存 `logs/upgrades.jsonl`，无需 cron。
 
-升级旧版后若出现 `unknown checklist condition reference`，在主节点检查报错规则。同一 `<checklist>` 的 `condition` 中，每个引用都要匹配其中的 check 或 threshold ID，区分大小写。修正后发布，核对各节点项目状态。若提示 `Waiting for configuration sync`，先恢复同步再从首页升级。
+升级旧版后若出现 `unknown checklist condition reference`，在主节点检查报错规则。`condition` 中的 ID 区分大小写，可以引用同一 `<checklist>` 的 check、threshold 或下文所述的单检查项 iterator 结果。修正后发布，核对各节点项目状态。若提示 `Waiting for configuration sync`，先恢复同步再从首页升级。
 
 ### 2.1 临时文件和正式文件
 
@@ -1233,6 +1233,19 @@ HUB 通过 Chat Completions 调用 GPT-6 Luna 时会发送 `reasoning_effort: no
 #### 🔍 语法详解：`<iterator>` 标签
 
 `<iterator>` 用于对数组/列表中的每个元素执行一组检查，支持两种判定方式：`ANY`（任意一个元素匹配即通过）和 `ALL`（所有元素都必须匹配）。
+
+规则的 `<checklist>` 可以引用其中 `<iterator>` 唯一一个 `<check>` 的 ID。该 ID 代表整个数组的 `ANY` 或 `ALL` 结果。下例中，事件标记为高风险或任一条目为高风险即可命中。
+
+```xml
+<checklist condition="high_risk or risky_item">
+    <check id="high_risk" type="EQU" field="risk">high</check>
+    <iterator type="ANY" field="items" variable="item">
+        <check id="risky_item" type="EQU" field="item.risk">high</check>
+    </iterator>
+</checklist>
+```
+
+只有迭代器内仅含一个 check 时，外层才能引用它。未被引用的迭代器仍是独立的必过条件。
 
 **基本语法：**
 ```xml

@@ -692,7 +692,7 @@ HUB upgrades only to the latest release. Before and during an upgrade, **What's 
 - If startup fails or the API cannot bind within 90 seconds, a temporary watchdog attempts to restore and restart the previous local version. A failure stops the rollout. Completed nodes keep their new versions. After power loss or termination of the entire process group, inspect `.hub-upgrade-*/previous/` for manual recovery.
 - **Operations History → HUB Upgrade** shows progress, node, job ID and errors. The leader also appends events to `logs/upgrades.jsonl`. No cron job is needed.
 
-If an older configuration reports `unknown checklist condition reference`, inspect the named rule on the leader. Each reference in `condition` must match a check or threshold ID in the same `<checklist>`, including case. Apply the correction and check project status on each node. If you see `Waiting for configuration sync`, restore sync before upgrading from Overview.
+If an older configuration reports `unknown checklist condition reference`, inspect the named rule on the leader. IDs in `condition` are case-sensitive. They can refer to a check, a threshold, or a single-check iterator result in the same `<checklist>`. Apply the correction and check project status on each node. If you see `Waiting for configuration sync`, restore sync before upgrading from Overview.
 
 ### 2.1 Temporary and Official Files
 
@@ -1239,6 +1239,19 @@ Rule for processing nested data:
 #### 🔍 Syntax Details: `<iterator>` Tag
 
 `<iterator>` is used to execute a set of checks against each element in an array/list, supporting two evaluation types: `ANY` (pass if any element matches) and `ALL` (all elements must match).
+
+A rule-level `<checklist>` can reference the ID of the sole `<check>` inside an `<iterator>`. The ID represents the `ANY` or `ALL` result for the entire array. This example matches a high-risk event or any high-risk item.
+
+```xml
+<checklist condition="high_risk or risky_item">
+    <check id="high_risk" type="EQU" field="risk">high</check>
+    <iterator type="ANY" field="items" variable="item">
+        <check id="risky_item" type="EQU" field="item.risk">high</check>
+    </iterator>
+</checklist>
+```
+
+Only iterators containing a single check expose its ID to the outer condition. Unreferenced iterators remain independent, required checks.
 
 **Basic Syntax:**
 ```xml

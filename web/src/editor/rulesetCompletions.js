@@ -129,17 +129,25 @@ function fieldsInScope(fieldKeys, stack) {
   return [...new Set([variable, ...children])]
 }
 
-function directChildIds(text, parent, names) {
+function conditionIds(text, parent, names, includeIterators) {
   let depth = 0
   let offset = parent.end
   const ids = []
   let thresholds = 0
+  let iteratorChildren
   for (let tag; (tag = nextToken(text, offset)) && tag.end != null; offset = tag.end) {
     if (tag.ignored) continue
     if (tag.closing) {
       if (depth === 0) break
       depth--
+      if (depth === 0 && iteratorChildren) {
+        const [child] = iteratorChildren
+        if (iteratorChildren.length === 1 && child.name === 'check' && child.attrs.id) ids.push(child.attrs.id)
+        iteratorChildren = undefined
+      }
     } else {
+      if (includeIterators && depth === 0 && tag.name === 'iterator' && !tag.selfClosing) iteratorChildren = []
+      if (depth === 1 && iteratorChildren) iteratorChildren.push(tag)
       if (depth === 0 && names.includes(tag.name)) {
         if (tag.name === 'threshold') {
           ids.push(tag.attrs.id || 'threshold_' + thresholds)
@@ -153,7 +161,7 @@ function directChildIds(text, parent, names) {
 }
 
 function conditionItems(context, range, kinds, parent, names, operators) {
-  const ids = directChildIds(context.text, parent, names)
+  const ids = conditionIds(context.text, parent, names, parent.name === 'checklist' && context.stack.at(-1)?.name === 'rule')
   const prefix = context.before.replace(/[\w-]*$/, '')
   const previous = prefix.trimEnd().match(/[\w-]+$/)?.[0].toLowerCase()
   const expectsOperator = /[\w)]\s*$/.test(prefix) && !operators.includes(previous)
@@ -179,7 +187,10 @@ function getTagSuggestions(context, position, languages) {
     return [{ label: parent.name, kind: kinds.Property, insertText: parent.name + finish,
       range: nameRange, additionalTextEdits }]
   }
-  const allowed = parent ? rulesetTags[parent.name]?.children || [] : ['root']
+  let allowed = parent ? rulesetTags[parent.name]?.children || [] : ['root']
+  if (parent?.name === 'checklist' && parent.attrs.condition && context.stack.at(-2)?.name === 'rule') {
+    allowed = [...allowed, 'iterator']
+  }
   const range = remainder.startsWith('>') ? tokenRange(position, token.name, nameSuffix + '>') : nameRange
   const following = remainder.startsWith('>') ? nextToken(text, context.offset + nameSuffix.length + 1) : null
   return allowed.map(label => {

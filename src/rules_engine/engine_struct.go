@@ -214,9 +214,15 @@ type Ruleset struct {
 	// OwnerProjects field removed - project usage is now calculated dynamically
 }
 
+type checklistIterator struct {
+	id          string
+	operationID int // key in the owning rule's IteratorMap
+}
+
 // Checklist contains the logical condition and nodes to check.
 type Checklist struct {
 	sourceLine     int
+	iterators      []checklistIterator
 	Condition      string       `xml:"condition,attr"`
 	CheckNodes     []CheckNodes `xml:"node"`
 	ThresholdNodes []Threshold  `xml:"threshold"` // Add support for threshold nodes
@@ -869,7 +875,7 @@ func validateStandaloneCheck(checkNode *CheckNodes, xmlContent, ruleID string, r
 
 // validateChecklist validates checklist elements
 func validateChecklist(checklist *Checklist, xmlContent, ruleID string, ruleIndex int, result *ValidationResult) {
-	if len(checklist.CheckNodes) == 0 && len(checklist.ThresholdNodes) == 0 {
+	if checklist.nodeCount() == 0 {
 		result.IsValid = false
 		result.Errors = append(result.Errors, ValidationError{
 			Line:    findElementInRule(xmlContent, ruleID, "<checklist", ruleIndex, 0),
@@ -2384,7 +2390,7 @@ func RulesetBuild(ruleset *Ruleset) error {
 		// Process checklists in ChecklistMap
 		for id, checklist := range rule.ChecklistMap {
 			// Validate that checklist has at least one check node or threshold node
-			if len(checklist.CheckNodes) == 0 && len(checklist.ThresholdNodes) == 0 {
+			if checklist.nodeCount() == 0 {
 				return errors.New("checklist must have at least one check node or threshold node: " + rule.ID)
 			}
 
@@ -3146,10 +3152,29 @@ func memoSlotKey(kind string, slot int) string {
 	return "\x00" + kind + "\x00" + strconv.Itoa(slot)
 }
 
+func (cl *Checklist) nodeCount() int {
+	return len(cl.CheckNodes) + len(cl.ThresholdNodes) + len(cl.iterators)
+}
+
+// Preserve existing mandatory guards unless the outer condition explicitly
+// names the iterator's only check. Multiple per-item tests cannot be lifted
+// independently: they must still match the same array element.
+func (cl *Checklist) bindIterator(iter Iterator, operationID int) bool {
+	if cl.ConditionAST == nil || len(iter.CheckNodes) != 1 || len(iter.ThresholdNodes) != 0 || len(iter.Checklists) != 0 {
+		return false
+	}
+	id := iter.CheckNodes[0].ID
+	if id == "" || !cl.ConditionAST.AllLiteral[id] {
+		return false
+	}
+	cl.iterators = append(cl.iterators, checklistIterator{id: id, operationID: operationID})
+	return true
+}
+
 // compileIndexedCondition pre-resolves every reference in the condition to a
 // slice position, so evaluation indexes a bool slice instead of hashing node
 // IDs. Results must be collected in the order used here: check nodes first,
-// then thresholds. Duplicate IDs make that mapping ambiguous, so they keep the
+// then thresholds and iterator results. Duplicate IDs keep the
 // map path. Must run after node order is final.
 func (cl *Checklist) compileIndexedCondition() {
 	ast := cl.ConditionAST
@@ -3159,7 +3184,7 @@ func (cl *Checklist) compileIndexedCondition() {
 	ast.IndexedIDs = nil
 	ast.IndexedExpr = nil
 
-	ids := make([]string, 0, len(cl.CheckNodes)+len(cl.ThresholdNodes))
+	ids := make([]string, 0, cl.nodeCount())
 	index := make(map[string]int, cap(ids))
 	for i := range cl.CheckNodes {
 		id := cl.CheckNodes[i].ID
@@ -3179,6 +3204,11 @@ func (cl *Checklist) compileIndexedCondition() {
 		}
 		index[id] = len(ids)
 		ids = append(ids, id)
+	}
+
+	for _, iter := range cl.iterators {
+		index[iter.id] = len(ids)
+		ids = append(ids, iter.id)
 	}
 
 	indexed, _ := indexAST(ast.ExprAST, index)
@@ -3210,7 +3240,7 @@ func (cl *Checklist) validateConditionReferences() error {
 	if !cl.ConditionFlag {
 		return nil
 	}
-	ids := make(map[string]bool, len(cl.CheckNodes)+len(cl.ThresholdNodes))
+	ids := make(map[string]bool, cl.nodeCount())
 	for _, node := range cl.CheckNodes {
 		ids[node.ID] = true
 	}
@@ -3220,6 +3250,12 @@ func (cl *Checklist) validateConditionReferences() error {
 			id = fmt.Sprintf("threshold_%d", i)
 		}
 		ids[id] = true
+	}
+	for _, iter := range cl.iterators {
+		if ids[iter.id] {
+			return fmt.Errorf("duplicate checklist condition ID %q", iter.id)
+		}
+		ids[iter.id] = true
 	}
 	for _, token := range cl.ConditionAST.Tokens {
 		if token.Type == Literal && !ids[token.Data] {
@@ -3236,7 +3272,7 @@ func (cl *Checklist) prepareCondition() error {
 		}
 	}
 	if cl.ConditionFlag {
-		cl.ConditionMap = make(map[string]bool, len(cl.CheckNodes)+len(cl.ThresholdNodes))
+		cl.ConditionMap = make(map[string]bool, cl.nodeCount())
 	}
 	return cl.validateConditionReferences()
 }

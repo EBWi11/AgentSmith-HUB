@@ -213,3 +213,15 @@ test('Agent limits, read-only plugins and nested output schema', () => {
   assert(named(yaml(schema + 'properties:\n    score:\n      type: ¦', 'agent'), 'integer'))
   assert(named(yaml(schema + 'properties:\n    tags:\n      items:\n        ¦', 'agent'), 'type'))
 })
+
+test('A rule checklist can reference a single-check iterator without leaking per-item IDs', () => {
+  const items = '<iterator><check id="item"/></iterator><check id="direct"/>' +
+    '<iterator><check id="a"/><check id="b"/></iterator>' +
+    '<iterator><check id="c"/><threshold/></iterator>'
+  assert.deepEqual(labels(xml('<root><rule><checklist condition="¦">' + items + '</checklist>')),
+    ['item', 'direct', 'not'])
+  assert.deepEqual(labels(xml('<root><rule><checklist condition="item"><¦>')), ['check', 'threshold', 'iterator'])
+  assert.deepEqual(labels(xml('<root><rule><iterator><checklist condition="item"><¦>')), ['check', 'threshold'])
+  assert.deepEqual(labels(xml('<root><rule><sequence><event><checklist condition="¦">' + items + '</checklist>')),
+    ['direct', 'not'])
+})

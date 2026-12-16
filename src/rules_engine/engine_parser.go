@@ -213,6 +213,11 @@ func ParseRuleset(rawRuleset []byte) (*Ruleset, error) {
 					}
 					operatorIDCounter++
 					currentRule.IteratorMap[operatorIDCounter] = iterator
+					// A referenced single-check iterator supplies one ANY/ALL
+					// result to its parent, not a second mandatory rule step.
+					if currentChecklist != nil && currentChecklist.bindIterator(iterator, operatorIDCounter) {
+						continue
+					}
 					*currentRule.Queue = append(*currentRule.Queue, EngineOperator{
 						Type: T_Iterator,
 						ID:   operatorIDCounter,

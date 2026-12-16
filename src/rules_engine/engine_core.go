@@ -1049,7 +1049,7 @@ func (r *Ruleset) executeCheckList(rule *Rule, operationID int, data map[string]
 	// Pre-allocate the collector only if needed. A compiled condition collects
 	// into a slice indexed by node position; anything without a compiled form
 	// (duplicate IDs, CEP conditions) keeps the string-keyed map.
-	nodeCount := len(checklist.CheckNodes) + len(checklist.ThresholdNodes)
+	nodeCount := checklist.nodeCount()
 	var conditionMap map[string]bool
 	var conditionValues []bool
 	if checklist.ConditionFlag {
@@ -1099,6 +1099,17 @@ func (r *Ruleset) executeCheckList(rule *Rule, operationID int, data map[string]
 			if !thresholdResult {
 				return false
 			}
+		}
+	}
+
+	// Iterators are indexed after checks and thresholds. Each sees the
+	// original event and reduces its items to one boolean.
+	for i, iter := range checklist.iterators {
+		matched := r.executeIterator(rule, iter.operationID, data)
+		if conditionValues != nil {
+			conditionValues[thresholdBase+len(checklist.ThresholdNodes)+i] = matched
+		} else {
+			conditionMap[iter.id] = matched
 		}
 	}
 
@@ -2704,6 +2715,9 @@ func collectHitFields(rule *Rule) []string {
 			case T_CheckList:
 				if cl, ok := rule.ChecklistMap[op.ID]; ok {
 					addFromChecklist(cl)
+					for _, ref := range cl.iterators {
+						addFromIterator(rule.IteratorMap[ref.operationID])
+					}
 				}
 			case T_Check:
 				if cn, ok := rule.CheckMap[op.ID]; ok {
