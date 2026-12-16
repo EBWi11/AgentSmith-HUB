@@ -674,6 +674,16 @@ The UI, API and Kafka ports bind to loopback. Remap them with `HUB_HTTP_PORT`, `
 
 The default HUB image is `ghcr.io/ebwi11/agentsmith-hub:latest`. Set `HUB_IMAGE` to a published version for a repeatable deployment. Developers can build the image from source with `docker compose -f compose.yaml -f compose.dev.yaml up -d --build`.
 
+#### Upgrading HUB from Overview
+
+On the leader, click the version indicator in **Overview**. Review the GitHub release and selected nodes, choose the online cluster or just the leader, then confirm. Checks are cached for 15 minutes. **Check again** refreshes immediately. Checks alone never install updates.
+
+- In-place upgrades support official Linux amd64 and arm64 packages. Older deployments need a one-time installation of a release containing the updater. Each node needs its own writable installation directory, temporary disk space, access to GitHub and the trusted cluster Redis. For containers, pull the new image and recreate the container.
+- Each selected node downloads locally and verifies SHA-256, the packaged version and the binary's `-version`. Nodes already on the release are skipped. The local archive is released after verification and extraction. Temporary files are removed on success. Followers restart one at a time, with heartbeat and configuration sync checks, then the leader restarts. Processing pauses on each restarting node. Upgrade offline nodes separately when they return.
+- The updater replaces only the executable, `lib/librure.so`, `web/` and `VERSION`. Configuration, credentials and startup scripts stay in place. Back up configuration first and avoid concurrent configuration changes.
+- If startup fails or the API cannot bind within 90 seconds, a temporary watchdog attempts to restore and restart the previous local version. A failure stops the rollout. Completed nodes keep their new versions. After power loss or termination of the entire process group, inspect `.hub-upgrade-*/previous/` for manual recovery.
+- **Operations History → HUB Upgrade** shows progress, node, job ID and errors. The leader also appends events to `logs/upgrades.jsonl`. No cron job is needed.
+
 ### 2.1 Temporary and Official Files
 
 When you click + (New Component) or double-click a component (Edit Existing Component), it will enter the editing mode of the component, you need to pay attention to the fact that when you save in the editing mode (click Save or use Cmd+S shortcut), it will not be directly saved as an official component, it will be saved as a temporary file, and if you need to make it a component that can be used, you need to do Apply after configuration review in Setting -> Push Changes. If you want to become a real component that can be used, you need to review the configuration in Setting -> Push Changes and then Apply.

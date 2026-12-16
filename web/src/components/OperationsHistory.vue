@@ -42,6 +42,7 @@
           <label for="ops-operationType" class="block text-sm font-medium text-gray-700 mb-1">Operation Type</label>
           <select id="ops-operationType" v-model="filters.operationType" @change="applyFilters" class="filter-select">
             <option value="">All Types</option>
+            <option value="upgrade">HUB Upgrade</option>
             <option value="component_add">Component Add</option>
             <option value="component_update">Component Update</option>
             <option value="component_delete">Component Delete</option>
@@ -61,6 +62,7 @@
           <label for="ops-componentType" class="block text-sm font-medium text-gray-700 mb-1">Component Type</label>
           <select id="ops-componentType" v-model="filters.componentType" @change="applyFilters" class="filter-select">
             <option value="">All Components</option>
+            <option value="hub">HUB</option>
             <option value="input">Input</option>
             <option value="output">Output</option>
             <option value="ruleset">Ruleset</option>
@@ -76,6 +78,7 @@
           <label for="ops-status" class="block text-sm font-medium text-gray-700 mb-1">Status</label>
           <select id="ops-status" v-model="filters.status" @change="applyFilters" class="filter-select">
             <option value="">All statuses</option>
+            <option value="running">Running</option>
             <option value="success">Success</option>
             <option value="failed">Failed</option>
           </select>
@@ -176,7 +179,8 @@
                            :expanded="expandedOperations.has(getOperationKey(operation))"
                            @toggle="toggleOperationDetail(operation)">
             <template #context>
-              <span v-if="operation.component_id">{{ operation.component_id }}</span>
+              <span v-if="operation.type === 'upgrade'">{{ operation.component_id }} · {{ operation.details?.message }}</span>
+              <span v-else-if="operation.component_id">{{ operation.component_id }}</span>
               <span v-else>{{ operation.project_id || '—' }}</span>
               <small>{{ [operation.component_type, operation.details?.node_id || operation.node_id].filter(Boolean).join(' · ') }}</small>
             </template>
@@ -193,6 +197,13 @@
               <!-- Basic Info -->
               <div>
                 <h4 class="text-sm font-medium text-gray-900 mb-2">Operation Details</h4>
+                <div v-if="operation.type === 'upgrade'" class="mb-3 text-sm break-words">
+                  <p>{{ operation.details?.message }}</p>
+                  <p>Job {{ operation.details?.job_id }} · {{ operation.details?.scope }}</p>
+                  <p v-for="node in operation.details?.nodes" :key="node.id">
+                    {{ node.id }} · {{ node.version }} → {{ operation.component_id }}
+                  </p>
+                </div>
                 <dl class="space-y-1 text-sm">
 
                   <div class="grid grid-cols-3 gap-1">
@@ -309,6 +320,7 @@
 </template>
 
 <script setup>
+import { useRoute } from 'vue-router'
 import LogRecordButton from './LogRecordButton.vue'
 import { ref, computed, onMounted, nextTick, inject } from 'vue'
 import { hubApi } from '../api'
@@ -333,11 +345,12 @@ const isClusterMode = computed(() => availableNodes.value.length > 1)
 const $message = inject('$message', window?.$toast)
 
 // Filters
+const upgradeHistory = useRoute().query.operation_type === 'upgrade'
 const filters = ref({
-  operationType: '',
+  operationType: upgradeHistory ? 'upgrade' : '',
   componentType: '',
   status: '',
-  timeRange: '1h',
+  timeRange: upgradeHistory ? '30d' : '1h',
   startDate: '',
   endDate: '',
   keyword: '',
@@ -379,9 +392,9 @@ function toLocalISOString(date) {
 
 function setDefaultTimeRange() {
   const now = new Date()
-  const oneHourAgo = new Date(now.getTime() - 60 * 60 * 1000)
+  const start = new Date(now.getTime() - (upgradeHistory ? 720 : 1) * 60 * 60 * 1000)
   
-  filters.value.startDate = toLocalISOString(oneHourAgo)
+  filters.value.startDate = toLocalISOString(start)
   filters.value.endDate = toLocalISOString(now)
 }
 
@@ -444,7 +457,7 @@ async function fetchOperationsHistory() {
       const start = new Date(filters.value.startDate)
       params.start_time = start.toISOString()
     }
-    if (filters.value.endDate) {
+    if (filters.value.timeRange === 'custom' && filters.value.endDate) {
       const end = new Date(filters.value.endDate)
       params.end_time = end.toISOString()
     }
@@ -644,6 +657,7 @@ function nextPage() {
 // Helper functions
 function getOperationTypeLabel(type) {
   const labels = {
+    'upgrade': 'HUB Upgrade',
     'component_add': 'Component Add',
     'component_update': 'Component Update',
     'component_delete': 'Component Delete',

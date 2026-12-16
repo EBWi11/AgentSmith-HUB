@@ -125,7 +125,7 @@ func ServerStartFollower(listenAddr string) error {
 
 	logger.Info("Starting follower API server", "addr", listenAddr)
 
-	if err := e.Start(listenAddr); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	if err := serveHub(e, listenAddr); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		logger.Error("Follower API server failed to start", "error", err)
 		return err
 	}

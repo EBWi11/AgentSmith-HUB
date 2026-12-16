@@ -3,6 +3,7 @@ package cluster
 import (
 	"AgentSmith-HUB/common"
 	"AgentSmith-HUB/logger"
+	"AgentSmith-HUB/upgrade"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -13,6 +14,8 @@ import (
 
 // HeartbeatData represents heartbeat information
 type HeartbeatData struct {
+	HubVersion     string  `json:"hub_version,omitempty"`
+	UpgradeBlock   string  `json:"upgrade_block,omitempty"`
 	NodeID         string  `json:"node_id"`
 	Version        string  `json:"version"`
 	Timestamp      int64   `json:"timestamp"`
@@ -187,6 +190,10 @@ func (hm *HeartbeatManager) sendHeartbeat() {
 		GoroutineCount: goroutineCount,
 	}
 
+	if upgrade.Default != nil {
+		heartbeat.HubVersion = upgrade.Default.Self.Version
+		heartbeat.UpgradeBlock = upgrade.Default.Self.Block
+	}
 	data, err := json.Marshal(heartbeat)
 	if err != nil {
 		logger.Error("Failed to marshal heartbeat", "error", err)
@@ -398,4 +405,24 @@ func (hm *HeartbeatManager) GetNodes() map[string]HeartbeatData {
 // Stop stops the heartbeat manager
 func (hm *HeartbeatManager) Stop() {
 	close(hm.stopChan)
+}
+
+// UpgradePeers uses the same membership as Cluster Nodes. Version in the
+// original heartbeat is the instruction cursor, not the release version.
+func UpgradePeers() []upgrade.Node {
+	var peers []upgrade.Node
+	for id, h := range GlobalHeartbeatManager.GetNodes() {
+		n := upgrade.Node{ID: id, Version: h.HubVersion, Block: h.UpgradeBlock}
+		if h.Version != GlobalInstructionManager.GetCurrentVersion() {
+			n.Block = "Waiting for configuration sync"
+		}
+		if time.Now().Unix()-h.Timestamp > 15 {
+			n.Block = "Heartbeat overdue"
+		}
+		if n.Version == "" {
+			n.Block = "This node has no upgrade support"
+		}
+		peers = append(peers, n)
+	}
+	return peers
 }

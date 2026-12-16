@@ -673,6 +673,16 @@ UI、API 和 Kafka 默认只监听本机。通过 `HUB_HTTP_PORT`、`HUB_API_POR
 
 默认 HUB 镜像为 `ghcr.io/ebwi11/agentsmith-hub:latest`。常驻使用可将 `HUB_IMAGE` 设为已发布的固定版本。开发者可以用 `docker compose -f compose.yaml -f compose.dev.yaml up -d --build` 从源码构建。
 
+#### 从首页升级 HUB
+
+在主节点的 **Overview** 点击版本号，核对 GitHub Release 版本和节点，选择在线集群或仅主节点，点击升级。检查会缓存 15 分钟，**Check again** 可立即刷新。只有确认后才会安装。
+
+- 适用于 Linux amd64、arm64 的官方发布包。旧版需先手动部署一次带该功能的版本。每个节点需要独立且可写的安装目录、足够的临时空间、可访问 GitHub，并共享受信任的集群 Redis。容器请拉取新镜像并重建。
+- 所选节点先在本机下载并核对 SHA-256、包内版本和程序 `-version`。跳过已是目标版本的节点。安装包仅在下载校验和解压时占用磁盘，成功后自动清理临时目录。按顺序重启从节点，等待心跳和配置同步，再重启主节点。期间节点会短暂停止处理，离线节点上线后需另行升级。
+- 只替换程序、`lib/librure.so`、`web/` 和 `VERSION`。保留配置、令牌和本地修改的启动脚本。升级前备份配置，期间避免编辑或发布配置。
+- 新程序启动失败或 90 秒内未绑定 API 时，临时守护进程尝试恢复本机旧文件并重启。任一节点失败即停止后续升级，已升级节点保留新版本。断电或进程被整体终止时需检查安装目录中的 `.hub-upgrade-*/previous/` 并手动恢复。
+- 在 **Operations History → HUB Upgrade** 查进度、节点、任务 ID 和失败原因。主节点另存 `logs/upgrades.jsonl`，无需 cron。
+
 ### 2.1 临时文件和正式文件
 
 当点击+（新建组件）或者双击组件后（编辑已有组件）会进入针对组件的编辑模式，需要注意在编辑模式下保存（点击 Save 或者使用 Cmd+S 快捷键），都不会直接保存为正式组件，而是会通过临时文件的方式进行保存，如果需要成为真正可以被使用的组件，需要在 Setting -> Push Changes 进行配置 Review 后进行 Apply。

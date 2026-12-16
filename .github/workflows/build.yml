@@ -102,7 +102,9 @@ jobs:
         fi
         
         # Build with version information
-        VERSION=$(cat ../VERSION 2>/dev/null | tr -d '\n\r ' || echo "unknown")
+        VERSION=$(tr -d '\n\r ' < ../VERSION)-dev
+        if [[ "$GITHUB_REF_TYPE" == tag ]]; then VERSION="$GITHUB_REF_NAME"; fi
+        [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || exit 1
         BUILD_TIME=$(date -u '+%Y-%m-%d %H:%M:%S UTC')
         GIT_COMMIT=$(git rev-parse --short HEAD 2>/dev/null || echo "unknown")
         LDFLAGS="-s -w -X 'main.Version=$VERSION' -X 'main.BuildTime=$BUILD_TIME' -X 'main.GitCommit=$GIT_COMMIT'"
@@ -120,6 +122,13 @@ jobs:
           exit 1
         fi
 
+    - name: Test upgrade and rollback
+      if: matrix.arch == 'amd64'
+      working-directory: src
+      run: |
+        export LD_LIBRARY_PATH="$PWD/../lib/linux/amd64"
+        CGO_LDFLAGS="-L$LD_LIBRARY_PATH" go test -count=1 ./upgrade
+
     - name: Verify AMD64 CPU compatibility
       if: matrix.arch == 'amd64'
       run: |
@@ -136,7 +145,9 @@ jobs:
     - name: Get version info
       id: version
       run: |
-        VERSION=$(cat VERSION 2>/dev/null | tr -d '\n\r ' || echo "unknown")
+        VERSION=$(tr -d '\n\r ' < VERSION)-dev
+        if [[ "$GITHUB_REF_TYPE" == tag ]]; then VERSION="$GITHUB_REF_NAME"; fi
+        [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || exit 1
         echo "version=$VERSION" >> $GITHUB_OUTPUT
         
         if [[ $GITHUB_REF == refs/tags/* ]]; then
@@ -182,7 +193,10 @@ jobs:
         # Copy documentation
         cp README.md "$ARCHIVE_DIR/"
         cp LICENSE "$ARCHIVE_DIR/"
-        cp VERSION "$ARCHIVE_DIR/"
+        echo "${{ steps.version.outputs.version }}" > "$ARCHIVE_DIR/VERSION"
+        if [[ "${{ matrix.arch }}" == amd64 ]]; then
+          test "$(LD_LIBRARY_PATH="$ARCHIVE_DIR/lib" "$ARCHIVE_DIR/$BINARY_NAME" -version)" = "$(cat "$ARCHIVE_DIR/VERSION")"
+        fi
         
         # Create the tar.gz archive
         tar -czf "$ARCHIVE_NAME" "$ARCHIVE_DIR"
@@ -231,7 +245,9 @@ jobs:
       - name: Get version info
         id: version
         run: |
-          VERSION=$(cat VERSION 2>/dev/null | tr -d '\n\r ' || echo "unknown")
+          VERSION=$(tr -d '\n\r ' < VERSION)-dev
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then VERSION="$GITHUB_REF_NAME"; fi
+          [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || exit 1
           echo "version=$VERSION" >> $GITHUB_OUTPUT
           
           if [[ $GITHUB_REF == refs/tags/* ]]; then
@@ -292,6 +308,7 @@ jobs:
           tags: agentsmith-hub:smoke
           build-args: |
             GIT_COMMIT=${{ github.sha }}
+            RELEASE_VERSION=${{ github.ref_type == 'tag' && github.ref_name || '' }}
           cache-from: type=gha,scope=agentsmith-hub
           cache-to: type=gha,mode=max,scope=agentsmith-hub-smoke-${{ matrix.arch }}
       - name: Verify the Docker Compose quick start
@@ -350,6 +367,7 @@ jobs:
           push: true
           build-args: |
             GIT_COMMIT=${{ github.sha }}
+            RELEASE_VERSION=${{ github.ref_type == 'tag' && github.ref_name || '' }}
           cache-from: |
             type=gha,scope=agentsmith-hub-smoke-amd64
             type=gha,scope=agentsmith-hub-smoke-arm64

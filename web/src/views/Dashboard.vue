@@ -4,6 +4,7 @@
       <header class="overview-header">
         <h1 class="workspace-title">Overview</h1>
         <div class="overview-actions">
+          <UpgradeStatus />
           <span class="updated-text" role="status">
             {{ refreshing ? 'Refreshing…' : lastUpdated ? `Updated ${lastUpdated}` : 'Waiting for data' }}
           </span>
@@ -296,6 +297,7 @@
 </template>
 
 <script setup>
+import UpgradeStatus from '../components/UpgradeStatus.vue'
 import { ref, reactive, onMounted, onUnmounted, computed, watch } from 'vue'
 import { hubApi } from '../api'
 import { formatNumber, formatPercent, formatMessagesPerDay, formatLatencyMs } from '../utils/common'

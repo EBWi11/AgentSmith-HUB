@@ -6,7 +6,7 @@ FRONTEND_DIR=web
 BACKEND_DIR=src
 
 # Version information
-VERSION=$(shell cat VERSION 2>/dev/null || echo "unknown")
+VERSION?=$(shell git describe --tags --exact-match --match "v*" 2>/dev/null || echo "$$(cat VERSION)-dev")
 BUILD_TIME=$(shell date -u '+%Y-%m-%d %H:%M:%S UTC')
 GIT_COMMIT=$(shell git rev-parse --short HEAD 2>/dev/null || echo "unknown")
 LDFLAGS=-ldflags "-s -w -X 'main.Version=$(VERSION)' -X 'main.BuildTime=$(BUILD_TIME)' -X 'main.GitCommit=$(GIT_COMMIT)'"
@@ -169,6 +169,7 @@ frontend:
 package-arch:
 	@echo "Packaging for Linux $(TARGET_GOARCH) deployment..."
 	mkdir -p $(DIST_DIR)/$(TARGET_GOARCH)
+	printf '%s\n' "$(VERSION)" > $(DIST_DIR)/$(TARGET_GOARCH)/VERSION
 	@echo "Copying backend binary..."
 	cp $(BUILD_DIR)/$(BINARY_NAME)-$(TARGET_GOARCH) $(DIST_DIR)/$(TARGET_GOARCH)/$(BINARY_NAME)
 	chmod +x $(DIST_DIR)/$(TARGET_GOARCH)/$(BINARY_NAME)

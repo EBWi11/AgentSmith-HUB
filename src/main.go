@@ -12,6 +12,7 @@ import (
 	"AgentSmith-HUB/project"
 	"AgentSmith-HUB/rules_engine"
 	"AgentSmith-HUB/skill"
+	"AgentSmith-HUB/upgrade"
 	"context"
 	"flag"
 	"fmt"
@@ -29,18 +30,24 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+var (
+	Version   = "dev"
+	BuildTime = "unknown"
+	GitCommit = "unknown"
+)
+
 func main() {
+	acknowledge := upgrade.Bootstrap()
 	var (
 		cfgRoot   = flag.String("config_root", "", "directory containing config.yaml and component sub dirs (required)")
 		isLeader  = flag.Bool("leader", false, "run as cluster leader")
 		apiListen = flag.String("api_listen", "0.0.0.0:8080", "API server listen address")
 		showVer   = flag.Bool("version", false, "show version")
-		buildVers = "v0.1.9"
 	)
 	flag.Parse()
 
 	if *showVer {
-		fmt.Println(buildVers)
+		fmt.Println(Version)
 		return
 	}
 
@@ -158,6 +165,8 @@ func main() {
 
 	// Keep the new and legacy leader flags aligned for component compatibility.
 	common.SetNodeLeadership(*isLeader, ip)
+	logger.Info("HUB build", "version", Version, "commit", GitCommit, "built", BuildTime)
+	upgrade.Default = upgrade.New(Version, cluster.UpgradePeers)
 
 	// Register project command handler with cluster package
 	cluster.SetProjectCommandHandler(project.GetProjectCommandHandler().(cluster.ProjectCommandHandler))
@@ -228,9 +237,18 @@ func main() {
 	// ========== Graceful shutdown handling ==========
 	shutdownCtx, stopSignal := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopSignal()
+	workerCtx, stopWorker := context.WithCancel(shutdownCtx)
+	defer stopWorker()
+	upgrade.Default.Ready = func() { acknowledge(); go upgrade.Default.Run(workerCtx) }
 
 	go func() {
-		<-shutdownCtx.Done()
+		var plan *upgrade.Installation
+		select {
+		case <-shutdownCtx.Done():
+		case p := <-upgrade.Default.Restart:
+			plan = &p
+		}
+		stopWorker()
 		logger.Info("shutdown signal received, starting graceful shutdown process...")
 
 		// Create a timeout context for the entire shutdown process
@@ -240,6 +258,8 @@ func main() {
 
 		// Channel to track shutdown completion
 		shutdownComplete := make(chan struct{})
+		drained := false
+		var stopFailed bool
 
 		go func() {
 			defer close(shutdownComplete)
@@ -260,6 +280,7 @@ func main() {
 				logger.Info("Stopping project during shutdown", "project", proj.Id)
 				err := proj.Stop(true)
 				if err != nil {
+					stopFailed = true
 					logger.Error("Failed to stop project during shutdown", "project", proj.Id, "error", err)
 				} else {
 					logger.Info("Project stopped successfully during shutdown", "project", proj.Id)
@@ -292,6 +313,7 @@ func main() {
 		// Wait for shutdown completion or timeout
 		select {
 		case <-shutdownComplete:
+			drained = !stopFailed
 			logger.Info("Shutdown completed within timeout")
 		case <-shutdownCtx.Done():
 			logger.Error("Shutdown timeout exceeded, forcing exit")
@@ -305,6 +327,12 @@ func main() {
 			})
 		}
 
+		if plan != nil {
+			if err := upgrade.Default.Replace(*plan, drained); err != nil {
+				logger.Error("HUB upgrade failed", "error", err)
+				os.Exit(1)
+			}
+		}
 		logger.Info("Hub shutdown complete — bye")
 		os.Exit(0)
 	}()

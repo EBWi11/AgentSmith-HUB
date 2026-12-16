@@ -562,7 +562,12 @@ func matchesOperationFilter(record OperationRecord, filter OperationHistoryFilte
 			}
 		}
 
-		if !strings.Contains(strings.ToLower(record.ComponentID), keyword) &&
+		upgradeInfo := ""
+		if record.Type == "upgrade" {
+			upgradeInfo = strings.ToLower(fmt.Sprint(record.Details["job_id"], " ", record.Details["message"]))
+		}
+		if !strings.Contains(upgradeInfo, keyword) &&
+			!strings.Contains(strings.ToLower(record.ComponentID), keyword) &&
 			!strings.Contains(strings.ToLower(record.ProjectID), keyword) &&
 			!strings.Contains(strings.ToLower(record.Error), keyword) &&
 			!strings.Contains(strings.ToLower(record.Diff), keyword) &&

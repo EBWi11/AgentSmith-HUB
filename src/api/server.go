@@ -63,6 +63,7 @@ func ServerStart(listener string) error {
 	e.POST(ruleWriterPath, receiveRule) // dedicated rule-writer credential only
 
 	registerSharedReadRoutes(auth)
+	auth.POST("/upgrade", startUpgrade)
 
 	// Project write endpoints - REQUIRE AUTH
 	auth.POST("/projects", createProject)
@@ -182,7 +183,7 @@ func ServerStart(listener string) error {
 	// Plugin statistics endpoint - REQUIRE AUTH
 	auth.GET("/plugin-stats", GetPluginStats)
 
-	if err := e.Start(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	if err := serveHub(e, listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
 	return nil

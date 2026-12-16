@@ -24,6 +24,7 @@ FROM --platform=$BUILDPLATFORM golang:1.27.1-bookworm AS backend
 ARG BUILDARCH
 ARG TARGETARCH
 ARG GIT_COMMIT=unknown
+ARG RELEASE_VERSION
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends gcc libc6-dev \
@@ -42,7 +43,7 @@ COPY lib/linux/ /src/lib/linux/
 COPY VERSION /src/VERSION
 
 RUN set -eux; \
-    version=$(tr -d '\n\r ' < /src/VERSION); \
+    version=${RELEASE_VERSION:-$(tr -d '\n\r ' < /src/VERSION)-dev}; \
     build_time=$(date -u '+%Y-%m-%d %H:%M:%S UTC'); \
     case "$BUILDARCH/$TARGETARCH" in \
         amd64/arm64) export CC=aarch64-linux-gnu-gcc ;; \
@@ -95,7 +96,8 @@ RUN chmod +x ./agentsmith-hub /usr/local/bin/entrypoint.sh \
         /var/log/nginx \
     && chown -R agentsmith:agentsmith /opt/agentsmith-hub /tmp/hub_logs /var/log/hub_logs /var/lib/nginx /var/log/nginx /etc/nginx
 
-ENV CONFIG_ROOT=/opt/agentsmith-hub/config \
+ENV HUB_DEPLOYMENT=image \
+    CONFIG_ROOT=/opt/agentsmith-hub/config \
     MODE=leader \
     SIMD_ENABLED=false \
     GOEXPERIMENT=greenteagc \

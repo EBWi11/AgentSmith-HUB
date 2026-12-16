@@ -265,6 +265,15 @@ api.interceptors.response.use(
 let fetchComponentsByType;
 
 export const hubApi = {
+  async getUpgradeStatus(refresh = false) {
+    const response = await api.get('/upgrade', { params: refresh ? { refresh: 1 } : {}, timeout: 20000 });
+    return response.data;
+  },
+  async startUpgrade(request) {
+    const response = await api.post('/upgrade', request, { timeout: 20000 });
+    return response.data;
+  },
+
   setToken(token) {
     localStorage.setItem('auth_token', token);
     api.defaults.headers.token = token;
