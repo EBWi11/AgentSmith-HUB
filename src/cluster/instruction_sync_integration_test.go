@@ -540,3 +540,53 @@ func TestFollowerResumesAppliedBatchBeforeReadingNewInstructions(t *testing.T) {
 		t.Fatal("new instruction was not applied")
 	}
 }
+
+func TestEmptyLeaderSnapshotCanBeAcknowledged(t *testing.T) {
+	store := newFakeClusterRedis()
+	store.install(t)
+	im := &InstructionManager{baseVersion: "empty"}
+	if err := im.finishInitialization(0); err != nil {
+		t.Fatal(err)
+	}
+	if im.IsCompacting() || im.GetCurrentVersion() != "empty.1" {
+		t.Fatal("empty cluster still appears to be compacting")
+	}
+	if data, err := store.get("cluster:instruction:1"); err != nil || data != GetDeletedIntentionsString() {
+		t.Fatal("missing replayable empty snapshot", data, err)
+	}
+	previous := GlobalHeartbeatManager
+	defer func() { GlobalHeartbeatManager = previous }()
+	hm := &HeartbeatManager{wake: make(chan struct{}, 1)}
+	GlobalHeartbeatManager = hm
+	sl := &SyncListener{nodeID: "F", baseVersion: "empty", executionFlagTTL: 1}
+	cmd := map[string]any{"action": "sync", "leader_version": im.GetCurrentVersion()}
+	sl.handleSyncCommand(cmd)
+	if sl.GetCurrentVersion() != im.GetCurrentVersion() || len(hm.wake) != 1 {
+		t.Fatal("sync completion was not announced")
+	}
+	<-hm.wake
+	sl.handleSyncCommand(cmd)
+	if len(hm.wake) != 0 {
+		t.Fatal("duplicate sync generated another heartbeat")
+	}
+	hm.requestHeartbeat()
+	hm.requestHeartbeat()
+	if len(hm.wake) != 1 {
+		t.Fatal("duplicate notifications were not coalesced")
+	}
+}
+
+func TestEmptyLeaderSnapshotFailureDoesNotAdvanceCursor(t *testing.T) {
+	store := newFakeClusterRedis()
+	store.install(t)
+	store.setHook = func(key, value string, ttl int) error {
+		if key == "cluster:instruction:1" {
+			return fmt.Errorf("write failed")
+		}
+		return nil
+	}
+	im := &InstructionManager{baseVersion: "empty"}
+	if err := im.finishInitialization(0); err == nil || !im.IsCompacting() {
+		t.Fatal("advertised an incomplete leader snapshot")
+	}
+}

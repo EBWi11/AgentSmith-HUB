@@ -860,8 +860,19 @@ func (im *InstructionManager) InitializeLeaderInstructions() error {
 		return fmt.Errorf("initialization incomplete: %d failures occurred: %v", len(failedComponents), failedComponents)
 	}
 
-	// Update final version after all instructions are published
-	_, err = im.setCurrentVersion(instructionCount)
+	return im.finishInitialization(instructionCount)
+}
+
+// Version zero means compaction is in progress. Even an empty configuration
+// needs a replayable cursor so followers can confirm the new leader session.
+func (im *InstructionManager) finishInitialization(instructionCount int64) error {
+	if instructionCount == 0 {
+		if _, err := clusterRedisSet("cluster:instruction:1", GetDeletedIntentionsString(), 0); err != nil {
+			return fmt.Errorf("publish empty cluster snapshot: %w", err)
+		}
+		instructionCount = 1
+	}
+	_, err := im.setCurrentVersion(instructionCount)
 	if err != nil {
 		logger.Error("Failed to update final version after initialization", "error", err)
 		return fmt.Errorf("failed to update final version: %w", err)

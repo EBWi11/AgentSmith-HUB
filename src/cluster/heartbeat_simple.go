@@ -32,6 +32,7 @@ type HeartbeatManager struct {
 	nodes             map[string]HeartbeatData
 	mu                sync.RWMutex
 	stopChan          chan struct{}
+	wake              chan struct{}
 	heartbeatInterval time.Duration // Randomized heartbeat interval for followers
 }
 
@@ -50,6 +51,7 @@ func InitHeartbeatManager(nodeID string, isLeader bool) {
 		isLeader:          isLeader,
 		nodes:             make(map[string]HeartbeatData),
 		stopChan:          make(chan struct{}),
+		wake:              make(chan struct{}, 1),
 		heartbeatInterval: heartbeatInterval,
 	}
 
@@ -108,6 +110,18 @@ func (hm *HeartbeatManager) updateLeaderSystemMetrics() {
 	}
 }
 
+// Report a newly subscribed or synchronized follower without waiting for
+// the next periodic tick. Keep resync flag handling in one goroutine.
+func (hm *HeartbeatManager) requestHeartbeat() {
+	if hm == nil || hm.isLeader {
+		return
+	}
+	select {
+	case hm.wake <- struct{}{}:
+	default:
+	}
+}
+
 // startFollowerHeartbeat starts follower heartbeat services
 func (hm *HeartbeatManager) startFollowerHeartbeat() {
 	// Use randomized heartbeat interval to avoid heartbeat storms
@@ -120,6 +134,8 @@ func (hm *HeartbeatManager) startFollowerHeartbeat() {
 	for {
 		select {
 		case <-ticker.C:
+			hm.sendHeartbeat()
+		case <-hm.wake:
 			hm.sendHeartbeat()
 		case <-hm.stopChan:
 			return

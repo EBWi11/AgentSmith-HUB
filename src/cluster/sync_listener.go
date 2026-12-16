@@ -19,6 +19,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/redis/go-redis/v9"
 )
 
 // SyncListener handles sync commands for followers
@@ -241,12 +243,12 @@ func (sl *SyncListener) listenSyncCommands() {
 		retryCount = 0 // Reset retry count on successful connection
 
 		// Listen for messages
-		ch := pubsub.Channel()
+		ch := pubsub.ChannelWithSubscriptions()
 		disconnected := false
 
 		for !disconnected {
 			select {
-			case msg, ok := <-ch:
+			case event, ok := <-ch:
 				if !ok {
 					// Channel closed, need to reconnect
 					logger.Error("Sync command pub/sub channel closed, reconnecting...")
@@ -254,6 +256,16 @@ func (sl *SyncListener) listenSyncCommands() {
 					break
 				}
 
+				// Announce only once Redis confirms the subscription. Otherwise
+				// the leader's first targeted sync can arrive before we listen.
+				if sub, ok := event.(*redis.Subscription); ok && sub.Kind == "subscribe" {
+					GlobalHeartbeatManager.requestHeartbeat()
+					continue
+				}
+				msg, ok := event.(*redis.Message)
+				if !ok {
+					continue
+				}
 				var syncCmd map[string]interface{}
 				if err := json.Unmarshal([]byte(msg.Payload), &syncCmd); err != nil {
 					logger.Error("Failed to unmarshal sync command", "error", err)
@@ -298,6 +310,8 @@ func (sl *SyncListener) handleSyncCommand(syncCmd map[string]interface{}) {
 
 	if err := sl.SyncInstructions(leaderVersion); err != nil {
 		logger.Error("Failed to sync instructions", "error", err)
+	} else if action == "sync" && sl.GetCurrentVersion() == leaderVersion {
+		GlobalHeartbeatManager.requestHeartbeat()
 	}
 }
 
