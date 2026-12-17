@@ -251,23 +251,23 @@ func main() {
 			plan = &p
 		}
 		stopWorker()
-		logger.Info("shutdown signal received, starting graceful shutdown process...")
+		started := time.Now()
+		logger.Info("Starting graceful shutdown", "upgrade", plan != nil, "timeout", shutdownTimeout.String())
 
 		// One deadline covers all sources, pending work and producer flushes.
 		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), shutdownTimeout)
 		defer shutdownCancel()
 
-		// Channel to track shutdown completion
+		var progress project.ShutdownProgress
 		shutdownComplete := make(chan struct{})
-		drained := false
 		var stopFailed bool
 
 		go func() {
 			defer close(shutdownComplete)
 
-			if err := project.StopAllForShutdown(shutdownCtx); err != nil {
+			if err := progress.StopAllForShutdown(shutdownCtx); err != nil {
 				stopFailed = true
-				logger.Error("Failed to drain all projects", "error", err)
+				logger.Error("Failed to drain all projects", "error", err, "progress", progress.Snapshot())
 			}
 
 			if cluster.GlobalClusterManager != nil {
@@ -293,16 +293,27 @@ func main() {
 			common.CloseAllSamplers()
 		}()
 
-		// Wait for shutdown completion or timeout
-		select {
-		case <-shutdownComplete:
-			drained = !stopFailed && shutdownCtx.Err() == nil
-			logger.Info("Shutdown completed", "drained", drained)
-		case <-shutdownCtx.Done():
-			logger.Error("Shutdown timeout exceeded, forcing exit")
-			// Do not block again on project locks or publish a false stopped state.
+		ticker := time.NewTicker(15 * time.Second)
+		drained := false
+	waitForShutdown:
+		for {
+			select {
+			case <-shutdownComplete:
+				drained = !stopFailed && shutdownCtx.Err() == nil
+				logger.Info("Shutdown completed", "drained", drained, "elapsed_ms", time.Since(started).Milliseconds())
+				break waitForShutdown
+			case <-shutdownCtx.Done():
+				logger.Error("Shutdown timeout exceeded, forcing exit", "elapsed_ms", time.Since(started).Milliseconds(), "progress", progress.Snapshot())
+				break waitForShutdown
+			case <-ticker.C:
+				logger.Info("Shutdown in progress", "elapsed_ms", time.Since(started).Milliseconds(), "progress", progress.Snapshot())
+			}
 		}
+		ticker.Stop()
 
+		if !drained {
+			logger.Error("Shutdown incomplete, some data may not have been delivered", "upgrade", plan != nil, "progress", progress.Snapshot())
+		}
 		if plan != nil {
 			if err := upgrade.Default.Replace(*plan, drained); err != nil {
 				logger.Error("HUB upgrade failed", "error", err)
@@ -310,7 +321,6 @@ func main() {
 			}
 		}
 		if !drained {
-			logger.Error("Shutdown incomplete, some data may not have been delivered")
 			os.Exit(1)
 		}
 		logger.Info("Hub shutdown complete — bye")
@@ -328,7 +338,7 @@ func main() {
 // SIGKILL delivered before this deadline can drop data still buffered by running
 // projects, so it is generous by default and configurable for large installs.
 func shutdownGracePeriod() time.Duration {
-	const fallback = 90 * time.Second
+	const fallback = 300 * time.Second
 	raw := os.Getenv("HUB_SHUTDOWN_TIMEOUT")
 	if raw == "" {
 		return fallback

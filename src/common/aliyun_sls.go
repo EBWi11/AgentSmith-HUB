@@ -39,7 +39,7 @@ type AliyunSLSProducer struct {
 	wg             sync.WaitGroup
 	closeOnce      sync.Once
 	closeErr       error
-	drainErr       error
+	deliveryDrain
 }
 
 type hubLogWriter struct{}
@@ -159,19 +159,19 @@ func (p *AliyunSLSProducer) sendMessage(msg map[string]interface{}) {
 
 	var err error
 	if shardHash != "" {
-		err = p.Producer.HashSendLog(p.Project, p.Logstore, shardHash, topic, source, logEntry)
+		err = p.Producer.HashSendLogWithCallBack(p.Project, p.Logstore, shardHash, topic, source, logEntry, p)
 	} else {
-		err = p.Producer.SendLog(p.Project, p.Logstore, topic, source, logEntry)
+		err = p.Producer.SendLogWithCallBack(p.Project, p.Logstore, topic, source, logEntry, p)
 	}
 	if err != nil {
-		select {
-		case <-p.stopChan:
-			p.drainErr = err
-		default:
-		}
+		p.recordDrainFailure()
 		logger.Error("[AliyunSLSProducer] failed to send message", "project", p.Project, "logstore", p.Logstore, "error", err)
 	}
 }
+
+// SendLog only confirms SDK admission. SafeClose waits for the final callbacks.
+func (p *AliyunSLSProducer) Success(*producerLibrary.Result) {}
+func (p *AliyunSLSProducer) Fail(*producerLibrary.Result)    { p.recordDrainFailure() }
 
 func (p *AliyunSLSProducer) run() {
 	defer p.wg.Done()
@@ -203,6 +203,7 @@ func (p *AliyunSLSProducer) Close() {
 
 func (p *AliyunSLSProducer) CloseAndFlush() error {
 	p.closeOnce.Do(func() {
+		p.BeginDrain()
 		close(p.stopChan)
 		done := make(chan struct{})
 		go func() {
@@ -211,7 +212,9 @@ func (p *AliyunSLSProducer) CloseAndFlush() error {
 		}()
 		select {
 		case <-done:
-			p.closeErr = p.drainErr
+			if p.failed.Load() {
+				p.closeErr = fmt.Errorf("failed to deliver SLS records during shutdown")
+			}
 		case <-time.After(30 * time.Second):
 			p.closeErr = fmt.Errorf("timeout waiting for SLS producer shutdown")
 		}

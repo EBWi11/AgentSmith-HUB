@@ -668,14 +668,15 @@ func (in *Input) StopForTesting() error {
 }
 
 // Stop stops the input component and its consumers
-func (in *Input) Stop() error {
+func (in *Input) Stop() (err error) {
 	// Add panic recovery for critical state changes
 	defer func() {
 		if r := recover(); r != nil {
 			logger.Error("Panic during input stop", "input", in.Id, "panic", r)
 			// Ensure cleanup and proper status setting on panic
 			in.cleanup()
-			in.SetStatus(common.StatusError, fmt.Errorf("panic during stop: %v", r))
+			err = fmt.Errorf("panic during stop: %v", r)
+			in.SetStatus(common.StatusError, err)
 		}
 	}()
 

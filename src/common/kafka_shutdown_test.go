@@ -56,3 +56,25 @@ func TestKafkaShutdownDrainsBeforeFlush(t *testing.T) {
 		}
 	}
 }
+
+func TestShutdownDetectsDeliveryFailuresBeforeProducerClose(t *testing.T) {
+	for _, duringDrain := range []bool{false, true} {
+		k := &KafkaProducer{stopChan: make(chan struct{}), done: make(chan struct{})}
+		close(k.done)
+		s := &AliyunSLSProducer{stopChan: make(chan struct{})}
+		if duringDrain {
+			k.BeginDrain()
+			s.BeginDrain()
+		}
+		k.recordFailure(errors.New("delivery rejected"))
+		s.Fail(nil)
+		k.BeginDrain()
+		s.BeginDrain()
+		if err := k.closeWith(t.Context(), &bufferedKafkaSink{}); (err != nil) != duringDrain {
+			t.Errorf("Kafka duringDrain=%t: %v", duringDrain, err)
+		}
+		if err := s.CloseAndFlush(); (err != nil) != duringDrain {
+			t.Errorf("SLS duringDrain=%t: %v", duringDrain, err)
+		}
+	}
+}

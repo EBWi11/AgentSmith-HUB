@@ -361,6 +361,11 @@ func TestProjectReportsTimeoutWhileAgentStillHasOutput(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
+	var work pendingWork
+	work.add(p, true)
+	if got := work.snapshot().Agents[pns]; got != 1 {
+		t.Fatalf("expected one agent blocked on delivery, got %d", got)
+	}
 	if err := p.waitForCompleteDataProcessingWithTimeout(150 * time.Millisecond); err == nil {
 		t.Fatal("project reported a clean drain while the agent was blocked on output")
 	}

@@ -222,6 +222,9 @@ func TestGetPendingMessageCountIncludesAliyunProducerChannel(t *testing.T) {
 		},
 	}
 
+	if got := out.ProducerQueueDepth(); got != 2 {
+		t.Fatalf("producer depth should exclude upstream data, got %d", got)
+	}
 	if got := out.GetPendingMessageCount(); got != 3 {
 		t.Fatalf("expected 3 pending messages, got %d", got)
 	}

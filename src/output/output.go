@@ -923,6 +923,16 @@ func (out *Output) Start() error {
 	return nil
 }
 
+// BeginDrain starts tracking delivery errors while the pipeline is still active.
+func (out *Output) BeginDrain() {
+	if out.kafkaProducer != nil {
+		out.kafkaProducer.BeginDrain()
+	}
+	if out.aliyunSLSProducer != nil {
+		out.aliyunSLSProducer.BeginDrain()
+	}
+}
+
 // Stop stops the output producer and waits for all routines to finish.
 func (out *Output) Stop() error {
 	if out.Status != common.StatusRunning && out.Status != common.StatusError {
@@ -934,6 +944,7 @@ func (out *Output) Stop() error {
 		// For other states (e.g., StatusStarting), proceed with stop to ensure cleanup
 		logger.Debug("Stopping output from non-running state", "output", out.Id, "current_status", out.Status)
 	}
+	out.BeginDrain()
 	out.SetStatus(common.StatusStopping, nil)
 	logger.Info("Starting output stop process", "id", out.Id, "type", out.Type, "current_status", out.Status)
 
@@ -1511,7 +1522,12 @@ func (out *Output) GetPendingMessageCount() int {
 		}
 	}
 
-	// Check internal producer channels based on output type
+	return pendingCount + out.ProducerQueueDepth()
+}
+
+// ProducerQueueDepth excludes upstream queues already counted by the project.
+func (out *Output) ProducerQueueDepth() int {
+	pendingCount := 0
 	switch out.Type {
 	case OutputTypeKafka, OutputTypeKafkaAzure, OutputTypeKafkaAWS:
 		if out.kafkaProducer != nil && out.kafkaProducer.MsgChan != nil {

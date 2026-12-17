@@ -325,6 +325,7 @@ func TestUpgradeChangesUnavailable(t *testing.T) {
 func TestRollingUpgrade(t *testing.T) {
 	l, f := testCluster(t)
 	f.Self.ShutdownSeconds = 300
+	l.Self.ShutdownSeconds = 300
 	ctx := t.Context()
 	status, err := l.Status(ctx, false)
 	must(t, err)
@@ -403,6 +404,11 @@ func TestRollingUpgrade(t *testing.T) {
 	}
 	f.Self.Block = ""
 	must(t, l.tick(ctx))
+	j, err = l.job(ctx)
+	must(t, err)
+	if j.node() != l.Self.ID || j.Deadline-time.Now().Unix() < 445 {
+		t.Fatal("leader restart deadline does not cover drain and startup")
+	}
 	restart(l)
 	j, err = l.job(ctx)
 	must(t, err)
@@ -516,20 +522,24 @@ func TestUpgradeProcess(t *testing.T) {
 	if root := os.Getenv("HUB_TEST_UPGRADE_DIR"); root != "" {
 		ready := Bootstrap()
 		if installedVersion(root) == newTag {
-			if os.Getenv("HUB_TEST_FAIL") == "true" {
+			if os.Getenv("HUB_TEST_FAIL") == "startup" {
 				os.Exit(2)
 			}
 			ready()
 		} else if !exists(filepath.Join(root, "logs/upgrades.jsonl")) {
 			p := Installation{Root: root, Stage: filepath.Join(root, ".hub-upgrade-test"), Target: newTag, Previous: oldTag, JobID: "test"}
+			if os.Getenv("HUB_TEST_FAIL") == "drain" {
+				// A failed drain must re-exec the old binary without Redis or a swap.
+				t.Fatal(new(Manager).Replace(p, false))
+			}
 			must(t, p.swap())
 			t.Fatal(p.launchGuard())
 		}
 		must(t, os.WriteFile(filepath.Join(root, "result"), []byte(installedVersion(root)), 0600))
 		return
 	}
-	for _, fail := range []bool{false, true} {
-		t.Run(fmt.Sprint(fail), func(t *testing.T) {
+	for _, mode := range []string{"success", "startup", "drain"} {
+		t.Run(mode, func(t *testing.T) {
 			root := t.TempDir()
 			exe, err := os.Executable()
 			must(t, err)
@@ -552,7 +562,7 @@ func TestUpgradeProcess(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 			defer cancel()
 			cmd := exec.CommandContext(ctx, filepath.Join(root, binary), "-test.run=^TestUpgradeProcess$")
-			cmd.Env = append(os.Environ(), "HUB_TEST_UPGRADE_DIR="+root, fmt.Sprintf("HUB_TEST_FAIL=%t", fail))
+			cmd.Env = append(os.Environ(), "HUB_TEST_UPGRADE_DIR="+root, "HUB_TEST_FAIL="+mode)
 			if library != nil {
 				cmd.Env = append(cmd.Env, "LD_LIBRARY_PATH="+filepath.Join(root, "lib"))
 			}
@@ -560,11 +570,18 @@ func TestUpgradeProcess(t *testing.T) {
 			cmd.WaitDelay = 10 * time.Second
 			out, err := cmd.CombinedOutput()
 			want := newTag
-			if fail {
+			if mode != "success" {
 				want = oldTag
 			}
+			if mode == "drain" {
+				record, readErr := os.ReadFile(filepath.Join(root, "logs", "upgrades.jsonl"))
+				must(t, readErr)
+				if !bytes.Contains(record, []byte("shutdown incomplete")) {
+					t.Fatalf("missing shutdown failure: %s", record)
+				}
+			}
 			b, readErr := os.ReadFile(filepath.Join(root, "result"))
-			if readErr != nil || string(b) != want || exists(filepath.Join(root, ".hub-upgrade-test")) || (!fail && err != nil) {
+			if readErr != nil || string(b) != want || exists(filepath.Join(root, ".hub-upgrade-test")) || (mode != "startup" && err != nil) {
 				t.Fatalf("result %q want %s err=%v %v %s", b, want, readErr, err, out)
 			}
 		})

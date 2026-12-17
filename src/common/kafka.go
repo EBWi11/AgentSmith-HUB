@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"crypto/tls"
@@ -82,7 +81,7 @@ type KafkaProducer struct {
 	done         chan struct{}
 	closeOnce    sync.Once
 	closeErr     error
-	failed       atomic.Bool
+	deliveryDrain
 }
 
 func EnsureTopicExists(cl *kgo.Client, topic string) (bool, error) {
@@ -238,11 +237,7 @@ func kafkaTopicError(err error) error {
 
 func (p *KafkaProducer) recordFailure(err error) {
 	logger.Error("[KafkaProducer] failed to send record", "topic", p.Topic, "error", kafkaTopicError(err))
-	select {
-	case <-p.stopChan:
-		p.failed.Store(true)
-	default:
-	}
+	p.recordDrainFailure()
 }
 
 func (p *KafkaProducer) Close() {
@@ -259,6 +254,7 @@ func (p *KafkaProducer) CloseAndFlush() error {
 
 func (p *KafkaProducer) closeWith(ctx context.Context, client kafkaSink) error {
 	p.closeOnce.Do(func() {
+		p.BeginDrain()
 		close(p.stopChan)
 		select {
 		case <-p.done:

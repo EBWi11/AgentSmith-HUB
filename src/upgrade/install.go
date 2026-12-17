@@ -114,11 +114,14 @@ func (p Installation) rollback(reason error) error {
 // Replace runs only after graceful shutdown. Re-exec keeps the process ID,
 // command line, working directory and service environment on the happy path.
 func (m *Manager) Replace(p Installation, drained bool) error {
+	if !drained {
+		return p.rollback(errors.New("shutdown incomplete: check HUB drain logs for pending work or output failures"))
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	j, err := m.job(ctx)
-	if !drained || err != nil || j == nil || j.ID != p.JobID || j.Status != "running" || j.Index < 0 || j.node() != m.Self.ID || j.Deadline < time.Now().Add(100*time.Second).Unix() {
-		return p.rollback(errors.New("shutdown incomplete or upgrade expired"))
+	if err != nil || j == nil || j.ID != p.JobID || j.Status != "running" || j.Index < 0 || j.node() != m.Self.ID || j.Deadline < time.Now().Add(100*time.Second).Unix() {
+		return p.rollback(errors.New("upgrade job unavailable, changed or expired"))
 	}
 	if err = p.swap(); err != nil {
 		return p.rollback(err)

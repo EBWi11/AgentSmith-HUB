@@ -10,9 +10,9 @@ YELLOW='\033[1;33m'
 NC='\033[0m' # No Color
 
 # Graceful shutdown drains every running project before the process exits, so
-# SIGKILL too early loses buffered data. HUB itself allows 90 seconds
+# SIGKILL too early loses buffered data. HUB itself allows 300 seconds
 # (HUB_SHUTDOWN_TIMEOUT); leave extra room for the final flush and log sync.
-DEFAULT_WAIT_TIMEOUT=120
+DEFAULT_WAIT_TIMEOUT=330
 INSTALL_DIR="$(cd "${HUB_STOP_DIR:-$(dirname "${BASH_SOURCE[0]}")}" && pwd -P)" || exit 1
 BINARY="$INSTALL_DIR/agentsmith-hub"
 
