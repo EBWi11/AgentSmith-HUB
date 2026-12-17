@@ -121,7 +121,7 @@ func TestMaskRejectsInvalidConfiguration(t *testing.T) {
 		{`<mask field="log" field="other"/>`, "duplicate mask attribute"},
 		{`<mask field="log"><value>secret</value></mask>`, "only accepts replacement text"},
 		{`<check type="EQU" field="log"><mask field="log"/></check>`, "must be a direct child of <rule>"},
-		{`<iterator type="ALL" field="items" variable="it"><unknown><mask field="log"/></unknown></iterator>`, "must be a direct child of <rule>"},
+		{`<iterator type="ALL" field="items" variable="it"><check type="EQU" field="it">x</check><mask field="log"/></iterator>`, "must be a direct child of <rule>"},
 	} {
 		t.Run(tc.message+"/"+tc.operation, func(t *testing.T) {
 			raw := "<root type=\"EXCLUDE\">\n<rule id=\"r\">\n" + tc.operation + "\n</rule>\n</root>"

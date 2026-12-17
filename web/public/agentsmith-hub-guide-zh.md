@@ -692,7 +692,7 @@ UI、API 和 Kafka 默认只监听本机。通过 `HUB_HTTP_PORT`、`HUB_API_POR
 - 新程序启动失败或 90 秒内未绑定 API 时，临时守护进程尝试恢复本机旧文件并重启。任一节点失败即停止后续升级，已升级节点保留新版本。断电或进程被整体终止时需检查安装目录中的 `.hub-upgrade-*/previous/` 并手动恢复。
 - 在 **Operations History → HUB Upgrade** 查进度、节点、任务 ID 和失败原因。主节点另存 `logs/upgrades.jsonl`，无需 cron。
 
-升级旧版后若出现 `unknown checklist condition reference`，在主节点检查报错规则。`condition` 中的 ID 区分大小写，可以引用同一 `<checklist>` 的 check、threshold 或下文所述的单检查项 iterator 结果，也可以引用同一规则下具名的 threshold。修正后发布，核对各节点项目状态。若提示 `Waiting for configuration sync`，先恢复同步再从首页升级。
+升级旧版后若出现 `unknown checklist condition reference`，在主节点检查报错规则。`condition` 中的 ID 区分大小写，可以引用同一 `<checklist>` 的 check、threshold 或单检查项 iterator 结果，也可以按 ID 引用同一规则下直属的 check、threshold 或单检查项 iterator；写在另一个 `<checklist>` 里的元素不能跨 `<checklist>` 引用。报错信息会说明具体原因（ID 属于另一个 `<checklist>`、同一 ID 被多个节点暴露、iterator 含多个 `<check>` 等）。修正后发布，核对各节点项目状态。若提示 `Waiting for configuration sync`，先恢复同步再从首页升级。
 
 ### 2.1 临时文件和正式文件
 
@@ -1248,6 +1248,8 @@ HUB 通过 Chat Completions 调用 GPT-6 Luna 时会发送 `reasoning_effort: no
 
 只有迭代器内仅含一个 check 时，外层才能引用它。未被引用的迭代器仍是独立的必过条件。
 
+`<iterator>` 也可以写在 `<checklist>` 之外，作为规则的直属节点，再由 `condition` 按内部唯一 `<check>` 的 ID 引用；两种写法等价，与规则中的先后顺序无关。写在某个 `<checklist>` 内的 `<iterator>` 属于该 `<checklist>`，不能被其他 `<checklist>` 引用。`<iterator>` 不能嵌套 `<iterator>`。
+
 **基本语法：**
 ```xml
 <iterator type="ANY|ALL" field="数组字段路径" variable="迭代变量名">
@@ -1388,6 +1390,24 @@ HUB 通过 Chat Completions 调用 GPT-6 Luna 时会发送 `reasoning_effort: no
 
 规则直属的 `<threshold id="rapid_creation">` 可以写在 `<checklist>` 前后，供 `condition="excessive_permissions and rapid_creation"` 引用。阈值在第一个引用它的 checklist 执行时计数，多个 checklist 共享同一事件的结果。未引用的阈值仍按原顺序独立判断。同名时优先使用 checklist 内的 ID。
 
+条件先查找当前 checklist 内的 ID，再查找规则直属节点。其他 checklist 的同名 ID 不参与解析。未被引用的 iterator 仍是独立的必过步骤，内部 check 可重名。引用有歧义的 ID 会报错。
+
+在 `DETECTION` 规则中，前置步骤失败时，后面的 checklist 不会执行。执行到 checklist 时，其中的条件操作数都会求值，所以即使整个条件为假，阈值也可能已经计数。要让阈值只统计通过某项检查的事件，请将该检查作为独立步骤放在计数之前。
+
+`<checklist>` 可以直接包含 `<check>`、`<threshold>` 和 `<iterator>`。`<iterator>` 可以直接包含 `<check>`、`<threshold>` 和 `<checklist>`。iterator 或 sequence event 内部的 checklist 只支持本地 check 和 threshold。
+
+**升级时的计数状态** 单阈值规则沿用原 Redis 键。旧版多阈值规则的历史计数无法可靠拆分，升级后会重新计数。多阈值规则按声明隔离计数，建议为每个阈值设置唯一 ID。调整阈值顺序不会把计数转给其他 ID。在多阈值规则中修改阈值配置，或在单阈值和多阈值之间切换会改变计数键。
+
+引用解析的完整规则：
+
+| 被引用元素 | 同一 `<checklist>` 内 | 规则直属，按 ID | 另一个 `<checklist>` 内 |
+|---|---|---|---|
+| `<check>` | 可引用 | 可引用（成为操作数） | 不可引用 |
+| `<threshold>` | 可引用 | 可引用（成为操作数，可被多个 checklist 共享） | 不可引用 |
+| `<iterator>` | 仅当其内只有一个 `<check>` | 同上 | 不可引用 |
+
+`<checklist>` 不能嵌套 `<checklist>`，遇到会直接报错而不是忽略其中一层。
+
 **在checklist中使用threshold的示例：**
 ```xml
 <checklist condition="suspicious_activity and high_frequency">
@@ -1487,7 +1507,7 @@ HUB 通过 Chat Completions 调用 GPT-6 Luna 时会发送 `reasoning_effort: no
 | 属性 | 必填 | 描述 |
 |------|------|------|
 | `within` | 是 | 时间窗口（如 `30s`、`5m`、`1h`、`1d`） |
-| `group_by` | 否 | 默认关联字段，多个用逗号分隔 |
+| `group_by` | 除非每个事件都已设置 | 序列关联字段，多个用逗号分隔。所有字段均须存在且非空。 |
 | `local_cache` | 否 | `true` 使用本地缓存（内存 key/state + Pebble 磁盘 value 快照，推荐），`false` 使用 Redis |
 
 **`<event>` 属性：**
@@ -1496,7 +1516,11 @@ HUB 通过 Chat Completions 调用 GPT-6 Luna 时会发送 `reasoning_effort: no
 |------|------|------|
 | `id` | 是 | 唯一标识符，在 `<condition>` 中引用 |
 | `event_time` | 否 | 包含事件时间戳的字段名 |
-| `group_by` | 否 | 每事件关联字段，覆盖序列级默认值 |
+| `group_by` | 序列未设置时必填 | 序列级 `group_by` 优先。所有关联字段均须存在且非空。 |
+
+设置 `group_by="tenant,user"` 后，缺少任一字段的事件都不会推进序列。事件内的 `checklist` 阈值对同一条匹配事件最多计数一次。
+
+**升级提示**  同一条规则内的多个序列、同一规则集中 ID 互为前缀的序列规则（如 `r` 和 `r1`）会重新累计 Redis 窗口。关联值中含有 `|` 或 ASCII 单元分隔符时，对应的阈值和序列也会重新累计。
 
 **`<condition>` 操作符：**
 

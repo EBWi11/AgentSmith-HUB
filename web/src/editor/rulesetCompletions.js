@@ -157,7 +157,14 @@ function conditionIds(text, parent, names, includeIterators) {
       if (!tag.selfClosing) depth++
     }
   }
-  return [...new Set(ids)]
+  // An ambiguous ID cannot be selected as an operand in this scope.
+  const seen = new Set()
+  const repeated = new Set()
+  for (const id of ids) {
+    if (seen.has(id)) repeated.add(id)
+    seen.add(id)
+  }
+  return [...seen].filter(id => !repeated.has(id))
 }
 
 function conditionItems(context, range, kinds, parent, names, operators) {
@@ -165,7 +172,9 @@ function conditionItems(context, range, kinds, parent, names, operators) {
   const ruleChecklist = parent.name === 'checklist' && owner?.name === 'rule'
   const ids = conditionIds(context.text, parent, names, ruleChecklist)
   if (ruleChecklist) {
-    for (const id of conditionIds(context.text, owner, ['threshold'], false)) {
+    // A condition may also name a rule-level element by ID: any check, threshold
+    // or single-check iterator the rule declares as a direct child.
+    for (const id of conditionIds(context.text, owner, ['check', 'threshold'], true)) {
       if (!ids.includes(id)) ids.push(id)
     }
   }

@@ -499,7 +499,7 @@ func TestValidate_ChecklistNodeMissingIDWhenCondition(t *testing.T) {
 // validatePlugin, validateCheckNodePluginCall are all exercised.
 // ============================================================
 
-// TestValidate_ValidIterator exercises the validateIterator + validateIteratorCheckNode happy path.
+// TestValidate_ValidIterator exercises the validateIterator + validateCheck happy path.
 func TestValidate_ValidIterator(t *testing.T) {
 	raw := `
 <root type="DETECTION" name="valid-iter">

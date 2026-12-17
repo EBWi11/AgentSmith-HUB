@@ -16,8 +16,9 @@ import (
 // XMLDecoder is a wrapper around xml.Decoder that tracks line numbers
 type XMLDecoder struct {
 	*xml.Decoder
-	line    int
-	parents []xml.Name
+	line     int
+	parents  []xml.Name
+	rootSeen bool
 }
 
 // NewXMLDecoder creates a new XMLDecoder
@@ -28,38 +29,46 @@ func NewXMLDecoder(r io.Reader) *XMLDecoder {
 	}
 }
 
-// Token tracks line numbers and enforces mask placement, including inside operations that read their own XML.
+// Token enforces boundaries even for leaf operations which consume their own
+// tokens. encoding/xml itself accepts multiple top-level elements.
 func (d *XMLDecoder) Token() (xml.Token, error) {
+	d.line, _ = d.InputPos()
 	token, err := d.Decoder.Token()
 	if err != nil {
 		return token, err
 	}
-
-	// Count newlines in character data to track line numbers
 	switch t := token.(type) {
-	case xml.CharData:
-		d.line += strings.Count(string(t), "\n")
 	case xml.StartElement:
-		if t.Name.Local == "mask" && (len(d.parents) == 0 || d.parents[len(d.parents)-1].Local != "rule") {
+		name := t.Name.Local
+		parent := ""
+		if len(d.parents) != 0 {
+			parent = d.parents[len(d.parents)-1].Local
+		}
+		if name == "mask" && parent != "rule" {
 			return nil, fmt.Errorf("<mask> must be a direct child of <rule> at line %d", d.line)
+		}
+		switch parent {
+		case "":
+			if name != "root" || d.rootSeen {
+				return nil, fmt.Errorf("expected a single <root> element at line %d", d.line)
+			}
+			d.rootSeen = true
+		case "root":
+			if name != "rule" {
+				return nil, fmt.Errorf("unsupported element '<%s>' at root level at line %d", name, d.line)
+			}
+		case "check", "append", "modify", "threshold", "plugin", "del", "condition":
+			return nil, fmt.Errorf("<%s> cannot contain <%s> at line %d", parent, name, d.line)
+		default:
+			if name == "root" || name == "rule" {
+				return nil, fmt.Errorf("<%s> cannot be nested inside <%s> at line %d", name, parent, d.line)
+			}
 		}
 		d.parents = append(d.parents, t.Name)
 	case xml.EndElement:
 		d.parents = d.parents[:len(d.parents)-1]
 	}
-
 	return token, nil
-}
-
-// Skip uses Token so skipped XML still obeys placement checks and line tracking.
-func (d *XMLDecoder) Skip() error {
-	depth := len(d.parents)
-	for len(d.parents) >= depth {
-		if _, err := d.Token(); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 func ParseRuleset(rawRuleset []byte) (*Ruleset, error) {
@@ -90,6 +99,15 @@ func ParseRuleset(rawRuleset []byte) (*Ruleset, error) {
 		case xml.StartElement:
 			// Store line number for this element
 			elementLine := currentLine
+
+			// A checklist only decides from checks, thresholds and iterators. A
+			// write or side-effecting operation written inside one would be
+			// hoisted to rule level and run before the checklist is evaluated.
+			if inChecklist && element.Name.Local != "check" && element.Name.Local != "threshold" &&
+				element.Name.Local != "iterator" && element.Name.Local != "checklist" {
+				return nil, fmt.Errorf("unsupported element '<%s>' inside checklist in rule '%s' at line %d",
+					element.Name.Local, currentRule.ID, elementLine)
+			}
 
 			switch element.Name.Local {
 			case "root":
@@ -142,6 +160,9 @@ func ParseRuleset(rawRuleset []byte) (*Ruleset, error) {
 				}
 
 			case "checklist":
+				if inChecklist {
+					return nil, fmt.Errorf("<checklist> cannot be nested inside another <checklist> at line %d", elementLine)
+				}
 				if currentRule != nil {
 					inChecklist = true
 					currentChecklist = &Checklist{
@@ -191,7 +212,6 @@ func ParseRuleset(rawRuleset []byte) (*Ruleset, error) {
 					if err != nil {
 						return nil, err
 					}
-
 					if inChecklist && currentChecklist != nil {
 						// Add to current checklist
 						currentChecklist.ThresholdNodes = append(currentChecklist.ThresholdNodes, threshold)
@@ -213,10 +233,8 @@ func ParseRuleset(rawRuleset []byte) (*Ruleset, error) {
 					}
 					operatorIDCounter++
 					currentRule.IteratorMap[operatorIDCounter] = iterator
-					// A referenced single-check iterator supplies one ANY/ALL
-					// result to its parent, not a second mandatory rule step.
-					if currentChecklist != nil && currentChecklist.bindIterator(iterator, operatorIDCounter) {
-						continue
+					if currentChecklist != nil {
+						currentChecklist.declaredIterators = append(currentChecklist.declaredIterators, operatorIDCounter)
 					}
 					*currentRule.Queue = append(*currentRule.Queue, EngineOperator{
 						Type: T_Iterator,
@@ -304,6 +322,7 @@ func ParseRuleset(rawRuleset []byte) (*Ruleset, error) {
 					}
 
 					operatorIDCounter++
+					seq.ordinal = len(currentRule.SequenceMap)
 					currentRule.SequenceMap[operatorIDCounter] = seq
 					*currentRule.Queue = append(*currentRule.Queue, EngineOperator{
 						Type: T_Sequence,
@@ -346,7 +365,8 @@ func ParseRuleset(rawRuleset []byte) (*Ruleset, error) {
 
 			case "rule":
 				if currentRule != nil {
-					if err := currentRule.bindRuleThresholds(); err != nil {
+					currentRule.assignThresholdIDs()
+					if err := currentRule.bindRuleOperands(); err != nil {
 						return nil, err
 					}
 					currentRule.HitFields = collectHitFields(currentRule)
@@ -358,20 +378,110 @@ func ParseRuleset(rawRuleset []byte) (*Ruleset, error) {
 		}
 	}
 
+	if !decoder.rootSeen {
+		return nil, fmt.Errorf("missing <root> element at line 1")
+	}
 	ruleset.RulesCount = len(ruleset.Rules)
 	// Initialize ruleset status to stopped
 	ruleset.Status = common.StatusStopped
 	return &ruleset, nil
 }
 
-// Resolve sibling thresholds after the whole rule is parsed so declaration
-// order does not matter. Local IDs take precedence over rule-level IDs.
-func (rule *Rule) bindRuleThresholds() error {
-	if len(rule.ThresholdMap) == 0 || len(rule.ChecklistMap) == 0 {
+// Assign identities before binding copies a threshold into several checklists.
+// Only equivalent declarations in the same scope need an occurrence number.
+// Inserting or moving an unrelated declaration must not redirect Redis counts.
+func (rule *Rule) assignThresholdIDs() {
+	seen := make(map[string]int)
+	assign := func(scope string, th *Threshold) {
+		rule.thresholdCount++
+		key := common.XXHash64(fmt.Sprintf("%q:%q:%q:%q:%q:%q:%d:%t",
+			scope, th.ID, th.group_by, th.Range, th.CountType, th.CountField, th.Value, th.LocalCache))
+		seen[key]++
+		th.counterID = key + ":" + strconv.Itoa(seen[key])
+	}
+	assignList := func(scope string, thresholds []Threshold) {
+		for i := range thresholds {
+			assign(scope, &thresholds[i])
+		}
+	}
+	for _, op := range *rule.Queue {
+		switch op.Type {
+		case T_Threshold:
+			th := rule.ThresholdMap[op.ID]
+			assign("rule", &th)
+			rule.ThresholdMap[op.ID] = th
+		case T_CheckList:
+			assignList("checklist", rule.ChecklistMap[op.ID].ThresholdNodes)
+		case T_Iterator:
+			it := rule.IteratorMap[op.ID]
+			scope := fmt.Sprintf("iterator:%q:%q:%q", it.Field, it.Variable, it.Type)
+			assignList(scope, it.ThresholdNodes)
+			for _, cl := range it.Checklists {
+				assignList(scope+":checklist", cl.ThresholdNodes)
+			}
+		case T_Sequence:
+			seq := rule.SequenceMap[op.ID]
+			for _, id := range seq.EventOrder {
+				ev := seq.Events[id]
+				scope := fmt.Sprintf("event:%q:%q", seq.ConditionExpr, id)
+				assignList(scope, ev.Thresholds)
+				for _, cl := range ev.Checklists {
+					assignList(scope+":checklist", cl.ThresholdNodes)
+				}
+			}
+		}
+	}
+}
+
+// Resolve each condition in document order, looking first in its own
+// checklist, then at direct children of the rule. Sibling declarations are
+// useful for diagnostics only and must never hide a rule-level candidate.
+func (rule *Rule) bindRuleOperands() error {
+	if len(rule.ChecklistMap) == 0 {
 		return nil
 	}
-	refs := make(map[string][]int)
-	for op, cl := range rule.ChecklistMap {
+
+	nested := make(map[int]bool)
+	private := make(map[string]bool)
+	for _, cl := range rule.ChecklistMap {
+		for _, node := range cl.CheckNodes {
+			private[node.ID] = true
+		}
+		for _, th := range cl.ThresholdNodes {
+			private[th.ID] = true
+		}
+		for _, op := range cl.declaredIterators {
+			nested[op] = true
+			for _, node := range rule.IteratorMap[op].CheckNodes {
+				private[node.ID] = true
+			}
+		}
+	}
+
+	globals := make(map[string][]EngineOperator)
+	for _, op := range *rule.Queue {
+		switch op.Type {
+		case T_Check:
+			id := rule.CheckMap[op.ID].ID
+			globals[id] = append(globals[id], op)
+		case T_Threshold:
+			id := rule.ThresholdMap[op.ID].ID
+			globals[id] = append(globals[id], op)
+		case T_Iterator:
+			if !nested[op.ID] {
+				for _, node := range rule.IteratorMap[op.ID].CheckNodes {
+					globals[node.ID] = append(globals[node.ID], op)
+				}
+			}
+		}
+	}
+
+	targets := make(map[EngineOperator][]int)
+	for _, op := range *rule.Queue {
+		if op.Type != T_CheckList {
+			continue
+		}
+		cl := rule.ChecklistMap[op.ID]
 		if cl.ConditionAST == nil {
 			continue
 		}
@@ -379,41 +489,107 @@ func (rule *Rule) bindRuleThresholds() error {
 		if err != nil {
 			return fmt.Errorf("rule %q, line %d: %w", rule.ID, cl.sourceLine, err)
 		}
-		for id := range cl.ConditionAST.AllLiteral {
-			if !local[id] {
-				refs[id] = append(refs[id], op)
+		// Unreferenced iterators remain mandatory guards. Their per-item
+		// names are private, so reusing one is not a binding conflict.
+		for _, iterOp := range cl.declaredIterators {
+			iter := rule.IteratorMap[iterOp]
+			for _, node := range iter.CheckNodes {
+				id := node.ID
+				if !cl.ConditionAST.AllLiteral[id] {
+					continue
+				}
+				if local[id] {
+					return rule.referenceError(op.ID, id, "duplicate checklist condition ID")
+				}
+				if reason := iteratorNotLiftable(iter); reason != "" {
+					return rule.referenceError(op.ID, id, reason)
+				}
+				local[id] = true
+				key := EngineOperator{Type: T_Iterator, ID: iterOp}
+				targets[key] = append(targets[key], op.ID)
+			}
+		}
+		for _, token := range cl.ConditionAST.Tokens {
+			id := token.Data
+			if token.Type != Literal || local[id] {
+				continue
+			}
+			candidates := globals[id]
+			switch len(candidates) {
+			case 0:
+				if private[id] {
+					return rule.referenceError(op.ID, id, "the ID belongs to another <checklist>")
+				}
+				// Leave typos to validateConditionReferences.
+				continue
+			case 1:
+				candidate := candidates[0]
+				if candidate.Type == T_Iterator {
+					if reason := iteratorNotLiftable(rule.IteratorMap[candidate.ID]); reason != "" {
+						return rule.referenceError(op.ID, id, reason)
+					}
+				}
+				targets[candidate] = append(targets[candidate], op.ID)
+				local[id] = true // repeated literals use the same result
+			default:
+				return rule.referenceError(op.ID, id, fmt.Sprintf("%d rule-level elements expose this ID", len(candidates)))
 			}
 		}
 	}
-	// A bound threshold is evaluated by its checklist, never again as
-	// a mandatory standalone step. Keep all other operations in order.
+	if len(targets) == 0 {
+		return nil
+	}
+
+	// Move bound steps into their checklists exactly once, preserving
+	// declaration order and the original queue position of all other steps.
 	for _, op := range *rule.Queue {
-		if op.Type != T_Threshold {
+		lists := targets[op]
+		if len(lists) == 0 {
 			continue
 		}
-		th := rule.ThresholdMap[op.ID]
-		targets, referenced := refs[th.ID]
-		if !referenced {
-			continue
-		}
-		if len(targets) == 0 {
-			return fmt.Errorf("rule %q: ambiguous threshold ID %q", rule.ID, th.ID)
-		}
-		th.shared = len(targets) > 1
-		rule.hasSharedThresholds = rule.hasSharedThresholds || th.shared
-		for _, target := range targets {
+		for _, target := range lists {
 			cl := rule.ChecklistMap[target]
-			cl.ThresholdNodes = append(cl.ThresholdNodes, th)
+			switch op.Type {
+			case T_Check:
+				cl.CheckNodes = append(cl.CheckNodes, rule.CheckMap[op.ID])
+			case T_Threshold:
+				th := rule.ThresholdMap[op.ID]
+				th.shared = len(lists) > 1
+				rule.hasSharedThresholds = rule.hasSharedThresholds || th.shared
+				cl.ThresholdNodes = append(cl.ThresholdNodes, th)
+			case T_Iterator:
+				id := rule.IteratorMap[op.ID].CheckNodes[0].ID
+				cl.iterators = append(cl.iterators, checklistIterator{id: id, operationID: op.ID})
+			}
 			rule.ChecklistMap[target] = cl
 		}
-		refs[th.ID] = nil
-		delete(rule.ThresholdMap, op.ID)
+		switch op.Type {
+		case T_Check:
+			delete(rule.CheckMap, op.ID)
+		case T_Threshold:
+			delete(rule.ThresholdMap, op.ID)
+		}
 	}
 	*rule.Queue = slices.DeleteFunc(*rule.Queue, func(op EngineOperator) bool {
-		_, keep := rule.ThresholdMap[op.ID]
-		return op.Type == T_Threshold && !keep
+		return len(targets[op]) != 0
 	})
 	return nil
+}
+
+// iteratorNotLiftable explains why an iterator cannot supply one boolean to a
+// condition, or returns "" when it can.
+func iteratorNotLiftable(iter Iterator) string {
+	// Multiple per-item tests cannot be lifted independently: they must still
+	// match the same array element, so the iterator keeps running whole.
+	if len(iter.CheckNodes) != 1 || len(iter.ThresholdNodes) != 0 || len(iter.Checklists) != 0 {
+		return "<iterator> can only be referenced by a condition when it contains exactly one <check>"
+	}
+	return ""
+}
+
+// Keep binding errors recognizable by the cluster's configuration repair path.
+func (rule *Rule) referenceError(op int, id, detail string) error {
+	return fmt.Errorf("%w %q (rule %q, line %d): %s", ErrUnknownConditionReference, id, rule.ID, rule.ChecklistMap[op].sourceLine, detail)
 }
 
 func parseIterator(element xml.StartElement, decoder *XMLDecoder, elementLine int) (Iterator, error) {
@@ -480,6 +656,8 @@ func parseIterator(element xml.StartElement, decoder *XMLDecoder, elementLine in
 					return iterator, err
 				}
 				iterator.CheckNodes = append(iterator.CheckNodes, checkNode)
+			case "iterator":
+				return iterator, fmt.Errorf("<iterator> cannot be nested inside another <iterator> at line %d", decoder.line)
 			case "threshold":
 				// Parse threshold node within iterator
 				threshold, err := parseThreshold(t, decoder, decoder.line)
@@ -494,10 +672,10 @@ func parseIterator(element xml.StartElement, decoder *XMLDecoder, elementLine in
 				}
 				iterator.Checklists = append(iterator.Checklists, cl)
 			default:
-				// Skip unknown elements
-				if err := decoder.Skip(); err != nil {
-					return iterator, fmt.Errorf("error skipping unknown element '%s' in iterator at line %d: %v", t.Name.Local, elementLine, err)
-				}
+				// An operation written inside an iterator would be hoisted to
+				// rule level and run against the event instead of the item, so
+				// reject anything that cannot be part of the per-item test.
+				return iterator, fmt.Errorf("unsupported element '<%s>' inside <iterator> at line %d", t.Name.Local, decoder.line)
 			}
 		case xml.EndElement:
 			if t.Name.Local == "iterator" {
@@ -553,10 +731,12 @@ func parseIteratorChecklist(element xml.StartElement, decoder *XMLDecoder, eleme
 					return checklist, err
 				}
 				checklist.ThresholdNodes = append(checklist.ThresholdNodes, threshold)
+			case "checklist":
+				return checklist, fmt.Errorf("<checklist> cannot be nested inside another <checklist> at line %d", decoder.line)
+			case "iterator":
+				return checklist, fmt.Errorf("<iterator> cannot be nested inside a <checklist> here; declare it in the rule or in the enclosing <checklist> at line %d", decoder.line)
 			default:
-				if err := decoder.Skip(); err != nil {
-					return checklist, fmt.Errorf("error skipping unknown element '%s' in checklist at line %d: %v", t.Name.Local, elementLine, err)
-				}
+				return checklist, fmt.Errorf("unsupported element '<%s>' inside <checklist> at line %d", t.Name.Local, decoder.line)
 			}
 		case xml.EndElement:
 			if t.Name.Local == "checklist" {
@@ -631,6 +811,9 @@ func parseSequence(element xml.StartElement, decoder *XMLDecoder, elementLine in
 				seq.Events[eventDef.ID] = &eventDef
 				seq.EventOrder = append(seq.EventOrder, eventDef.ID)
 			case "condition":
+				if seq.ConditionExpr != "" {
+					return seq, fmt.Errorf("duplicate <condition> in sequence at line %d", decoder.line)
+				}
 				// Parse <condition> text content
 				var condBuf strings.Builder
 				for {
@@ -654,9 +837,7 @@ func parseSequence(element xml.StartElement, decoder *XMLDecoder, elementLine in
 				}
 				seq.ConditionExpr = condExpr
 			default:
-				if err := decoder.Skip(); err != nil {
-					return seq, fmt.Errorf("error skipping unknown element '%s' in sequence at line %d: %v", t.Name.Local, decoder.line, err)
-				}
+				return seq, fmt.Errorf("unsupported element '<%s>' inside <sequence> at line %d", t.Name.Local, decoder.line)
 			}
 		case xml.EndElement:
 			if t.Name.Local == "sequence" {
@@ -751,9 +932,7 @@ func parseSequenceEvent(element xml.StartElement, decoder *XMLDecoder, elementLi
 				}
 				eventDef.Appends = append(eventDef.Appends, appendOp)
 			default:
-				if err := decoder.Skip(); err != nil {
-					return eventDef, fmt.Errorf("error skipping unknown element '%s' in event at line %d: %v", t.Name.Local, decoder.line, err)
-				}
+				return eventDef, fmt.Errorf("unsupported element '<%s>' inside <event> at line %d", t.Name.Local, decoder.line)
 			}
 		case xml.EndElement:
 			if t.Name.Local == "event" {
@@ -770,7 +949,7 @@ func parseSequenceEvent(element xml.StartElement, decoder *XMLDecoder, elementLi
 }
 
 func parseCheckNode(element xml.StartElement, decoder *XMLDecoder, elementLine int) (CheckNodes, error) {
-	var checkNode CheckNodes
+	checkNode := CheckNodes{sourceLine: elementLine}
 
 	// Parse attributes with validation
 	for _, attr := range element.Attr {
@@ -789,12 +968,7 @@ func parseCheckNode(element xml.StartElement, decoder *XMLDecoder, elementLine i
 			}
 			checkNode.Type = checkType
 		case "field":
-			field := strings.TrimSpace(attr.Value)
-			// Check if field is empty and type is not PLUGIN (need to check checkNode.Type)
-			if field == "" && checkNode.Type != "PLUGIN" {
-				return checkNode, fmt.Errorf("check field cannot be empty at line %d", elementLine)
-			}
-			checkNode.Field = field
+			checkNode.Field = strings.TrimSpace(attr.Value)
 		case "id":
 			checkNode.ID = strings.TrimSpace(attr.Value)
 		case "logic":
@@ -813,6 +987,7 @@ func parseCheckNode(element xml.StartElement, decoder *XMLDecoder, elementLine i
 		return checkNode, fmt.Errorf("check type is required at line %d", elementLine)
 	}
 
+	var text strings.Builder
 	for {
 		token, err := decoder.Token()
 		if err != nil {
@@ -821,16 +996,17 @@ func parseCheckNode(element xml.StartElement, decoder *XMLDecoder, elementLine i
 
 		switch t := token.(type) {
 		case xml.CharData:
-			value := strings.TrimSpace(string(t))
-			if checkNode.Type == "REGEX" && value == "" {
-				return checkNode, fmt.Errorf("REGEX node value cannot be empty at line %d", elementLine)
-			}
-			if checkNode.Type == "PLUGIN" && value == "" {
-				return checkNode, fmt.Errorf("PLUGIN node value cannot be empty at line %d", elementLine)
-			}
-			checkNode.Value = value
+			text.Write(t)
 		case xml.EndElement:
 			if t.Name.Local == "check" {
+				value := strings.TrimSpace(text.String())
+				if checkNode.Type == "REGEX" && value == "" {
+					return checkNode, fmt.Errorf("REGEX node value cannot be empty at line %d", elementLine)
+				}
+				if checkNode.Type == "PLUGIN" && value == "" {
+					return checkNode, fmt.Errorf("PLUGIN node value cannot be empty at line %d", elementLine)
+				}
+				checkNode.Value = value
 				if checkNode.Type == "PLUGIN" && checkNode.Value != "" {
 					// Validate plugin call syntax
 					pluginName, args, isNegated, err := ParseCheckNodePluginCall(checkNode.Value)
@@ -925,6 +1101,7 @@ func parseThreshold(element xml.StartElement, decoder *XMLDecoder, elementLine i
 		return threshold, fmt.Errorf("threshold group_by is required at line %d", elementLine)
 	}
 
+	var text strings.Builder
 	for {
 		token, err := decoder.Token()
 		if err != nil {
@@ -933,18 +1110,19 @@ func parseThreshold(element xml.StartElement, decoder *XMLDecoder, elementLine i
 
 		switch t := token.(type) {
 		case xml.CharData:
-			content := strings.TrimSpace(string(t))
-			if content != "" {
-				if val, err := strconv.Atoi(content); err != nil {
-					return threshold, fmt.Errorf("threshold value must be a positive integer, got '%s' at line %d", content, elementLine)
-				} else if val <= 0 {
-					return threshold, fmt.Errorf("threshold value must be greater than 0, got %d at line %d", val, elementLine)
-				} else {
-					threshold.Value = val
-				}
-			}
+			text.Write(t)
 		case xml.EndElement:
 			if t.Name.Local == "threshold" {
+				content := strings.TrimSpace(text.String())
+				if content != "" {
+					if val, err := strconv.Atoi(content); err != nil {
+						return threshold, fmt.Errorf("threshold value must be a positive integer, got '%s' at line %d", content, elementLine)
+					} else if val <= 0 {
+						return threshold, fmt.Errorf("threshold value must be greater than 0, got %d at line %d", val, elementLine)
+					} else {
+						threshold.Value = val
+					}
+				}
 				// Additional validation
 				if threshold.Range == "" {
 					return threshold, fmt.Errorf("threshold range is required at line %d", elementLine)
@@ -986,6 +1164,7 @@ func parseAppend(element xml.StartElement, decoder *XMLDecoder, elementLine int)
 	}
 
 	// Parse content
+	var text strings.Builder
 	for {
 		token, err := decoder.Token()
 		if err != nil {
@@ -994,13 +1173,14 @@ func parseAppend(element xml.StartElement, decoder *XMLDecoder, elementLine int)
 
 		switch t := token.(type) {
 		case xml.CharData:
-			value := strings.TrimSpace(string(t))
-			if appendElem.Type == "PLUGIN" && value == "" {
-				return appendElem, fmt.Errorf("append plugin value cannot be empty at line %d", elementLine)
-			}
-			appendElem.Value = value
+			text.Write(t)
 		case xml.EndElement:
 			if t.Name.Local == "append" {
+				value := strings.TrimSpace(text.String())
+				if appendElem.Type == "PLUGIN" && value == "" {
+					return appendElem, fmt.Errorf("append plugin value cannot be empty at line %d", elementLine)
+				}
+				appendElem.Value = value
 				// Additional validation
 				if appendElem.FieldName == "" {
 					return appendElem, fmt.Errorf("append field is required at line %d", elementLine)
@@ -1051,6 +1231,7 @@ func parseModify(element xml.StartElement, decoder *XMLDecoder, elementLine int)
 	}
 
 	// Parse content
+	var text strings.Builder
 	for {
 		token, err := decoder.Token()
 		if err != nil {
@@ -1059,10 +1240,11 @@ func parseModify(element xml.StartElement, decoder *XMLDecoder, elementLine int)
 
 		switch t := token.(type) {
 		case xml.CharData:
-			value := strings.TrimSpace(string(t))
-			modifyElem.Value = value
+			text.Write(t)
 		case xml.EndElement:
 			if t.Name.Local == "modify" {
+				value := strings.TrimSpace(text.String())
+				modifyElem.Value = value
 				// If type is PLUGIN, validate plugin call
 				if modifyElem.Type == "PLUGIN" {
 					if strings.TrimSpace(modifyElem.Value) == "" {
@@ -1154,6 +1336,7 @@ func parsePlugin(element xml.StartElement, decoder *XMLDecoder, elementLine int)
 	var pluginElem Plugin
 
 	// Parse content
+	var text strings.Builder
 	for {
 		token, err := decoder.Token()
 		if err != nil {
@@ -1162,13 +1345,14 @@ func parsePlugin(element xml.StartElement, decoder *XMLDecoder, elementLine int)
 
 		switch t := token.(type) {
 		case xml.CharData:
-			value := strings.TrimSpace(string(t))
-			if value == "" {
-				return pluginElem, fmt.Errorf("plugin value cannot be empty at line %d", elementLine)
-			}
-			pluginElem.Value = value
+			text.Write(t)
 		case xml.EndElement:
 			if t.Name.Local == "plugin" {
+				value := strings.TrimSpace(text.String())
+				if value == "" {
+					return pluginElem, fmt.Errorf("plugin value cannot be empty at line %d", elementLine)
+				}
+				pluginElem.Value = value
 				// Validate plugin call syntax
 				pluginName, args, err := ParseFunctionCall(pluginElem.Value)
 				if err != nil {
@@ -1198,6 +1382,7 @@ func parseDel(element xml.StartElement, decoder *XMLDecoder, elementLine int) ([
 	var delFields [][]string
 
 	// Parse content
+	var text strings.Builder
 	for {
 		token, err := decoder.Token()
 		if err != nil {
@@ -1206,21 +1391,22 @@ func parseDel(element xml.StartElement, decoder *XMLDecoder, elementLine int) ([
 
 		switch t := token.(type) {
 		case xml.CharData:
-			content := strings.TrimSpace(string(t))
-			if content == "" {
-				return delFields, fmt.Errorf("del content cannot be empty at line %d", elementLine)
-			}
-
-			fields := strings.Split(content, ",")
-			for _, field := range fields {
-				field = strings.TrimSpace(field)
-				if field != "" {
-					fieldPath := common.StringToList(field)
-					delFields = append(delFields, fieldPath)
-				}
-			}
+			text.Write(t)
 		case xml.EndElement:
 			if t.Name.Local == "del" {
+				content := strings.TrimSpace(text.String())
+				if content == "" {
+					return delFields, fmt.Errorf("del content cannot be empty at line %d", elementLine)
+				}
+
+				fields := strings.Split(content, ",")
+				for _, field := range fields {
+					field = strings.TrimSpace(field)
+					if field != "" {
+						fieldPath := common.StringToList(field)
+						delFields = append(delFields, fieldPath)
+					}
+				}
 				if len(delFields) == 0 {
 					return delFields, fmt.Errorf("del must specify at least one field at line %d", elementLine)
 				}

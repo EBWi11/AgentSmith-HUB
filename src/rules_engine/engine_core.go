@@ -217,8 +217,11 @@ func (r *Ruleset) Start() (startErr error) {
 						return
 					}
 
+					// Include tasks blocked on pool submission and synchronous fallback.
+					r.activeTasks.Add(1)
 					task := func() {
 						defer r.work.Leave()
+						defer r.activeTasks.Add(-1)
 						// Only count and sample in production mode (not test mode)
 						// Test mode flag is pre-computed during ruleset initialization for performance
 						if !r.isTestMode {
@@ -237,9 +240,7 @@ func (r *Ruleset) Start() (startErr error) {
 					}
 
 					if r.isolatedTestState {
-						r.testTasks.Add(1)
 						func() {
-							defer r.testTasks.Add(-1)
 							defer r.testProcessed.Add(1)
 							if r.testPipeline != nil {
 								defer r.testPipeline.Done()
@@ -351,10 +352,8 @@ func (r *Ruleset) absenceScannerLoop(stop <-chan struct{}) {
 			if _, entered := r.work.Enter(stop); entered {
 				func() {
 					defer r.work.Leave()
-					if r.isolatedTestState {
-						r.testTasks.Add(1)
-						defer r.testTasks.Add(-1)
-					}
+					r.activeTasks.Add(1)
+					defer r.activeTasks.Add(-1)
 					r.scanAbsenceTimeouts()
 				}()
 			}
@@ -1048,7 +1047,10 @@ func (r *Ruleset) executeRuleOperations(rule *Rule, data map[string]interface{},
 func (r *Ruleset) executeCheckList(rule *Rule, operationID int, data map[string]interface{}, ruleCache map[string]common.CheckCoreCache, sharedThresholds map[string]bool) bool {
 	checklist, exists := rule.ChecklistMap[operationID]
 	if !exists {
-		return true
+		// A queued operation always has its definition. Treat a miss as a
+		// failure instead of silently passing the rule.
+		r.addRuntimeError(fmt.Sprintf("Rule %s is missing checklist operation %d", rule.ID, operationID))
+		return false
 	}
 
 	// Pre-allocate the collector only if needed. A compiled condition collects
@@ -1096,7 +1098,7 @@ func (r *Ruleset) executeCheckList(rule *Rule, operationID int, data map[string]
 		thresholdResult, cached := sharedThresholds[thresholdID]
 		if !threshold.shared || !cached {
 			thresholdResult = r.executeThresholdNode(threshold, rule.ID, data, ruleCache)
-			if threshold.shared {
+			if threshold.shared && sharedThresholds != nil {
 				sharedThresholds[thresholdID] = thresholdResult
 			}
 		}
@@ -1139,7 +1141,8 @@ func (r *Ruleset) executeCheckList(rule *Rule, operationID int, data map[string]
 func (r *Ruleset) executeCheck(rule *Rule, operationID int, data map[string]interface{}, ruleCache map[string]common.CheckCoreCache) bool {
 	checkNode, exists := rule.CheckMap[operationID]
 	if !exists {
-		return true
+		r.addRuntimeError(fmt.Sprintf("Rule %s is missing check operation %d", rule.ID, operationID))
+		return false
 	}
 
 	return r.executeCheckNode(&checkNode, data, ruleCache)
@@ -1231,103 +1234,14 @@ func (n *CheckNodes) anyCandidateMatches(field string, data map[string]interface
 func (r *Ruleset) executeThreshold(rule *Rule, operationID int, data map[string]interface{}, ruleCache map[string]common.CheckCoreCache) bool {
 	threshold, exists := rule.ThresholdMap[operationID]
 	if !exists {
-		return true
-	}
-
-	// Build a deterministic group-by key in configured field order.
-	// If any group_by field is missing/empty, skip threshold counting for this event.
-	sb := stringBuilderPool.Get().(*strings.Builder)
-	sb.Reset()
-	sb.WriteString(threshold.GroupByID)
-	sb.WriteString("|")
-	groupByFields := orderedThresholdGroupByFields(&threshold)
-	for i := range groupByFields {
-		field := groupByFields[i]
-		fieldPath, ok := threshold.GroupByList[field]
-		if !ok || len(fieldPath) == 0 {
-			fieldPath = common.StringToList(field)
-		}
-		tmpData, exists := GetCheckDataFromCache(ruleCache, field, data, fieldPath)
-		if !exists || strings.TrimSpace(tmpData) == "" {
-			stringBuilderPool.Put(sb)
-			return false
-		}
-		sb.WriteString(tmpData)
-		sb.WriteString("|")
-	}
-	groupByKey := common.XXHash64(sb.String())
-	stringBuilderPool.Put(sb)
-
-	var ruleCheckRes bool
-	var err error
-
-	switch threshold.CountType {
-	case "":
-		// Use builder pool for prefix concatenation
-		sb := stringBuilderPool.Get().(*strings.Builder)
-		sb.Reset()
-		sb.WriteString("F_")
-		sb.WriteString(groupByKey)
-		prefixedKey := sb.String()
-		stringBuilderPool.Put(sb)
-
-		ruleCheckRes, err = r.thresholdSum(&threshold, prefixedKey, 1)
-
-	case "SUM":
-		// Use builder pool for prefix concatenation
-		sb := stringBuilderPool.Get().(*strings.Builder)
-		sb.Reset()
-		sb.WriteString("FS_")
-		sb.WriteString(groupByKey)
-		prefixedKey := sb.String()
-		stringBuilderPool.Put(sb)
-
-		sumDataStr, ok := GetCheckDataFromCache(ruleCache, threshold.CountField, data, threshold.CountFieldList)
-		if !ok {
-			return false
-		}
-
-		sumData, err := strconv.Atoi(sumDataStr)
-		if err != nil {
-			return false
-		}
-
-		ruleCheckRes, err = r.thresholdSum(&threshold, prefixedKey, sumData)
-
-	case "CLASSIFY":
-		// Use builder pool for prefix concatenation
-		sb := stringBuilderPool.Get().(*strings.Builder)
-		sb.Reset()
-		sb.WriteString("FC_")
-		sb.WriteString(groupByKey)
-		prefixedKey := sb.String()
-
-		classifyData, ok := GetCheckDataFromCache(ruleCache, threshold.CountField, data, threshold.CountFieldList)
-		if !ok {
-			stringBuilderPool.Put(sb)
-			return false
-		}
-
-		// Continue building the final key
-		sb.WriteString("_")
-		sb.WriteString(common.XXHash64(classifyData))
-		tmpKey := sb.String()
-		stringBuilderPool.Put(sb)
-
-		ruleCheckRes, err = r.thresholdClassify(&threshold, tmpKey, prefixedKey)
-	}
-
-	if err != nil {
-		logger.Error("Threshold check error:", err, "GroupByKey:", groupByKey, "RuleID:", rule.ID, "RuleSetID:", r.RulesetID)
+		r.addRuntimeError(fmt.Sprintf("Rule %s is missing threshold operation %d", rule.ID, operationID))
 		return false
 	}
 
-	return ruleCheckRes
+	return r.executeThresholdNode(&threshold, rule.ID, data, ruleCache)
 }
 
-// executeThresholdNode executes a threshold directly from a *Threshold pointer,
-// avoiding the temporary map[int]Threshold + *Rule allocation required by executeThreshold.
-// Used by executeCheckList and evaluateEventDef.
+// All threshold scopes use the same group key, counting and error semantics.
 func (r *Ruleset) executeThresholdNode(threshold *Threshold, ruleID string, data map[string]interface{}, ruleCache map[string]common.CheckCoreCache) bool {
 	sb := stringBuilderPool.Get().(*strings.Builder)
 	sb.Reset()
@@ -1345,8 +1259,7 @@ func (r *Ruleset) executeThresholdNode(threshold *Threshold, ruleID string, data
 			stringBuilderPool.Put(sb)
 			return false
 		}
-		sb.WriteString(tmpData)
-		sb.WriteString("|")
+		writeGroupValue(sb, tmpData)
 	}
 	groupByKey := common.XXHash64(sb.String())
 	stringBuilderPool.Put(sb)
@@ -1414,7 +1327,8 @@ func (r *Ruleset) executeThresholdNode(threshold *Threshold, ruleID string, data
 func (r *Ruleset) executeSequence(rule *Rule, operationID int, data map[string]interface{}, ruleCache map[string]common.CheckCoreCache) (bool, map[string]interface{}) {
 	seq, exists := rule.SequenceMap[operationID]
 	if !exists {
-		return true, nil
+		r.addRuntimeError(fmt.Sprintf("Rule %s is missing sequence operation %d", rule.ID, operationID))
+		return false, nil
 	}
 
 	if r.seqStateManager == nil {
@@ -1422,47 +1336,21 @@ func (r *Ruleset) executeSequence(rule *Rule, operationID int, data map[string]i
 		return false, nil
 	}
 
-	// Step 1: Match incoming event against all event definitions (checks only).
-	// Thresholds are skipped in the first pass to avoid double-counting side effects;
-	// the full evaluation (including thresholds) runs in the second pass after
-	// sequence context (_@) is loaded.
-	matchMap := make(map[string]bool, len(seq.Events))
-	matchedEventIDs := make([]string, 0, 2) // Track which events matched (for group_by extraction)
-
-	for _, eventID := range seq.EventOrder {
-		eventDef := seq.Events[eventID]
-		matched := r.evaluateEventDefChecksOnly(eventDef, data, ruleCache)
-		matchMap[eventID] = matched
-		if matched {
-			matchedEventIDs = append(matchedEventIDs, eventID)
+	// A sequence-level key is independent of event matching. Only per-event
+	// keys need a preliminary pass, which must not advance any counters.
+	matchedEventIDs := make([]string, 0, 2)
+	if len(seq.GroupByList) == 0 {
+		for _, eventID := range seq.EventOrder {
+			if r.evaluateEventDefChecksOnly(seq.Events[eventID], data, ruleCache) {
+				matchedEventIDs = append(matchedEventIDs, eventID)
+			}
 		}
 	}
 
-	// Step 2: Stage evaluation - determine which stages this event satisfies
-	matchedStages := seq.Condition.EvaluateEvent(matchMap)
-
-	// Step 3: Compute correlation key for state lookup.
-	// Use deterministic group_by extraction from sequence/event configuration
-	// (independent of stage match outcome) so "_@"-dependent stages can still load state.
-	// If first-pass matchedEventIDs is empty (e.g., first stage depends on _@), we need
-	// to try sequence-level group_by first before falling back to per-event group_by.
+	// Never join records on a partial key, even when the same value happens
+	// to be present in different positions of a multi-field group.
 	correlateValues := r.extractCorrelateValuesForStateLookup(&seq, matchedEventIDs, data, ruleCache)
-
-	// If correlation key is empty and we have group_by configured, try sequence-level first
-	// before giving up. This handles the case where first-pass matchedEventIDs is empty
-	// (due to _@ dependency) but sequence-level group_by might still work.
-	if correlateValues == "" && len(seq.GroupByList) == 0 && r.hasEventGroupBy(&seq) {
-		// Try sequence-level group_by as fallback when per-event group_by failed
-		// (e.g., first-pass matchedEventIDs empty, or per-event fields not in current data)
-		correlateValues = r.extractCorrelateValuesForStateLookupWithSequenceFallback(&seq, data, ruleCache)
-	}
-
-	if correlateValues == "" && (len(seq.GroupByList) > 0 || r.hasEventGroupBy(&seq)) {
-		// group_by is configured but no values could be extracted
-		logger.Error("Sequence group_by extraction yielded empty key",
-			"rulesetID", r.RulesetID,
-			"ruleID", rule.ID,
-			"sequenceOpID", operationID)
+	if correlateValues == "" {
 		return false, nil
 	}
 	stateKey := BuildStateKey(seq.GroupByID, correlateValues)
@@ -1504,7 +1392,7 @@ func (r *Ruleset) executeSequence(rule *Rule, operationID int, data map[string]i
 
 	// Re-evaluate event matching with sequence context available.
 	// (When "_@" is not used, behavior is equivalent to the first evaluation pass.)
-	matchMap = make(map[string]bool, len(seq.Events))
+	matchMap := make(map[string]bool, len(seq.Events))
 	matchedEventIDs = matchedEventIDs[:0]
 	for _, eventID := range seq.EventOrder {
 		eventDef := seq.Events[eventID]
@@ -1514,7 +1402,7 @@ func (r *Ruleset) executeSequence(rule *Rule, operationID int, data map[string]i
 			matchedEventIDs = append(matchedEventIDs, eventID)
 		}
 	}
-	matchedStages = seq.Condition.EvaluateEvent(matchMap)
+	matchedStages := seq.Condition.EvaluateEvent(matchMap)
 	if len(matchedStages) == 0 {
 		return false, nil
 	}
@@ -1722,7 +1610,7 @@ func (r *Ruleset) evaluateEventDefChecksOnly(eventDef *EventDef, data map[string
 	}
 	for i := range eventDef.Checklists {
 		cl := &eventDef.Checklists[i]
-		if !r.evaluateEventChecklist(cl, data, ruleCache) {
+		if !r.evaluateEventChecklist(cl, data, ruleCache, true) {
 			return false
 		}
 	}
@@ -1744,7 +1632,7 @@ func (r *Ruleset) evaluateEventDef(eventDef *EventDef, data map[string]interface
 	// Evaluate checklists
 	for i := range eventDef.Checklists {
 		cl := &eventDef.Checklists[i]
-		if !r.evaluateEventChecklist(cl, data, ruleCache) {
+		if !r.evaluateEventChecklist(cl, data, ruleCache, false) {
 			return false
 		}
 	}
@@ -1760,7 +1648,7 @@ func (r *Ruleset) evaluateEventDef(eventDef *EventDef, data map[string]interface
 }
 
 // evaluateEventChecklist evaluates a checklist within an event definition.
-func (r *Ruleset) evaluateEventChecklist(cl *Checklist, data map[string]interface{}, ruleCache map[string]common.CheckCoreCache) bool {
+func (r *Ruleset) evaluateEventChecklist(cl *Checklist, data map[string]interface{}, ruleCache map[string]common.CheckCoreCache, checksOnly bool) bool {
 	var conditionMap map[string]bool
 	if cl.ConditionFlag {
 		conditionMap = make(map[string]bool, len(cl.CheckNodes)+len(cl.ThresholdNodes))
@@ -1776,17 +1664,16 @@ func (r *Ruleset) evaluateEventChecklist(cl *Checklist, data map[string]interfac
 		}
 	}
 
-	for i, thresholdNode := range cl.ThresholdNodes {
-		thresholdID := thresholdNode.ID
+	if checksOnly && len(cl.ThresholdNodes) > 0 {
+		return !cl.ConditionFlag || possibleCondition(cl.ConditionAST.ExprAST, conditionMap, true)
+	}
+	for i := range cl.ThresholdNodes {
+		threshold := &cl.ThresholdNodes[i]
+		thresholdID := threshold.ID
 		if thresholdID == "" {
 			thresholdID = fmt.Sprintf("threshold_%d", i)
 		}
-		tempThresholdMap := map[int]Threshold{1: thresholdNode}
-		tempRule := &Rule{
-			ID:           "cep_cl_th_" + thresholdID,
-			ThresholdMap: tempThresholdMap,
-		}
-		result := r.executeThreshold(tempRule, 1, data, ruleCache)
+		result := r.executeThresholdNode(threshold, "cep_cl_th_"+thresholdID, data, ruleCache)
 		if cl.ConditionFlag {
 			conditionMap[thresholdID] = result
 		} else if !result {
@@ -1800,143 +1687,63 @@ func (r *Ruleset) evaluateEventChecklist(cl *Checklist, data map[string]interfac
 	return true
 }
 
-// extractCorrelateValues extracts correlation values from the event data based on group_by configuration.
-func (r *Ruleset) extractCorrelateValues(seq *Sequence, matchedEventIDs []string, data map[string]interface{}, ruleCache map[string]common.CheckCoreCache) string {
-	sb := stringBuilderPool.Get().(*strings.Builder)
-	sb.Reset()
-	defer stringBuilderPool.Put(sb)
+// Preserve ordinary keys. Escape both the delimiter and the escape byte so
+// ("a|b", "c") and ("a", "b|c") cannot share counters or sequence state.
+var groupValueEscaper = strings.NewReplacer("\x1f", "\x1f\x1f", "|", "\x1fp")
 
-	// Try per-event group_by first (from the first matched event)
-	for _, eventID := range matchedEventIDs {
-		eventDef := seq.Events[eventID]
-		groupByFields := eventDef.GroupByList
-		if len(groupByFields) == 0 {
-			groupByFields = seq.GroupByList
-		}
-		if len(groupByFields) == 0 {
-			continue
-		}
-
-		var fieldPaths [][]string
-		if len(eventDef.GroupByFieldPaths) > 0 {
-			fieldPaths = eventDef.GroupByFieldPaths
-		} else {
-			fieldPaths = seq.GroupByFieldPaths
-		}
-
-		for idx, field := range groupByFields {
-			fieldList := common.StringToList(field)
-			if idx < len(fieldPaths) {
-				fieldList = fieldPaths[idx]
-			}
-			val, ok := GetCheckDataFromCache(ruleCache, field, data, fieldList)
-			if ok {
-				sb.WriteString(val)
-				sb.WriteString("|")
-			}
-		}
-		break // Use the first matched event's group_by values
+func writeGroupValue(key *strings.Builder, value string) {
+	if strings.ContainsAny(value, "|\x1f") {
+		value = groupValueEscaper.Replace(value)
 	}
-
-	return sb.String()
+	key.WriteString(value)
+	key.WriteByte('|')
 }
 
-// extractCorrelateValuesForStateLookup extracts group_by values without relying on
-// stage match results, so sequence state can be loaded before "_@"-dependent checks.
-func (r *Ruleset) extractCorrelateValuesForStateLookup(seq *Sequence, matchedEventIDs []string, data map[string]interface{}, ruleCache map[string]common.CheckCoreCache) string {
-	sb := stringBuilderPool.Get().(*strings.Builder)
-	sb.Reset()
-	defer stringBuilderPool.Put(sb)
-
-	appendGroupBy := func(groupByFields []string, fieldPaths [][]string) int {
-		before := sb.Len()
-		for idx, field := range groupByFields {
-			fieldList := common.StringToList(field)
-			if idx < len(fieldPaths) && len(fieldPaths[idx]) > 0 {
-				fieldList = fieldPaths[idx]
-			}
-			if val, ok := GetCheckDataFromCache(ruleCache, field, data, fieldList); ok {
-				sb.WriteString(val)
-				sb.WriteString("|")
-			}
+func correlationTuple(fields []string, paths [][]string, data map[string]interface{}, cache map[string]common.CheckCoreCache) string {
+	var key strings.Builder
+	for i, field := range fields {
+		var path []string
+		if i < len(paths) {
+			path = paths[i]
 		}
-		return sb.Len() - before
+		if len(path) == 0 {
+			path = common.StringToList(field)
+		}
+		value, ok := GetCheckDataFromCache(cache, field, data, path)
+		if !ok || strings.TrimSpace(value) == "" {
+			return ""
+		}
+		writeGroupValue(&key, value)
 	}
+	return key.String()
+}
 
+func (r *Ruleset) extractCorrelateValues(seq *Sequence, matchedEventIDs []string, data map[string]interface{}, cache map[string]common.CheckCoreCache) string {
 	if len(seq.GroupByList) > 0 {
-		appendGroupBy(seq.GroupByList, seq.GroupByFieldPaths)
-		return sb.String()
+		return correlationTuple(seq.GroupByList, seq.GroupByFieldPaths, data, cache)
 	}
-
-	// Prefer event-level group_by from event definitions that matched this input.
-	// This supports multi-source sequences where each event uses different field names
-	// (e.g. src_ip on stage 1, client_ip on stage 2) while preserving a stable key.
-	for _, eventID := range matchedEventIDs {
-		eventDef := seq.Events[eventID]
-		if eventDef == nil || len(eventDef.GroupByList) == 0 {
-			continue
+	for _, id := range matchedEventIDs {
+		event := seq.Events[id]
+		if event != nil {
+			if key := correlationTuple(event.GroupByList, event.GroupByFieldPaths, data, cache); key != "" {
+				return key
+			}
 		}
-		if appendGroupBy(eventDef.GroupByList, eventDef.GroupByFieldPaths) > 0 {
-			return sb.String()
-		}
-		sb.Reset()
 	}
-
-	// Per-event fallback: use first event definition that has group_by configured.
-	for _, eventID := range seq.EventOrder {
-		eventDef := seq.Events[eventID]
-		if eventDef == nil || len(eventDef.GroupByList) == 0 {
-			continue
-		}
-		if appendGroupBy(eventDef.GroupByList, eventDef.GroupByFieldPaths) > 0 {
-			break
-		}
-		sb.Reset()
-	}
-
-	return sb.String()
+	return ""
 }
 
-// extractCorrelateValuesForStateLookupWithSequenceFallback attempts to extract group_by
-// using sequence-level configuration when per-event extraction failed. This is used as
-// a fallback when first-pass matchedEventIDs is empty (e.g., _@-dependent first stage).
-func (r *Ruleset) extractCorrelateValuesForStateLookupWithSequenceFallback(seq *Sequence, data map[string]interface{}, ruleCache map[string]common.CheckCoreCache) string {
-	// This function is only called when sequence-level group_by is not set and
-	// per-event extraction failed. We try to find any event's group_by that can
-	// extract values from current data, preferring events that are more likely
-	// to match (earlier in EventOrder for first stage, later for subsequent stages).
-	// However, since we don't know which stage this is, we try all events in order.
-	sb := stringBuilderPool.Get().(*strings.Builder)
-	sb.Reset()
-	defer stringBuilderPool.Put(sb)
-
-	for _, eventID := range seq.EventOrder {
-		eventDef := seq.Events[eventID]
-		if eventDef == nil || len(eventDef.GroupByList) == 0 {
-			continue
-		}
-
-		// Try to extract group_by values for this event
-		extracted := false
-		for idx, field := range eventDef.GroupByList {
-			fieldList := common.StringToList(field)
-			if idx < len(eventDef.GroupByFieldPaths) && len(eventDef.GroupByFieldPaths[idx]) > 0 {
-				fieldList = eventDef.GroupByFieldPaths[idx]
-			}
-			if val, ok := GetCheckDataFromCache(ruleCache, field, data, fieldList); ok && val != "" {
-				sb.WriteString(val)
-				sb.WriteString("|")
-				extracted = true
-			}
-		}
-
-		// If we successfully extracted at least one value, return it
-		if extracted {
-			return sb.String()
-		}
+func (r *Ruleset) extractCorrelateValuesForStateLookup(seq *Sequence, matchedEventIDs []string, data map[string]interface{}, cache map[string]common.CheckCoreCache) string {
+	// A context-dependent check can only match after loading state. Fall
+	// back to declaration order only if no event matched the preliminary pass.
+	if len(matchedEventIDs) == 0 {
+		return r.extractCorrelateValuesForStateLookupWithSequenceFallback(seq, data, cache)
 	}
+	return r.extractCorrelateValues(seq, matchedEventIDs, data, cache)
+}
 
-	return ""
+func (r *Ruleset) extractCorrelateValuesForStateLookupWithSequenceFallback(seq *Sequence, data map[string]interface{}, cache map[string]common.CheckCoreCache) string {
+	return r.extractCorrelateValues(seq, seq.EventOrder, data, cache)
 }
 
 // hasEventGroupBy checks if any event in the sequence has a per-event group_by.
@@ -2325,7 +2132,8 @@ func (r *Ruleset) executePlugin(rule *Rule, operationID int, dataCopy map[string
 func (r *Ruleset) executeIterator(rule *Rule, operationID int, data map[string]interface{}) bool {
 	iterator, exists := rule.IteratorMap[operationID]
 	if !exists {
-		return true
+		r.addRuntimeError(fmt.Sprintf("Rule %s is missing iterator operation %d", rule.ID, operationID))
+		return false
 	}
 
 	// Get the array/slice to iterate over
@@ -2391,15 +2199,8 @@ func (r *Ruleset) executeIterator(rule *Rule, operationID int, data map[string]i
 
 		// Execute threshold nodes only if check nodes passed
 		if itemResult && len(iterator.ThresholdNodes) > 0 {
-			for _, thresholdNode := range iterator.ThresholdNodes {
-
-				tempRule := &Rule{
-					ID:           rule.ID, // Use the original rule ID
-					ThresholdMap: map[int]Threshold{1: thresholdNode},
-				}
-
-				// Use iteration context so group_by/count_field can reference the iterator variable
-				thresholdResult := r.executeThreshold(tempRule, 1, iterationContext, itemCache)
+			for i := range iterator.ThresholdNodes {
+				thresholdResult := r.executeThresholdNode(&iterator.ThresholdNodes[i], rule.ID, iterationContext, itemCache)
 				if !thresholdResult {
 					itemResult = false
 					break
@@ -2815,16 +2616,9 @@ func (r *Ruleset) HasPendingTestAbsence() bool {
 	return len(r.seqStateManager.absenceKeys) != 0
 }
 
-// GetRunningTaskCount returns the number of currently running tasks in the thread pool
-// Returns 0 if the thread pool is not initialized
+// GetRunningTaskCount excludes idle pool workers and includes downstream sends.
 func (r *Ruleset) GetRunningTaskCount() int {
-	if r.isolatedTestState {
-		return int(r.testTasks.Load())
-	}
-	if r.antsPool != nil {
-		return r.antsPool.Running()
-	}
-	return 0
+	return int(r.activeTasks.Load())
 }
 
 // shouldUseSIMD determines whether to use SIMD optimization based on operation type and data characteristics

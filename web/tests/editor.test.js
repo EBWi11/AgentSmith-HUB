@@ -226,10 +226,32 @@ test('A rule checklist can reference a single-check iterator without leaking per
     ['direct', 'not'])
 })
 
-test('Rule checklist suggests only named sibling thresholds within its own rule', () => {
+test('Rule checklist suggests named rule-level operands from its own rule', () => {
   const rule = '<root><rule><threshold id="before"/><checklist condition="¦"><check id="local"/></checklist>' +
     '<threshold/><threshold id="after"/><checklist><threshold id="nested"/></checklist>' +
     '</rule><rule><threshold id="outside"/></rule></root>'
   assert.deepEqual(labels(xml(rule)), ['local', 'before', 'after', 'not'])
   assert.deepEqual(labels(xml('<root><rule><threshold id="before"/><iterator><checklist condition="¦"></checklist>')), ['not'])
+})
+
+test('Rule checklist suggests rule-level checks and single-check iterators', () => {
+  // A rule-level <check> becomes an operand when its ID is referenced, so it is
+  // offered next to the thresholds. Only iterators with a single check expose a
+  // referenceable ID.
+  const rule = '<root><rule>' +
+    '<check id="guard" type="EQU" field="a">1</check>' +
+    '<check type="EQU" field="anonymous"/>' +
+    '<iterator type="ANY" field="items" variable="it"><check id="ready" type="EQU" field="it">ok</check></iterator>' +
+    '<iterator type="ANY" field="others" variable="o"><check id="a"/><check id="b"/></iterator>' +
+    '<checklist condition="¦"><check id="local"/></checklist>' +
+    '</rule></root>'
+  assert.deepEqual(labels(xml(rule)), ['local', 'guard', 'ready', 'not'])
+})
+
+test('Local IDs shadow only their own checklist and ambiguous guards are not suggested', () => {
+  const rule = '<root><rule><threshold id="rate"/><checklist condition="rate"><check id="rate"/></checklist>' +
+    '<checklist condition="¦"><check id="ok"/>' +
+    '<iterator><check id="private"/></iterator><iterator><check id="private"/></iterator></checklist>' +
+    '<check id="duplicate"/><threshold id="duplicate"/></rule></root>'
+  assert.deepEqual(labels(xml(rule)), ['ok', 'rate', 'not'])
 })

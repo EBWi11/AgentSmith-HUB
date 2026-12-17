@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -358,5 +359,69 @@ func TestFollowerDoesNotRelaxLiveOrUnrelatedValidation(t *testing.T) {
 	store.putInstruction(t, 1, "ruleset", "broken", "add", "<root>")
 	if err := sl.SyncInstructions("sess.1"); err == nil {
 		t.Fatal("accepted malformed XML")
+	}
+}
+
+func TestFollowerIteratorReferenceRepair(t *testing.T) {
+	sl, store := recoveryFixture(t)
+	sl.currentVersion = 0
+	const guards = `<iterator type="ANY" field="items" variable="it"><check id="item" type="EQU" field="it">yes</check></iterator>`
+	raw := `<root type="DETECTION"><rule id="r"><checklist condition="ok">
+		<check id="ok" type="EQU" field="ok">true</check>` + guards + guards + `</checklist></rule></root>`
+	ambiguous := strings.Replace(raw, `condition="ok"`, `condition="ok or item"`, 1)
+	store.putInstruction(t, 1, "ruleset", "legacy", "add", raw)
+	store.putInstruction(t, 2, "ruleset", "ambiguous", "add", ambiguous)
+	store.putInstruction(t, 3, "output", "healthy", "add", testOutputRaw)
+	if err := sl.SyncInstructions("sess.3"); err != nil {
+		t.Fatal(err)
+	}
+	if rs, ok := project.GetRuleset("legacy"); !ok || rs.Err != nil {
+		t.Fatal("unreferenced names prevented loading the legacy ruleset")
+	}
+	if rs, ok := project.GetRuleset("ambiguous"); !ok || !errors.Is(rs.Err, rules_engine.ErrUnknownConditionReference) {
+		t.Fatal("ambiguous reference did not remain visible for repair")
+	}
+	if _, ok := project.GetOutput("healthy"); !ok || sl.GetCurrentVersion() != "sess.3" {
+		t.Fatal("unrelated configuration did not synchronize")
+	}
+	store.putInstruction(t, 4, "ruleset", "ambiguous", "push_change", raw)
+	if err := sl.SyncInstructions("sess.4"); err != nil {
+		t.Fatal(err)
+	}
+	if rs, ok := project.GetRuleset("ambiguous"); !ok || rs.Err != nil || sl.GetCurrentVersion() != "sess.4" {
+		t.Fatal("repair did not replace placeholder")
+	}
+}
+
+func TestSyncRulesetCompilerParity(t *testing.T) {
+	sl, store := recoveryFixture(t)
+	sl.currentVersion = 0
+	raw, err := os.ReadFile("../rules_engine/testdata/parity/legacy.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.putInstruction(t, 1, "ruleset", "legacy", "add", string(raw))
+	if err := sl.SyncInstructions("sess.1"); err != nil {
+		t.Fatal(err)
+	}
+	previous, ok := project.GetRuleset("legacy")
+	if !ok || previous.Err != nil {
+		t.Fatal("legacy snapshot failed to load")
+	}
+	event := map[string]any{"verb": "create", "requestObject": map[string]any{"spec": map[string]any{"initContainers": []any{map[string]any{"securityContext": map[string]any{"privileged": true}}}}}}
+	if got := previous.EngineCheck(event); len(got) != 1 {
+		t.Fatalf("init container was not detected: %v", got)
+	}
+	invalid := strings.Replace(string(raw), "60s", "1s", 1)
+	store.putInstruction(t, 2, "ruleset", "legacy", "push_change", invalid)
+	if err := sl.SyncInstructions("sess.2"); err == nil || sl.GetCurrentVersion() != "sess.1" {
+		t.Fatalf("invalid update acknowledged: %v", err)
+	}
+	if live, _ := project.GetRuleset("legacy"); live != previous {
+		t.Fatal("failed update replaced live ruleset")
+	}
+	store.putInstruction(t, 3, "ruleset", "legacy", "push_change", string(raw))
+	if err := sl.SyncInstructions("sess.3"); err != nil || sl.GetCurrentVersion() != "sess.3" {
+		t.Fatalf("repair did not converge: %v", err)
 	}
 }

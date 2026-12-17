@@ -693,7 +693,7 @@ HUB upgrades only to the latest release. Before and during an upgrade, **What's 
 - If startup fails or the API cannot bind within 90 seconds, a temporary watchdog attempts to restore and restart the previous local version. A failure stops the rollout. Completed nodes keep their new versions. After power loss or termination of the entire process group, inspect `.hub-upgrade-*/previous/` for manual recovery.
 - **Operations History → HUB Upgrade** shows progress, node, job ID and errors. The leader also appends events to `logs/upgrades.jsonl`. No cron job is needed.
 
-If an older configuration reports `unknown checklist condition reference`, inspect the named rule on the leader. IDs in `condition` are case-sensitive. They can refer to a check, a threshold, or a single-check iterator result in the same `<checklist>`, or a named threshold directly under the same rule. Apply the correction and check project status on each node. If you see `Waiting for configuration sync`, restore sync before upgrading from Overview.
+If an older configuration reports `unknown checklist condition reference`, inspect the named rule on the leader. IDs in `condition` are case-sensitive. They can refer to a check, a threshold, or a single-check iterator result in the same `<checklist>`, or to a check, threshold, or single-check iterator declared directly under the same rule. An element written inside another `<checklist>` cannot be referenced across checklists. The error states the cause, for example that the ID belongs to another `<checklist>`, that several elements expose the same ID, or that an iterator holds more than one `<check>`. Apply the correction and check project status on each node. If you see `Waiting for configuration sync`, restore sync before upgrading from Overview.
 
 ### 2.1 Temporary and Official Files
 
@@ -1254,6 +1254,8 @@ A rule-level `<checklist>` can reference the ID of the sole `<check>` inside an 
 
 Only iterators containing a single check expose its ID to the outer condition. Unreferenced iterators remain independent, required checks.
 
+An `<iterator>` can also be declared directly under the rule instead of inside a `<checklist>`, then named by a `condition` through the ID of its sole `<check>`. Both placements are equivalent and neither depends on document order. An iterator written inside a `<checklist>` belongs to that checklist and cannot be referenced from another one. An `<iterator>` cannot nest another `<iterator>`.
+
 **Basic Syntax:**
 ```xml
 <iterator type="ANY|ALL" field="array_field_path" variable="iteration_variable">
@@ -1395,6 +1397,24 @@ Rule using conditional combinations:
 
 A rule-level `<threshold id="rapid_creation">` can appear before or after a checklist that uses `condition="excessive_permissions and rapid_creation"`. The first checklist to reference it counts the event. Other checklists reuse the result for that event. Unreferenced thresholds keep their original position as independent checks. Local IDs take precedence.
 
+Conditions resolve IDs in the current checklist first, then among direct children of the rule. Names in sibling checklists do not affect resolution. Unreferenced iterators remain required steps and may reuse internal check IDs. Referencing an ambiguous ID is an error.
+
+In a `DETECTION` rule, a failed earlier step prevents the checklist from running. Once reached, the checklist evaluates all its operands. A threshold can therefore count an event even when the combined condition is false. To filter events before counting, place the filter in a separate step before the threshold or the checklist that uses it.
+
+A `<checklist>` can directly contain `<check>`, `<threshold>` and `<iterator>`. An `<iterator>` can directly contain `<check>`, `<threshold>` and `<checklist>`. Checklists inside iterators and sequence events support only local checks and thresholds.
+
+**Counter state during upgrades** Rules with one threshold retain their Redis key. Older rules with several thresholds may have shared counters that cannot be split reliably, so their counters start fresh. Give each threshold a unique ID to keep its counts separate across reordering. Changing a threshold definition in a multi-threshold rule or switching between one and several thresholds changes the counter key.
+
+Full reference resolution rules:
+
+| Referenced element | Same `<checklist>` | Directly under the rule, by ID | Inside another `<checklist>` |
+|---|---|---|---|
+| `<check>` | Yes | Yes (becomes an operand) | No |
+| `<threshold>` | Yes | Yes (becomes an operand, shareable by several checklists) | No |
+| `<iterator>` | Only when it holds exactly one `<check>` | Same | No |
+
+A `<checklist>` cannot nest another `<checklist>`; the contradiction is reported instead of silently dropping one level.
+
 **Example of using threshold in checklist:**
 ```xml
 <checklist condition="suspicious_activity and high_frequency">
@@ -1494,7 +1514,7 @@ The `<sequence>` element enables detection of ordered patterns across multiple e
 | Attribute | Required | Description |
 |-----------|----------|-------------|
 | `within` | Yes | Time window (e.g., `30s`, `5m`, `1h`, `1d`) |
-| `group_by` | No | Default correlation field(s), comma-separated |
+| `group_by` | Unless set on every event | Correlation fields, comma-separated. All must be present and nonblank. |
 | `local_cache` | No | `true` for local cache (in-memory key/state + Pebble value snapshots, recommended), `false` for Redis |
 
 **`<event>` Attributes:**
@@ -1503,7 +1523,11 @@ The `<sequence>` element enables detection of ordered patterns across multiple e
 |-----------|----------|-------------|
 | `id` | Yes | Unique identifier, referenced in `<condition>` |
 | `event_time` | No | Field containing the event's timestamp |
-| `group_by` | No | Per-event correlation field(s), overrides sequence default |
+| `group_by` | If omitted on the sequence | Sequence-level `group_by` takes precedence. All fields must be present and nonblank. |
+
+With `group_by="tenant,user"`, an event missing either field cannot advance the sequence. A threshold inside an event checklist counts each matching event at most once.
+
+**Upgrade note**  Redis windows start fresh for sequences that shared a rule or had overlapping rule IDs (such as `r` and `r1` in the same ruleset). Threshold and sequence keys also change for values containing `|` or the ASCII unit separator.
 
 **`<condition>` Operators:**
 

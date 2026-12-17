@@ -217,6 +217,24 @@ func (a *ReCepAST) ExprASTResult(e ExprAST, tokenVal map[string]bool) bool {
 	return false
 }
 
+// During CEP key selection thresholds are unknown. A condition may select
+// a candidate unless its known checks rule it out, including under NOT.
+func possibleCondition(expr ExprAST, known map[string]bool, want bool) bool {
+	switch node := expr.(type) {
+	case NumberExprAST:
+		value, ok := known[node.Val]
+		return !ok || value == want
+	case UnaryExprAST:
+		return possibleCondition(node.Operand, known, !want)
+	case BinaryExprAST:
+		if (node.Op == "&") == want {
+			return possibleCondition(node.Lhs, known, want) && possibleCondition(node.Rhs, known, want)
+		}
+		return possibleCondition(node.Lhs, known, want) || possibleCondition(node.Rhs, known, want)
+	}
+	return false
+}
+
 // ExprASTResultIndexed evaluates against pre-resolved results instead of a
 // string-keyed map. It mirrors ExprASTResult exactly; the only difference is
 // that a leaf reads a slice slot rather than hashing its ID.

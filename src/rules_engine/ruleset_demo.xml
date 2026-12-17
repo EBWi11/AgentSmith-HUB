@@ -24,8 +24,8 @@
             <!-- EQU: exact match -->
             <check id="c1" type="EQU" field="action">login</check>
 
-            <!-- NEQU: not equal -->
-            <check id="c2" type="NEQU" field="status">success</check>
+            <!-- NEQ: not equal -->
+            <check id="c2" type="NEQ" field="status">success</check>
 
             <!-- INCL: value contains substring; logic="or" + delimiter for multi-match -->
             <check id="c3" type="INCL" field="cmd" logic="or" delimiter="|">whoami|id|passwd</check>
@@ -39,13 +39,13 @@
         <!-- REGEX: Rust-backed regex match -->
         <check type="REGEX" field="url">^/api/v[0-9]+/admin</check>
 
-        <!-- GT / LT / GTE / LTE: numeric comparison -->
-        <check type="GT" field="response_code">399</check>
-        <check type="LTE" field="bytes_sent">10485760</check>
+        <!-- MT / LT: numeric comparison -->
+        <check type="MT" field="response_code">399</check>
+        <check type="LT" field="bytes_sent">10485761</check>
 
-        <!-- STARTSWITH / ENDSWITH / CONTAINS -->
-        <check type="STARTSWITH" field="path">/etc/</check>
-        <check type="ENDSWITH" field="filename">.exe</check>
+        <!-- START / END / CONTAINS -->
+        <check type="START" field="path">/etc/</check>
+        <check type="END" field="filename">.exe</check>
         <check type="CONTAINS" field="message">permission denied</check>
 
         <!-- ISNULL / NOTNULL -->
@@ -76,19 +76,19 @@
         <append field="original_ip">_$src_ip</append>
 
         <!-- Step 3: Append via plugin (enrichment) -->
-        <append type="PLUGIN" field="geo_info">geoMatch(_$src_ip)</append>
+        <append type="PLUGIN" field="request_domain">extractDomain(url)</append>
 
         <!-- Step 4: Check AFTER enrichment — flexible execution order -->
-        <check type="NEQU" field="geo_info">CN</check>
+        <check type="NEQ" field="request_domain">example.com</check>
 
         <!-- Step 5: Modify existing field value (static) -->
         <modify field="severity">critical</modify>
 
         <!-- Step 6: Modify via plugin -->
-        <modify type="PLUGIN" field="domain">extractDomain(_$url)</modify>
+        <modify type="PLUGIN" field="domain">extractDomain(url)</modify>
 
         <!-- Step 7: Standalone plugin execution (side-effect only, no field assignment) -->
-        <plugin>suppressOnce(_$alert_id, "3600")</plugin>
+        <plugin>suppressOnce(alert_id, 3600)</plugin>
 
         <!-- Step 8: Delete fields -->
         <del>raw_payload,debug_info,temp_field</del>
@@ -123,8 +123,8 @@
     <rule id="iterator_any" name="Malicious process in container (ANY match)">
         <!-- Iterator ANY: at least ONE element in the array must match all checks -->
         <iterator type="ANY" field="processes" variable="proc">
-            <check type="INCL" field="_$proc.name" logic="or" delimiter="|">nc|ncat|socat|curl</check>
-            <check type="EQU" field="_$proc.user">root</check>
+            <check type="INCL" field="proc.name" logic="or" delimiter="|">nc|ncat|socat|curl</check>
+            <check type="EQU" field="proc.user">root</check>
         </iterator>
         <append field="alert_type">suspicious_process</append>
     </rule>
@@ -133,7 +133,7 @@
         <!-- Iterator ALL: EVERY element must match -->
         <iterator type="ALL" field="dns_answers" variable="ans">
             <checklist condition="ip_check">
-                <check id="ip_check" type="PLUGIN">isPrivateIP(_$ans.ip)</check>
+                <check id="ip_check" type="PLUGIN">isPrivateIP(ans.ip)</check>
             </checklist>
         </iterator>
     </rule>
@@ -161,7 +161,7 @@
 
             <event id="exfil" event_time="timestamp">
                 <check type="EQU" field="event_type">file_transfer</check>
-                <check type="GT" field="file_size">10485760</check>
+                <check type="MT" field="file_size">10485760</check>
             </event>
 
             <!-- Temporal condition: strict order -->
@@ -237,7 +237,7 @@
          ================================================================ -->
     <rule id="flexible_order" name="Flexible execution order">
         <!-- 1. Plugin first: parse raw JSON into structured fields -->
-        <modify type="PLUGIN" field="parsed">parseJSON(_$raw_body)</modify>
+        <modify type="PLUGIN" field="parsed">parseJSON(raw_body)</modify>
 
         <!-- 2. Append to create a computed field -->
         <append field="request_key">_$parsed.method</append>
@@ -266,7 +266,7 @@
     </rule>
 
     <rule id="exclude_internal_scanner" name="Drop internal vulnerability scanner traffic">
-        <check type="PLUGIN">cidrMatch(_$src_ip, "10.0.100.0/24")</check>
+        <check type="PLUGIN">cidrMatch(src_ip, "10.0.100.0/24")</check>
         <check type="INCL" field="user_agent">Nessus</check>
     </rule>
 

@@ -386,13 +386,11 @@ func TestValidate_PluginEmptyValue(t *testing.T) {
 }
 
 // ============================================================
-// validateIteratorCheckNode and validateIteratorThreshold
+// validateCheck and validateIteratorThreshold
 // via ValidateWithDetails with invalid iterator content
 // ============================================================
 
 func TestValidate_IteratorCheckNodeInvalidType(t *testing.T) {
-	// validateIteratorCheckNode only requires type to be non-empty;
-	// it does NOT validate against an allowlist. Test that empty type fails.
 	raw := `<root type="DETECTION" name="v-iter-check-bad">
   <rule id="r1" name="test">
     <iterator type="ANY" field="items" variable="item">

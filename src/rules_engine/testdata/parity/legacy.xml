@@ -1,0 +1,20 @@
+<root type="DETECTION">
+  <rule id="ID-003" name="Privileged container">
+    <check type="EQU" field="verb" logic="OR" delimiter="|">create|update</check>
+    <checklist condition="container_privileged or pod_privileged or init_privileged">
+      <iterator type="ANY" field="requestObject.spec.containers" variable="container">
+        <check id="container_privileged" type="EQU" field="container.securityContext.privileged">true</check>
+      </iterator>
+      <check id="pod_privileged" type="EQU" field="requestObject.spec.securityContext.privileged">true</check>
+      <iterator type="ANY" field="requestObject.spec.initContainers" variable="initContainer">
+        <check id="init_privileged" type="EQU" field="initContainer.securityContext.privileged">true</check>
+      </iterator>
+    </checklist>
+  </rule>
+  <rule id="COMP-003" name="Repeated excessive permissions">
+    <checklist condition="excessive_permissions and rapid_creation">
+      <check id="excessive_permissions" type="EQU" field="excessive">true</check>
+    </checklist>
+    <threshold id="rapid_creation" group_by="actor" range="60s" local_cache="true">1</threshold>
+  </rule>
+</root>
