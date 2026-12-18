@@ -28,6 +28,7 @@ func newTestLocalCache() *ristretto.Cache[string, *SequenceState] {
 
 func buildTestRuleset(tb testing.TB, xmlContent string) *Ruleset {
 	tb.Helper()
+	verifyEngineFixture(tb, xmlContent)
 	ruleset, err := ParseRuleset([]byte(xmlContent))
 	if err != nil {
 		tb.Fatalf("ParseRuleset failed: %v", err)

@@ -404,3 +404,27 @@ func TestRulesetSkillWriteExample(t *testing.T) {
 	}
 	t.Fatal("missing addRule example")
 }
+
+func TestRuleWriteReportsMergedLocation(t *testing.T) {
+	path := setupWriter(t)
+	req := ruleRequest("review")
+	req.RuleRaw = `<rule id="review">
+  <checklist><check type="PLUGIN">cidrMatch(ip)</check></checklist>
+</rule>`
+	for _, preview := range []bool{true, false} {
+		req.Preview = preview
+		req.AutoApply = false
+		_, err := writeRule(t.Context(), req)
+		if err == nil {
+			t.Fatal("expected invalid arguments")
+		}
+		for _, part := range []string{"line ", "column ", `rule["review"] / checklist / check`, "cidrMatch", "cidr"} {
+			if !strings.Contains(err.Error(), part) {
+				t.Fatalf("missing %q: %v", part, err)
+			}
+		}
+	}
+	if _, err := os.Stat(path + ".new"); !os.IsNotExist(err) || writerFile(t, path) != localRulesetTestRaw {
+		t.Fatal("validation modified configuration")
+	}
+}

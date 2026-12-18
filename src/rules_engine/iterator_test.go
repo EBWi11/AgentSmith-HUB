@@ -9,6 +9,7 @@ import (
 // helper to build and run a ruleset against data
 func buildRulesetFromXML(tb testing.TB, xml string) *Ruleset {
 	tb.Helper()
+	verifyEngineFixture(tb, xml)
 	rs, err := ParseRuleset([]byte(xml))
 	if err != nil {
 		tb.Fatalf("ParseRuleset error: %v", err)

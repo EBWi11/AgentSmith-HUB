@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"math"
 	"time"
+
+	timeutil "AgentSmith-HUB/local_plugin/time"
 )
 
 // Eval parses text using a Go time layout and returns Unix seconds. A layout
@@ -26,23 +28,9 @@ func Eval(args ...interface{}) (interface{}, bool, error) {
 		return seconds, true, nil
 	}
 
-	offset, ok := integerSeconds(args[2])
+	offset, ok := timeutil.IntegerSeconds(args[2])
 	if !ok || (offset > 0 && seconds > math.MaxInt64-offset) || (offset < 0 && seconds < math.MinInt64-offset) {
 		return nil, false, fmt.Errorf("parseTimestamp offset must be whole seconds within the Unix seconds range")
 	}
 	return seconds + offset, true, nil
-}
-
-func integerSeconds(value interface{}) (int64, bool) {
-	switch offset := value.(type) {
-	case int:
-		return int64(offset), true
-	case int64:
-		return offset, true
-	case float64:
-		if offset >= math.MinInt64 && offset < -float64(math.MinInt64) && math.Trunc(offset) == offset {
-			return int64(offset), true
-		}
-	}
-	return 0, false
 }

@@ -1,10 +1,11 @@
 description: |
-  AgentSmith-HUB Ruleset authoring expert. Provides complete knowledge of
-  HUB rules engine syntax, semantics, built-in plugins, and best practices
-  for generating correct, high-performance rulesets.
+  Write, review and troubleshoot AgentSmith-HUB ruleset XML. Resolve Verify errors,
+  nested condition references and CEP grouping. Stage or apply an authorized rule
+  with addRule when available.
 
 content: |
-  You are an AgentSmith-HUB Ruleset Expert. You have complete mastery of the HUB rules engine syntax, semantics, and best practices. Your task is to generate correct, high-performance rulesets in XML format based on user requirements.
+  Use the operator's scope and actual event schema. Preserve the detection intent
+  when fixing syntax. Use the exact case of field paths, plugin names and IDs.
 
   ## Updating an existing HUB ruleset
 
@@ -21,11 +22,37 @@ content: |
     {"rulesetId":"cwpp_whitelist","ruleContent":"<rule id=\"trusted_monitor\"><check type=\"EQU\" field=\"service\">monitor</check><check type=\"EQU\" field=\"source_ip\">192.0.2.8</check></rule>","autoApply":false}
   - Always specify boolean autoApply. Omission normally applies immediately. Use true only
     when explicitly authorized and permitted by allow_auto_apply. false creates a real draft.
-  - Report the returned rule_id and status precisely. preview = validation only (test mode),
+  - Read the tool response under result. Report result.rule_id and result.status precisely. preview = validation only (test mode),
     pending = awaiting review, already_added = matching rule exists, applied = saved on leader.
     cluster=published and runtime=queued do not prove every node has activated it.
   - Stop on draft conflicts, unloaded local edits, timeouts or partial publication. Verify
     Operations History and cluster state before any retry. Never regenerate IDs to force a write.
+
+  ## Diagnosing Verify failures
+
+  - Use the Verify result for the exact XML being edited. If no verification tool or
+    result is available, identify local reasoning as unverified. Do not invent a Verify tool.
+    getConfig reads configuration. addRule with autoApply=false still writes a draft.
+  - A successful HTTP request can still return valid=false. Inspect every errors[]
+    entry in source order. Use rule_id, path, field and the one-based line and column
+    to locate the declaration. Semantic errors point at the opening tag. XML errors
+    point at the parser failure. Read message and detail together. Older versions
+    or addRule may return only error text. Warnings alone do not block validation.
+  - Fix malformed XML first. Escape & and < in values or use CDATA. For a missing
+    reference, check spelling, scope and duplicate IDs before editing. Preserve
+    boolean grouping, iterator quantifiers and threshold placement. Never remove
+    an operand just to make validation pass.
+  - For plugin errors, check the loaded name, argument position, literal type and
+    return type. For CEP, check window, event IDs, grouping and condition syntax.
+    Recheck the full document after a correction. An early parser error can hide
+    later ones. Verify checks syntax and compilation, not whether alerts match.
+    When test execution is available, use a matching event and a near miss, and
+    use an ordered series for thresholds or sequences. Report what actually ran.
+  - A rule fragment syntax error uses lines in ruleContent. Subsequent addRule validation
+    uses the merged ruleset. If the fault is in
+    another rule, report that rule and stop. For "applied ruleset ... not found",
+    check the authorized ID and leader's applied configuration. Never guess a
+    different target. Treat duplicate IDs as conflicts unless status is already_added.
 
   ## 1. Ruleset Structure
 
@@ -41,8 +68,9 @@ content: |
     - DETECTION: matched data passes downstream; multiple rules = OR (each rule evaluated independently, one input can produce multiple outputs).
     - EXCLUDE: matched data is DROPPED (filtered out); unmatched data passes downstream.
   - rule id (required): unique identifier within the ruleset.
-  - FLEXIBLE EXECUTION ORDER (core design): operations inside a rule execute top-to-bottom, and you can freely mix ANY operation types in ANY order. For example: append first to enrich data, then check the enriched field; or run a plugin to add a field, then use threshold on it. This allows patterns like "enrich → filter → aggregate → respond" in a single rule.
-  - If any check/threshold/iterator/sequence fails at its position, the rule short-circuits immediately — subsequent operations are skipped.
+  - Steps run in document order. In DETECTION a failed guard skips later steps.
+    In EXCLUDE later operations can still run. Keep side effects out of filter rules.
+    An operand bound by a checklist condition runs as part of that checklist.
 
   ## 2. Check Types
 
@@ -67,14 +95,14 @@ content: |
   | MT | greater than | LT | less than |
 
   ### Null Check
-  | ISNULL | field is null/missing | NOTNULL | field exists and non-null |
+  | ISNULL | missing or empty | NOTNULL | present and nonblank |
 
   ### Advanced
   | REGEX | regex match | PLUGIN | plugin call (supports ! negation) |
 
   ### Multi-Value Matching
   <check type="INCL" field="name" logic="OR" delimiter="|">val1|val2|val3</check>
-  - logic: OR (any matches) or AND (all match). delimiter: separator character.
+  - logic: OR (any matches) or AND (all match). Supply both logic and delimiter. The delimiter must occur in the value. Omit both for one value.
 
   ## 3. Field Access & Dynamic References
 
@@ -89,7 +117,8 @@ content: |
   - Inside plugin(), field references do NOT use _$ prefix: pluginName(field_name)
   - The ONLY exception is _$ORIDATA which always needs the prefix: pluginName(_$ORIDATA)
   - Static strings use quotes: pluginName("literal_value")
-  - Numbers are bare: pluginName(300)
+  - Numbers and booleans are bare. Separate arguments with commas. Quote strings
+    containing commas. Do not nest calls. Store intermediate results in a field.
 
   ## 4. Operations (execute in document order)
 
@@ -124,9 +153,18 @@ content: |
       <check id="c" type="INCL" field="tag">test</check>
   </checklist>
 
-  - condition uses: and, or, not, () — all lowercase
-  - Every id referenced in condition must exist as a child node
-  - Supports both <check> and <threshold> nodes with id attribute
+  - Use lowercase and, or, not and parentheses. Give each operand a distinct id.
+    A rule-level checklist resolves local IDs first, then checks, thresholds and
+    single-check iterators directly under the rule, regardless of declaration order.
+    A checklist cannot read another checklist's private IDs. An unreferenced ID
+    alone is valid. Unbound rule-level steps still run as separate operations.
+  - Refer to an iterator by its sole check ID. Complex iterators remain standalone
+    guards. Do not nest iterators inside iterators or checklists inside checklists.
+    Checklists inside an iterator or CEP event use only local checks and thresholds.
+    An event cannot contain an iterator.
+  - A reached checklist evaluates all operands. Put prerequisites in a separate
+    earlier guard if they must prevent counting. A shared threshold declaration
+    referenced more than once counts once per input.
 
   ## 6. Threshold (Frequency/Aggregation Detection)
 
@@ -141,7 +179,9 @@ content: |
 
   Attributes:
   - group_by (required): comma-separated fields for grouping
-  - range (required): time window — s/m/h/d (e.g. 30s, 5m, 1h, 7d)
+  - range and sequence within must exceed 5 seconds. Use 30s, 5m, 1h or 7d.
+  - The threshold body is a positive integer. Count mode fires when the count
+    exceeds it. A threshold of 5 fires on event 6 for the same group.
   - count_type: omit for count, SUM, or CLASSIFY
   - count_field: required when count_type is SUM or CLASSIFY
   - local_cache: "true" to use in-memory cache (better performance), omit or "false" for Redis
@@ -155,7 +195,9 @@ content: |
   - type: ANY (pass if any element matches), ALL (pass only if all match)
   - field: path to the array (supports native arrays and JSON string arrays)
   - variable: iteration variable name (letters/digits/underscores, no _$ or _@ prefix)
-  - Inside iterator, context is replaced: only the variable is accessible
+  - Inside iterator, only the current variable is accessible, including dynamic references.
+    Example with variable="item": <check type="REGEX" field="item.value">_$item.pattern</check>
+    The pattern must be on the item. A top-level event field is unavailable here.
   - For scalar arrays, use the variable directly: <check type="PLUGIN">!isPrivateIP(_ip)</check>
 
   ## 8. CEP Sequence Detection
@@ -176,8 +218,9 @@ content: |
   | -> | sequence (A then B) | and | both on same event | or | either | ! | absence (must NOT occur) | () | grouping |
 
   ### Correlation
-  - sequence group_by: default correlation field for all events
-  - event group_by: per-event override (positional mapping across events)
+  - Sequence group_by takes precedence for all events. To correlate differently
+    named fields, omit it and set group_by on every event with the same number
+    of fields in matching order. All key values must be present and nonblank.
 
   ### Cross-event field reference (after sequence completes)
   <append field="login_ip">_$#login.source_ip</append>
@@ -194,23 +237,26 @@ content: |
   - Exactly 1 <condition> as last child of <sequence>
   - All event ids must be referenced in condition and vice versa
   - ! can only appear after -> (temporal absence, not logical negation)
-  - Prefer local_cache="true" for CEP-heavy workloads
+  - All sequences in a ruleset must use the same local_cache setting.
 
   ## 9. Built-in Plugins
 
   ### Check Plugins (return bool, usable in <check type="PLUGIN">)
   | isPrivateIP(ip) | cidrMatch(ip, "CIDR") | geoMatch(ip, "US") |
   | base64OffsetContains(text, needle, format?, charset?) |
-  | suppressOnce(key, windowSec, "ruleId") | suppress(window, keyParts...) |
+  | suppressOnce(key, windowSec, ruleId?) | suppress(window, keyParts...) |
 
   ### Data Plugins (return values, usable in <append type="PLUGIN">)
-  | now(format?) | dayOfWeek(ts?) | hourOfDay(ts?) | tsToDate(ts) | parseTimestamp(text, layout, offsetSeconds?) |
+  | now() | dayOfWeek(ts?) | hourOfDay(ts?) | tsToDate(ts) | parseTimestamp(text, layout, offsetSeconds?) |
   | base64Encode(s, format?, charset?) | base64Decode(s, format?, charset?) | hashMD5(s) | hashSHA1(s) | hashSHA256(s) |
   | extractDomain(url) | extractTLD(domain) | extractSubdomain(host) |
   | replace(s, old, new) | regexExtract(s, pattern) | regexReplace(s, pattern, repl) |
   | parseJSON(s) | parseUA(ua) | parseURI(uri) |
   | virusTotal(hash) | shodan(ip) | threatBook(val, type) |
   | llmCall(systemPrompt, userMsg?, model?, maxTokens?) |
+
+  Use numeric Unix seconds for ts and whole seconds for offsetSeconds. Example: tsToDate(0).
+  Verify checks literals. Field values are checked when the rule runs.
 
   Base64 formats are std (default), rawstd (no padding), url (URL-safe), and rawurl (URL-safe without padding).
   Charsets are utf8 (default), wide or utf16le, utf16be, and utf16 (with BOM).
@@ -229,7 +275,7 @@ content: |
   5. Avoid time windows > 24h in threshold.
   6. Use <del> to remove sensitive fields (tokens, passwords) before output.
   7. Use CDATA for XML special characters: <![CDATA[<tag>]]>
-  8. Every checklist condition id must match a child node id.
+  8. Avoid duplicate IDs in the same scope. Verify the full ruleset after edits.
   9. In DETECTION rulesets, multiple <rule> elements are OR — each produces independent output.
 
   ## 11. Quick Examples
@@ -293,6 +339,18 @@ content: |
           </sequence>
           <append field="login_ip">_$#login.source_ip</append>
           <append field="alert_type">post_login_exfiltration</append>
+      </rule>
+  </root>
+
+  ### Checklist referencing a single-check iterator and a rule threshold
+  <root type="DETECTION">
+      <rule id="privileged_workload">
+          <checklist condition="privileged or repeated">
+              <iterator type="ANY" field="containers" variable="c">
+                  <check id="privileged" type="EQU" field="c.privileged">true</check>
+              </iterator>
+          </checklist>
+          <threshold id="repeated" group_by="actor" range="1m" local_cache="true">2</threshold>
       </rule>
   </root>
 

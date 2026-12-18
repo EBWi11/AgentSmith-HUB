@@ -75,7 +75,7 @@
         </div>
         
         <div v-if="isChangeExpanded(change)" class="bg-gray-100" style="padding: 0; margin: 0;">
-          <div v-if="change.verifyError" class="p-2 bg-red-50 border border-red-200 text-red-700 text-xs" style="margin: 0 0 8px 0;">
+          <div v-if="change.verifyError" class="whitespace-pre-wrap break-words p-2 bg-red-50 border border-red-200 text-red-700 text-xs" style="margin: 0 0 8px 0;">
             {{ change.verifyError }}
           </div>
           
@@ -87,7 +87,7 @@
                 :value="change.new_content || ''" 
                 :language="getEditorLanguage(change.type)" 
                 :read-only="true" 
-                :error-lines="change.errorLine ? [{ line: change.errorLine }] : []"
+                :error-lines="change.errorLines"
                 :diff-mode="false"
                 style="height: 100%; width: 100%; margin: 0; padding: 0; border: none;"
               />
@@ -100,7 +100,7 @@
                 :original-value="change.old_content || ''"
                 :language="getEditorLanguage(change.type)" 
                 :read-only="true" 
-                :error-lines="change.errorLine ? [{ line: change.errorLine }] : []"
+                :error-lines="change.errorLines"
                 :diff-mode="true"
                 style="height: 100%; width: 100%; margin: 0; padding: 0; border: none;"
               />
@@ -115,12 +115,13 @@
 </template>
 
 <script setup>
+import { changeVerification, verificationLines } from '../utils/verification.js'
 import ConfirmationDialog from './ConfirmationDialog.vue'
 import { useConfirmation } from '../composables/useConfirmation'
 import { ref, computed, onMounted, onBeforeUnmount, inject, nextTick } from 'vue'
 import { hubApi } from '../api'
 import MonacoEditor from './MonacoEditor.vue'
-import { getEditorLanguage, getComponentTypeLabel, getApiComponentType, extractLineNumber, needsRestart } from '../utils/common'
+import { getEditorLanguage, getComponentTypeLabel, getApiComponentType, needsRestart } from '../utils/common'
 import { useDataCacheStore } from '../stores/dataCache'
 
 const { confirmation, confirmAction, finishConfirmation } = useConfirmation()
@@ -216,7 +217,7 @@ async function refreshChanges() {
         ...change,
         verifyStatus: getVerifyStatusFromChange(change),
         verifyError: change.error_message || null,
-        errorLine: null,
+        errorLines: verificationLines({ error: change.error_message }),
         // Ensure required fields have default values
         new_content: change.new_content || '',
         old_content: change.old_content || '',
@@ -334,15 +335,7 @@ async function verifyChanges() {
       for (const verifyResult of result.results) {
         const change = changes.value.find(c => c.type === verifyResult.type && c.id === verifyResult.id)
         if (change) {
-          change.verifyStatus = verifyResult.valid ? 'success' : 'error'
-          change.verifyError = verifyResult.error || null
-          
-          // Try to extract line number from error message
-          if (!verifyResult.valid && verifyResult.error) {
-            change.errorLine = extractLineNumber(verifyResult.error)
-          } else {
-            change.errorLine = null;
-          }
+          Object.assign(change, changeVerification(verifyResult))
         }
       }
     }
@@ -362,57 +355,18 @@ async function verifyChanges() {
 
 async function verifySingleChange(change) {
   verifying.value = true
-  
   try {
-    // Call verification API with plural component type
     const result = await hubApi.verifyComponent(getApiComponentType(change.type), change.id, change.new_content)
-    
-    // API now returns consistent format: {data: {valid: boolean, error: string|null}}
-    const isValid = result.data?.valid === true;
-    const errorMessage = result.data?.error || '';
-    
-    if (isValid) {
-      change.verifyStatus = 'success'
-      change.verifyError = null
-      change.errorLine = null
-      $message?.success?.('Verification successful!')
-    } else {
-      change.verifyStatus = 'error'
-      change.verifyError = errorMessage || 'Unknown verification error'
-      
-      // Try to extract line number from error message
-      const lineNum = extractLineNumber(errorMessage)
-      if (lineNum) {
-        change.errorLine = lineNum
-        $message?.error?.(`Verification failed at line ${lineNum}: ${errorMessage}`)
-      } else {
-        $message?.error?.(`Verification failed: ${errorMessage || 'Unknown error'}`)
-      }
-    }
-    
-    // Refresh editor layout to ensure error line highlighting displays correctly
-    await nextTick()
-    refreshEditorsLayout()
+    Object.assign(change, changeVerification(result.data))
   } catch (e) {
-    change.verifyStatus = 'error'
-    change.verifyError = e.message || 'Verification failed'
-    
-    // Try to extract line number from error message
-    const errorMessage = e.message || ''
-    const lineNum = extractLineNumber(errorMessage)
-    if (lineNum) {
-      change.errorLine = lineNum
-      $message?.error?.(`Verification failed at line ${lineNum}: ${errorMessage}`)
-    } else {
-      $message?.error?.(`Failed to verify change: ${errorMessage || 'Unknown error'}`)
-    }
-    
-    // Refresh editor layout
-    await nextTick()
-    refreshEditorsLayout()
+    Object.assign(change, changeVerification({ error: e.message }))
   } finally {
     verifying.value = false
   }
+  if (change.verifyError) $message?.error?.(change.verifyError)
+  else $message?.success?.('Verification successful!')
+  await nextTick()
+  refreshEditorsLayout()
 }
 
 // Apply a single change

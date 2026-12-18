@@ -16,9 +16,10 @@ import (
 // XMLDecoder is a wrapper around xml.Decoder that tracks line numbers
 type XMLDecoder struct {
 	*xml.Decoder
-	line     int
-	parents  []xml.Name
-	rootSeen bool
+	line            int
+	parent, current *xmlSource
+	readErr         error
+	rootSeen        bool
 }
 
 // NewXMLDecoder creates a new XMLDecoder
@@ -32,17 +33,26 @@ func NewXMLDecoder(r io.Reader) *XMLDecoder {
 // Token enforces boundaries even for leaf operations which consume their own
 // tokens. encoding/xml itself accepts multiple top-level elements.
 func (d *XMLDecoder) Token() (xml.Token, error) {
-	d.line, _ = d.InputPos()
+	pos := d.position()
+	d.line = pos.line
 	token, err := d.Decoder.Token()
 	if err != nil {
+		if err != io.EOF {
+			// Malformed XML may span several lines. Report the decoder's
+			// actual failure position rather than the enclosing start tag.
+			d.current = d.position()
+			d.current.parent = d.parent
+			d.readErr = err
+		}
 		return token, err
 	}
 	switch t := token.(type) {
 	case xml.StartElement:
 		name := t.Name.Local
 		parent := ""
-		if len(d.parents) != 0 {
-			parent = d.parents[len(d.parents)-1].Local
+		d.start(t, pos)
+		if d.parent != nil {
+			parent = d.parent.element
 		}
 		if name == "mask" && parent != "rule" {
 			return nil, fmt.Errorf("<mask> must be a direct child of <rule> at line %d", d.line)
@@ -64,41 +74,43 @@ func (d *XMLDecoder) Token() (xml.Token, error) {
 				return nil, fmt.Errorf("<%s> cannot be nested inside <%s> at line %d", name, parent, d.line)
 			}
 		}
-		d.parents = append(d.parents, t.Name)
+		d.parent = d.current
 	case xml.EndElement:
-		d.parents = d.parents[:len(d.parents)-1]
+		d.current = d.parent
+		d.parent = d.parent.parent
 	}
 	return token, nil
 }
 
-func ParseRuleset(rawRuleset []byte) (*Ruleset, error) {
+func ParseRuleset(rawRuleset []byte) (_ *Ruleset, parseErr error) {
 	// Create a custom decoder that tracks line numbers
 	content := string(rawRuleset)
 	decoder := NewXMLDecoder(strings.NewReader(content))
+	defer func() {
+		if decoder.readErr != nil {
+			parseErr = decoder.readErr
+		}
+		parseErr = atSource(decoder.current, parseErr)
+	}()
 
 	var ruleset Ruleset
 	var currentRule *Rule
 	var currentChecklist *Checklist
 	var inChecklist bool
 	var operatorIDCounter int
-	var currentLine int = 1
-
 	for {
-		// Track current line before getting token
-		currentLine, _ = decoder.InputPos()
-
 		token, err := decoder.Token()
 		if err == io.EOF {
 			break
 		}
 		if err != nil {
-			return nil, fmt.Errorf("error parsing XML at line %d: %v", currentLine, err)
+			return nil, err
 		}
 
 		switch element := token.(type) {
 		case xml.StartElement:
 			// Store line number for this element
-			elementLine := currentLine
+			elementLine := decoder.line
 
 			// A checklist only decides from checks, thresholds and iterators. A
 			// write or side-effecting operation written inside one would be
@@ -130,6 +142,7 @@ func ParseRuleset(rawRuleset []byte) (*Ruleset, error) {
 			case "rule":
 				// Start a new rule
 				currentRule = &Rule{
+					source:       decoder.current,
 					Queue:        &[]EngineOperator{},
 					ChecklistMap: make(map[int]Checklist),
 					CheckMap:     make(map[int]CheckNodes),
@@ -166,7 +179,7 @@ func ParseRuleset(rawRuleset []byte) (*Ruleset, error) {
 				if currentRule != nil {
 					inChecklist = true
 					currentChecklist = &Checklist{
-						sourceLine: elementLine,
+						source:     decoder.current,
 						CheckNodes: []CheckNodes{},
 					}
 
@@ -379,7 +392,7 @@ func ParseRuleset(rawRuleset []byte) (*Ruleset, error) {
 	}
 
 	if !decoder.rootSeen {
-		return nil, fmt.Errorf("missing <root> element at line 1")
+		return nil, atSource(&xmlSource{line: 1, column: 1}, fmt.Errorf("missing <root> element at line 1"))
 	}
 	ruleset.RulesCount = len(ruleset.Rules)
 	// Initialize ruleset status to stopped
@@ -487,7 +500,7 @@ func (rule *Rule) bindRuleOperands() error {
 		}
 		local, err := cl.conditionIDs()
 		if err != nil {
-			return fmt.Errorf("rule %q, line %d: %w", rule.ID, cl.sourceLine, err)
+			return atSource(cl.source, fmt.Errorf("rule %q, line %d: %w", rule.ID, cl.source.line, err))
 		}
 		// Unreferenced iterators remain mandatory guards. Their per-item
 		// names are private, so reusing one is not a binding conflict.
@@ -589,11 +602,12 @@ func iteratorNotLiftable(iter Iterator) string {
 
 // Keep binding errors recognizable by the cluster's configuration repair path.
 func (rule *Rule) referenceError(op int, id, detail string) error {
-	return fmt.Errorf("%w %q (rule %q, line %d): %s", ErrUnknownConditionReference, id, rule.ID, rule.ChecklistMap[op].sourceLine, detail)
+	src := rule.ChecklistMap[op].source
+	return atSource(src, fmt.Errorf("%w %q (rule %q, line %d): %s", ErrUnknownConditionReference, id, rule.ID, src.line, detail))
 }
 
 func parseIterator(element xml.StartElement, decoder *XMLDecoder, elementLine int) (Iterator, error) {
-	var iterator Iterator
+	iterator := Iterator{source: decoder.current}
 
 	// Parse attributes with validation
 	for _, attr := range element.Attr {
@@ -643,7 +657,7 @@ func parseIterator(element xml.StartElement, decoder *XMLDecoder, elementLine in
 			break
 		}
 		if err != nil {
-			return iterator, fmt.Errorf("error parsing iterator content at line %d: %v", elementLine, err)
+			return iterator, err
 		}
 
 		switch t := token.(type) {
@@ -693,7 +707,7 @@ func parseIterator(element xml.StartElement, decoder *XMLDecoder, elementLine in
 
 // parseIteratorChecklist parses a checklist element specifically within an iterator context
 func parseIteratorChecklist(element xml.StartElement, decoder *XMLDecoder, elementLine int) (Checklist, error) {
-	checklist := Checklist{sourceLine: elementLine}
+	checklist := Checklist{source: decoder.current}
 
 	// Parse checklist attributes
 	for _, attr := range element.Attr {
@@ -755,6 +769,7 @@ func parseIteratorChecklist(element xml.StartElement, decoder *XMLDecoder, eleme
 // parseSequence parses a <sequence> element and its nested <event> and <condition> children.
 func parseSequence(element xml.StartElement, decoder *XMLDecoder, elementLine int) (Sequence, error) {
 	seq := Sequence{
+		source: decoder.current,
 		Events: make(map[string]*EventDef),
 	}
 
@@ -791,7 +806,7 @@ func parseSequence(element xml.StartElement, decoder *XMLDecoder, elementLine in
 			break
 		}
 		if err != nil {
-			return seq, fmt.Errorf("error parsing sequence content at line %d: %v", elementLine, err)
+			return seq, err
 		}
 
 		switch t := token.(type) {
@@ -806,7 +821,7 @@ func parseSequence(element xml.StartElement, decoder *XMLDecoder, elementLine in
 					return seq, fmt.Errorf("event 'id' attribute is required at line %d", decoder.line)
 				}
 				if _, exists := seq.Events[eventDef.ID]; exists {
-					return seq, fmt.Errorf("duplicate event id '%s' in sequence at line %d", eventDef.ID, decoder.line)
+					return seq, fmt.Errorf("duplicate event id '%s' in sequence at line %d", eventDef.ID, eventDef.source.line)
 				}
 				seq.Events[eventDef.ID] = &eventDef
 				seq.EventOrder = append(seq.EventOrder, eventDef.ID)
@@ -814,12 +829,13 @@ func parseSequence(element xml.StartElement, decoder *XMLDecoder, elementLine in
 				if seq.ConditionExpr != "" {
 					return seq, fmt.Errorf("duplicate <condition> in sequence at line %d", decoder.line)
 				}
+				seq.conditionSource = decoder.current
 				// Parse <condition> text content
 				var condBuf strings.Builder
 				for {
 					inner, err := decoder.Token()
 					if err != nil {
-						return seq, fmt.Errorf("error parsing condition content at line %d: %v", decoder.line, err)
+						return seq, err
 					}
 					switch v := inner.(type) {
 					case xml.CharData:
@@ -833,7 +849,7 @@ func parseSequence(element xml.StartElement, decoder *XMLDecoder, elementLine in
 			conditionDone:
 				condExpr := strings.TrimSpace(condBuf.String())
 				if condExpr == "" {
-					return seq, fmt.Errorf("sequence condition expression cannot be empty at line %d", decoder.line)
+					return seq, fmt.Errorf("sequence condition expression cannot be empty at line %d", seq.conditionSource.line)
 				}
 				seq.ConditionExpr = condExpr
 			default:
@@ -858,7 +874,7 @@ func parseSequence(element xml.StartElement, decoder *XMLDecoder, elementLine in
 
 // parseSequenceEvent parses an <event> element within a <sequence>.
 func parseSequenceEvent(element xml.StartElement, decoder *XMLDecoder, elementLine int) (EventDef, error) {
-	var eventDef EventDef
+	eventDef := EventDef{source: decoder.current}
 
 	// Parse <event> attributes
 	for _, attr := range element.Attr {
@@ -901,7 +917,7 @@ func parseSequenceEvent(element xml.StartElement, decoder *XMLDecoder, elementLi
 			break
 		}
 		if err != nil {
-			return eventDef, fmt.Errorf("error parsing event content at line %d: %v", elementLine, err)
+			return eventDef, err
 		}
 
 		switch t := token.(type) {
@@ -949,7 +965,7 @@ func parseSequenceEvent(element xml.StartElement, decoder *XMLDecoder, elementLi
 }
 
 func parseCheckNode(element xml.StartElement, decoder *XMLDecoder, elementLine int) (CheckNodes, error) {
-	checkNode := CheckNodes{sourceLine: elementLine}
+	checkNode := CheckNodes{source: decoder.current}
 
 	// Parse attributes with validation
 	for _, attr := range element.Attr {
@@ -1051,7 +1067,7 @@ func parseCheckNode(element xml.StartElement, decoder *XMLDecoder, elementLine i
 }
 
 func parseThreshold(element xml.StartElement, decoder *XMLDecoder, elementLine int) (Threshold, error) {
-	var threshold Threshold
+	threshold := Threshold{source: decoder.current}
 
 	// Parse attributes with validation
 	for _, attr := range element.Attr {
@@ -1143,7 +1159,7 @@ func parseThreshold(element xml.StartElement, decoder *XMLDecoder, elementLine i
 }
 
 func parseAppend(element xml.StartElement, decoder *XMLDecoder, elementLine int) (Append, error) {
-	var appendElem Append
+	appendElem := Append{source: decoder.current}
 
 	// Parse attributes with validation
 	for _, attr := range element.Attr {
@@ -1214,7 +1230,7 @@ func parseAppend(element xml.StartElement, decoder *XMLDecoder, elementLine int)
 }
 
 func parseModify(element xml.StartElement, decoder *XMLDecoder, elementLine int) (Modify, error) {
-	var modifyElem Modify
+	modifyElem := Modify{source: decoder.current}
 
 	// Parse attributes: field is optional
 	for _, attr := range element.Attr {
@@ -1315,13 +1331,13 @@ func parseMask(element xml.StartElement, decoder *XMLDecoder, elementLine int) (
 	for {
 		token, err := decoder.Token()
 		if err != nil {
-			return mask, fmt.Errorf("invalid mask content at line %d: %w", elementLine, err)
+			return mask, err
 		}
 		switch t := token.(type) {
 		case xml.CharData:
 			replacement.Write(t)
 		case xml.StartElement:
-			return mask, fmt.Errorf("<mask> only accepts replacement text at line %d", elementLine)
+			return mask, fmt.Errorf("<mask> only accepts replacement text at line %d", decoder.line)
 		case xml.EndElement:
 			mask.Replacement = strings.TrimSpace(replacement.String())
 			if mask.Replacement == "" {
@@ -1333,7 +1349,7 @@ func parseMask(element xml.StartElement, decoder *XMLDecoder, elementLine int) (
 }
 
 func parsePlugin(element xml.StartElement, decoder *XMLDecoder, elementLine int) (Plugin, error) {
-	var pluginElem Plugin
+	pluginElem := Plugin{source: decoder.current}
 
 	// Parse content
 	var text strings.Builder

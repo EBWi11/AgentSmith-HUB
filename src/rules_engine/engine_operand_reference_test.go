@@ -22,7 +22,8 @@ import (
 // rule body.
 func verifyRuleBody(t *testing.T, body string) error {
 	t.Helper()
-	return Verify("", `<root type="DETECTION"><rule id="r">`+body+`</rule></root>`)
+	_, err := verifyAndLoad(t, `<root type="DETECTION"><rule id="r">`+body+`</rule></root>`)
+	return err
 }
 
 // buildRuleBody builds one rule and returns it for structural assertions.

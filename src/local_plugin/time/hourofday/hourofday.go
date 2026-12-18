@@ -3,6 +3,8 @@ package hourofday
 import (
 	"fmt"
 	"time"
+
+	timeutil "AgentSmith-HUB/local_plugin/time"
 )
 
 // Eval returns hour of day (0-23).
@@ -12,9 +14,9 @@ func Eval(args ...interface{}) (interface{}, bool, error) {
 	if len(args) == 0 {
 		t = time.Now()
 	} else {
-		ts, ok := args[0].(int64)
+		ts, ok := timeutil.IntegerSeconds(args[0])
 		if !ok {
-			return nil, false, fmt.Errorf("argument must be int64 timestamp")
+			return nil, false, fmt.Errorf("timestamp must be whole Unix seconds")
 		}
 		t = time.Unix(ts, 0)
 	}

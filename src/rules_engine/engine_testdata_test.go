@@ -34,6 +34,7 @@ func loadBuiltRulesetFromTestdata(tb testing.TB, relPath string) *Ruleset {
 	if err != nil {
 		tb.Fatalf("read ruleset %s: %v", relPath, err)
 	}
+	verifyEngineFixture(tb, string(raw))
 	rs, err := ParseRuleset(raw)
 	if err != nil {
 		tb.Fatalf("ParseRuleset %s: %v", relPath, err)

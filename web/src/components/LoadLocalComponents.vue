@@ -64,7 +64,7 @@
         </div>
         
         <div v-if="isChangeExpanded(change)" class="bg-gray-100" style="padding: 0; margin: 0;">
-          <div v-if="change.verifyError" class="p-2 bg-red-50 border border-red-200 text-red-700 text-xs" style="margin: 0 0 8px 0;">
+          <div v-if="change.verifyError" class="whitespace-pre-wrap break-words p-2 bg-red-50 border border-red-200 text-red-700 text-xs" style="margin: 0 0 8px 0;">
             {{ change.verifyError }}
           </div>
           
@@ -76,7 +76,7 @@
                 :value="change.local_content || ''" 
                 :language="getEditorLanguage(change.type)" 
                 :read-only="true" 
-                :error-lines="change.errorLine ? [{ line: change.errorLine }] : []"
+                :error-lines="change.errorLines"
                 :diff-mode="false"
                 style="height: 100%; width: 100%; margin: 0; padding: 0; border: none;"
               />
@@ -88,7 +88,7 @@
                 :value="change.memory_content || ''" 
                 :language="getEditorLanguage(change.type)" 
                 :read-only="true" 
-                :error-lines="change.errorLine ? [{ line: change.errorLine }] : []"
+                :error-lines="change.errorLines"
                 :diff-mode="false"
                 style="height: 100%; width: 100%; margin: 0; padding: 0; border: none;"
               />
@@ -101,7 +101,7 @@
                 :original-value="change.memory_content || ''"
                 :language="getEditorLanguage(change.type)" 
                 :read-only="true" 
-                :error-lines="change.errorLine ? [{ line: change.errorLine }] : []"
+                :error-lines="change.errorLines"
                 :diff-mode="true"
                 style="height: 100%; width: 100%; margin: 0; padding: 0; border: none;"
               />
@@ -115,6 +115,7 @@
 </template>
 
 <script setup>
+import { changeVerification } from '../utils/verification.js'
 import { ref, computed, onMounted, inject, nextTick } from 'vue'
 import { hubApi } from '../api'
 import MonacoEditor from './MonacoEditor.vue'
@@ -177,7 +178,7 @@ async function refreshChanges() {
       ...change,
       verifyStatus: null,
       verifyError: null,
-      errorLine: null
+      errorLines: []
     })) || []
 
     syncExpandedChanges(changes.value)
@@ -261,47 +262,11 @@ async function verifyChanges() {
       try {
         // Call verification API with plural component type
         const result = await hubApi.verifyComponent(getApiComponentType(change.type), change.id, change.local_content)
-        
-        // API now returns consistent format: {data: {valid: boolean, error: string|null}}
-        const isValid = result.data?.valid === true;
-        const errorMessage = result.data?.error || '';
-        
-        if (isValid) {
-          change.verifyStatus = 'success'
-          change.verifyError = null
-        } else {
-          change.verifyStatus = 'error'
-          change.verifyError = errorMessage || 'Unknown verification error'
-          allValid = false
-          
-          // Try to extract line number from error message
-          if (errorMessage && typeof errorMessage === 'string') {
-            const lineMatches = errorMessage.match(/line\s*(\d+)/i) || 
-                               errorMessage.match(/line:\s*(\d+)/i) ||
-                               errorMessage.match(/location:.*line\s*(\d+)/i);
-            
-            if (lineMatches && lineMatches[1]) {
-              change.errorLine = parseInt(lineMatches[1]);
-            }
-          }
-        }
+        Object.assign(change, changeVerification(result.data))
       } catch (e) {
-        change.verifyStatus = 'error'
-        change.verifyError = e.message || 'Verification failed'
-        allValid = false
-        
-        // Try to extract line number from error message
-        const errorMessage = e.message || ''
-        if (errorMessage && typeof errorMessage === 'string') {
-          const lineMatches = errorMessage.match(/line\s*(\d+)/i) || 
-                             errorMessage.match(/line:\s*(\d+)/i) ||
-                             errorMessage.match(/location:.*line\s*(\d+)/i);
-          
-          if (lineMatches && lineMatches[1]) {
-            change.errorLine = parseInt(lineMatches[1]);
-          }
-        }
+        Object.assign(change, changeVerification({ error: e.message }))
       }
+      if (change.verifyStatus === 'error') allValid = false
     }
     
     // Refresh editor layout to ensure error line highlighting displays correctly
@@ -322,69 +287,18 @@ async function verifyChanges() {
 
 async function verifySingleChange(change) {
   verifying.value = true
-  
   try {
-    // Call verification API with plural component type
     const result = await hubApi.verifyComponent(getApiComponentType(change.type), change.id, change.local_content)
-    
-    // API now returns consistent format: {data: {valid: boolean, error: string|null}}
-    const isValid = result.data?.valid === true;
-    const errorMessage = result.data?.error || '';
-    
-    if (isValid) {
-      change.verifyStatus = 'success'
-      change.verifyError = null
-      change.errorLine = null
-      $message?.success?.('Verification successful!')
-    } else {
-      change.verifyStatus = 'error'
-      change.verifyError = errorMessage || 'Unknown verification error'
-      
-      // Try to extract line number from error message
-      if (errorMessage && typeof errorMessage === 'string') {
-        const lineMatches = errorMessage.match(/line\s*(\d+)/i) || 
-                           errorMessage.match(/line:\s*(\d+)/i) ||
-                           errorMessage.match(/location:.*line\s*(\d+)/i);
-        
-        if (lineMatches && lineMatches[1]) {
-          const lineNum = parseInt(lineMatches[1]);
-          change.errorLine = lineNum;
-          $message?.error?.(`Verification failed at line ${lineNum}: ${errorMessage}`)
-        } else {
-          $message?.error?.(`Verification failed: ${errorMessage}`)
-        }
-      } else {
-        $message?.error?.(`Verification failed: ${errorMessage || 'Unknown error'}`)
-      }
-    }
-    
-    // Refresh editor layout to ensure error line highlighting displays correctly
-    await nextTick()
-    refreshEditorsLayout()
+    Object.assign(change, changeVerification(result.data))
   } catch (e) {
-    change.verifyStatus = 'error'
-    change.verifyError = e.message || 'Verification failed'
-    
-    // Try to extract line number from error message
-    const errorMessage = e.message || ''
-    if (errorMessage && typeof errorMessage === 'string') {
-      const lineMatches = errorMessage.match(/line\s*(\d+)/i) || 
-                         errorMessage.match(/line:\s*(\d+)/i) ||
-                         errorMessage.match(/location:.*line\s*(\d+)/i);
-      
-      if (lineMatches && lineMatches[1]) {
-        const lineNum = parseInt(lineMatches[1]);
-        change.errorLine = lineNum;
-        $message?.error?.(`Verification failed at line ${lineNum}: ${errorMessage}`)
-      } else {
-        $message?.error?.(`Verification failed: ${errorMessage}`)
-      }
-    } else {
-      $message?.error?.(`Verification failed: ${errorMessage || 'Unknown error'}`)
-    }
+    Object.assign(change, changeVerification({ error: e.message }))
   } finally {
     verifying.value = false
   }
+  if (change.verifyError) $message?.error?.(change.verifyError)
+  else $message?.success?.('Verification successful!')
+  await nextTick()
+  refreshEditorsLayout()
 }
 
 async function loadAllChanges() {

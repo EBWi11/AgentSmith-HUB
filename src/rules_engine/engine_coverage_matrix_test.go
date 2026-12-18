@@ -326,8 +326,8 @@ func TestValidationRejectsInvalidRulesets(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if err := Verify("", tc.xml); err == nil {
-				t.Fatalf("expected a build error mentioning %q", tc.want)
+			if _, err := verifyAndLoad(t, tc.xml); err == nil || !strings.Contains(strings.ToLower(err.Error()), tc.want) {
+				t.Fatalf("expected a build error mentioning %q, got %v", tc.want, err)
 			}
 		})
 	}

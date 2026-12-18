@@ -1,4 +1,5 @@
 import { ref, inject } from 'vue'
+import { verificationMessage } from '../utils/verification.js'
 import { hubApi } from '../api'
 import { extractLineNumber, getComponentTypeLabel } from '../utils/common'
 
@@ -16,6 +17,7 @@ export function useComponentValidation(confirmAction) {
   const errorLines = ref([])
   const showValidationPanel = ref(false)
   const verifyLoading = ref(false)
+  let validationRequest = 0
   const realtimeValidationWarning = ref('')
   
   // Track dismissed error content to prevent re-showing same errors
@@ -36,6 +38,7 @@ export function useComponentValidation(confirmAction) {
    * Clear validation state
    */
   const clearValidation = () => {
+    validationRequest++
     validationResult.value = { isValid: true, errors: [], warnings: [] }
     errorLines.value = []
     showValidationPanel.value = false
@@ -57,14 +60,9 @@ export function useComponentValidation(confirmAction) {
    */
   const processValidationResponse = (response, componentType, showMessages = false) => {
     realtimeValidationWarning.value = ''
-    if (!response?.data) {
-      clearValidation()
-      return true
-    }
-    
-    const data = response.data
-    
-    if (data.valid) {
+    const data = response?.data || {}
+    const warnings = Array.isArray(data.warnings) ? data.warnings : []
+    if (data.valid && !warnings.length) {
       clearValidation()
       if (showMessages) {
         const typeLabel = getComponentTypeLabel(componentType)
@@ -75,9 +73,7 @@ export function useComponentValidation(confirmAction) {
     
     // Handle validation errors
     let errors = []
-    let warnings = data.warnings || []
-    
-    if (data.errors && Array.isArray(data.errors)) {
+    if (Array.isArray(data.errors) && (data.errors.length || data.valid)) {
       // Structured error response
       errors = data.errors
     } else if (data.error) {
@@ -98,7 +94,7 @@ export function useComponentValidation(confirmAction) {
     }
     
     validationResult.value = {
-      isValid: false,
+      isValid: data.valid === true,
       errors,
       warnings
     }
@@ -109,13 +105,15 @@ export function useComponentValidation(confirmAction) {
       }
       const lineNumber = extractLineNumber(err.message, componentType)
       return lineNumber !== null ? lineNumber : null
-    }).filter(line => line !== null && line !== undefined)
+    }).filter(line => line > 0)
     
     // Only show panel if error content has changed (or user hasn't dismissed it)
     const currentErrorHash = getErrorHash(errors, warnings)
-    if (currentErrorHash !== dismissedErrorHash.value) {
+    if (showMessages || (!data.valid && currentErrorHash !== dismissedErrorHash.value)) {
       showValidationPanel.value = true
       dismissedErrorHash.value = null // Clear dismissed state since errors changed
+    } else if (data.valid) {
+      showValidationPanel.value = false
     }
     
     if (showMessages) {
@@ -129,7 +127,7 @@ export function useComponentValidation(confirmAction) {
       }
     }
     
-    return false
+    return data.valid === true
   }
   
   /**
@@ -140,10 +138,13 @@ export function useComponentValidation(confirmAction) {
       return true
     }
     
+    const request = ++validationRequest
     try {
       const response = await hubApi.verifyComponent(componentType, componentId, content)
+      if (request !== validationRequest) return false
       return processValidationResponse(response, componentType, false)
     } catch (error) {
+      if (request !== validationRequest) return false
       const hasExistingResult =
         validationResult.value.errors.length > 0 || validationResult.value.warnings.length > 0
       realtimeValidationWarning.value = hasExistingResult
@@ -170,34 +171,15 @@ export function useComponentValidation(confirmAction) {
     verifyLoading.value = true
     realtimeValidationWarning.value = ''
     
+    const request = ++validationRequest
     try {
       const response = await hubApi.verifyComponent(componentType, componentId, content)
+      if (request !== validationRequest) return false
       return processValidationResponse(response, componentType, true)
     } catch (error) {
-      const errorMessage = error.response?.data?.error || error.message || 'Unknown verification error'
-      $message?.error?.('Verification error: ' + errorMessage)
-      
-      const lineNumber = extractLineNumber(errorMessage, componentType)
-      validationResult.value = {
-        isValid: false,
-        errors: [{
-          line: lineNumber || 'Unknown',
-          message: errorMessage,
-          detail: error.response?.data?.detail || null
-        }],
-        warnings: []
-      }
-      
-      errorLines.value = lineNumber ? [lineNumber] : []
-      
-      // Only show panel if error content has changed
-      const currentErrorHash = getErrorHash(validationResult.value.errors, validationResult.value.warnings)
-      if (currentErrorHash !== dismissedErrorHash.value) {
-        showValidationPanel.value = true
-        dismissedErrorHash.value = null
-      }
-      
-      return false
+      if (request !== validationRequest) return false
+      const data = error.response?.data || { error: error.message || 'Verification request failed' }
+      return processValidationResponse({ data }, componentType, true)
     } finally {
       verifyLoading.value = false
     }
@@ -215,8 +197,8 @@ export function useComponentValidation(confirmAction) {
     let message
     try {
       const response = await hubApi.verifyComponent(componentType, componentId, content)
-      if (!response.data || response.data.valid) return true
-      message = response.data.error || 'Unknown verification error'
+      if (response.data?.valid === true) return true
+      message = verificationMessage(response.data)
     } catch (error) {
       message = error.response?.data?.error || error.message || 'Unknown verification error'
     }
@@ -238,7 +220,7 @@ export function useComponentValidation(confirmAction) {
       if (response.data && response.data.valid) {
         $message?.success?.(`${action.charAt(0).toUpperCase() + action.slice(1)} and verified successfully`)
       } else {
-        const errorMessage = response.data?.error || 'Unknown verification error'
+        const errorMessage = verificationMessage(response.data)
         $message?.warning?.(`${action.charAt(0).toUpperCase() + action.slice(1)} but verification failed: ${errorMessage}`)
         
         // Extract line number for highlighting

@@ -8,31 +8,6 @@ import (
 )
 
 // ============================================================
-// extractLineFromEnhancedError — direct unit test (dead code coverage)
-// ============================================================
-
-func TestExtractLineFromEnhancedError_AtLine(t *testing.T) {
-	line := extractLineFromEnhancedError("some error at line 42 in ruleset")
-	if line != 42 {
-		t.Errorf("expected 42, got %d", line)
-	}
-}
-
-func TestExtractLineFromEnhancedError_OnLine(t *testing.T) {
-	line := extractLineFromEnhancedError("XML syntax error on line 7:")
-	if line != 7 {
-		t.Errorf("expected 7, got %d", line)
-	}
-}
-
-func TestExtractLineFromEnhancedError_NoLine(t *testing.T) {
-	line := extractLineFromEnhancedError("some error with no line number")
-	if line != 1 {
-		t.Errorf("expected fallback 1, got %d", line)
-	}
-}
-
-// ============================================================
 // ValidateWithDetails — exercises validateRulesetStructure and
 // all its sub-validators (validateThreshold, validateIterator, etc.)
 // ============================================================
@@ -705,22 +680,6 @@ func TestValidate_IteratorWithThreshold(t *testing.T) {
 // Direct unit tests for utility functions in engine_struct.go
 // ============================================================
 
-func TestGetLineNumber_Found(t *testing.T) {
-	xml := "<root>\n  <rule id=\"r1\">\n  </rule>\n</root>"
-	line := getLineNumber(xml, "<rule", 0)
-	if line != 2 {
-		t.Errorf("expected line 2, got %d", line)
-	}
-}
-
-func TestGetLineNumber_NotFound(t *testing.T) {
-	xml := "<root></root>"
-	line := getLineNumber(xml, "<rule", 0)
-	if line != 1 {
-		t.Errorf("expected fallback 1, got %d", line)
-	}
-}
-
 func TestValidatePluginCall_Valid(t *testing.T) {
 	result := &ValidationResult{IsValid: true}
 	validatePluginCall(`isPrivateIP("10.0.0.1")`, 1, "r1", result)
@@ -753,15 +712,6 @@ func TestValidatePluginCall_InvalidSyntax(t *testing.T) {
 	validatePluginCall(`notAFunctionCall`, 1, "r1", result)
 	if result.IsValid {
 		t.Fatal("expected invalid for bad syntax")
-	}
-}
-
-func TestGetExpectedArgumentCount(t *testing.T) {
-	if n := getExpectedArgumentCount("isLocalIP"); n != 1 {
-		t.Errorf("expected 1 for isLocalIP, got %d", n)
-	}
-	if n := getExpectedArgumentCount("unknownPlugin"); n != 0 {
-		t.Errorf("expected 0 for unknownPlugin, got %d", n)
 	}
 }
 

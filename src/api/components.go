@@ -13,6 +13,7 @@ import (
 	"AgentSmith-HUB/rules_engine"
 	"AgentSmith-HUB/skill"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -1636,7 +1637,7 @@ func verifyComponent(c echo.Context) error {
 	componentType := c.Param("type")
 	id := c.Param("id")
 	var req struct {
-		Raw string `json:"raw"`
+		Raw *string `json:"raw"`
 	}
 
 	// Parse request body
@@ -1664,136 +1665,86 @@ func verifyComponent(c echo.Context) error {
 	}
 
 	// If no raw content provided in request, try to read from temporary or formal files
-	if req.Raw == "" {
+	if req.Raw == nil {
 		// First check temporary file
 		tempPath, tempExists := GetComponentPath(singularType, id, true)
 		if tempExists {
 			content, err := ReadComponent(tempPath)
 			if err == nil {
-				req.Raw = content
+				req.Raw = &content
 			}
 		}
 
 		// If temporary file doesn't exist or read failed, check formal file
-		if req.Raw == "" {
+		if req.Raw == nil {
 			formalPath, formalExists := GetComponentPath(singularType, id, false)
 			if formalExists {
 				content, err := ReadComponent(formalPath)
 				if err == nil {
-					req.Raw = content
+					req.Raw = &content
 				}
 			}
 		}
 	}
 
-	// Helper function to convert simple error to ValidationResult format
-	createSimpleResult := func(err error) *rules_engine.ValidationResult {
-		if err == nil {
-			return &rules_engine.ValidationResult{
-				IsValid:  true,
-				Errors:   []rules_engine.ValidationError{},
-				Warnings: []rules_engine.ValidationWarning{},
-			}
-		}
-
-		// Extract line number from error message
-		errorMsg := err.Error()
-		lineNumber := 0
-
-		// Parse different error formats:
-		// 1. "YAML parse error: yaml-line X: ..." format
-		if match := regexp.MustCompile(`yaml-line\s+(\d+)`).FindStringSubmatch(errorMsg); len(match) > 1 {
-			if num, parseErr := strconv.Atoi(match[1]); parseErr == nil {
-				lineNumber = num
-			}
-		} else if match := regexp.MustCompile(`(\d+):(\d+):`).FindStringSubmatch(errorMsg); len(match) > 1 {
-			// 2. Plugin format: "failed to parse plugin code: 7:1: expected declaration, found asdsad"
-			if num, parseErr := strconv.Atoi(match[1]); parseErr == nil {
-				lineNumber = num
-			}
-		} else if match := regexp.MustCompile(`at line (\d+)`).FindStringSubmatch(errorMsg); len(match) > 1 {
-			// 3. Project format: "... not found at line 2"
-			if num, parseErr := strconv.Atoi(match[1]); parseErr == nil {
-				lineNumber = num
-			}
-		}
-
-		return &rules_engine.ValidationResult{
-			IsValid: false,
-			Errors: []rules_engine.ValidationError{
-				{
-					Line:    lineNumber,
-					Message: errorMsg,
-				},
-			},
-			Warnings: []rules_engine.ValidationWarning{},
-		}
-	}
-
+	var result *rules_engine.ValidationResult
+	var err error
 	switch singularType {
-	case "input":
-		err := input.Verify("", req.Raw)
-		result := createSimpleResult(err)
-		return c.JSON(http.StatusOK, map[string]interface{}{
-			"valid":    result.IsValid,
-			"errors":   result.Errors,
-			"warnings": result.Warnings,
-		})
-	case "output":
-		err := output.Verify("", req.Raw)
-		result := createSimpleResult(err)
-		return c.JSON(http.StatusOK, map[string]interface{}{
-			"valid":    result.IsValid,
-			"errors":   result.Errors,
-			"warnings": result.Warnings,
-		})
-	case "ruleset":
-		// Use detailed validation for rulesets
-		result, err := rules_engine.ValidateWithDetails("", req.Raw)
-		if err != nil {
-			// If detailed validation fails, fall back to simple error
-			result = createSimpleResult(err)
-		}
-		return c.JSON(http.StatusOK, map[string]interface{}{
-			"valid":    result.IsValid,
-			"errors":   result.Errors,
-			"warnings": result.Warnings,
-		})
-	case "project":
-		err := project.Verify("", req.Raw)
-		result := createSimpleResult(err)
-		return c.JSON(http.StatusOK, map[string]interface{}{
-			"valid":    result.IsValid,
-			"errors":   result.Errors,
-			"warnings": result.Warnings,
-		})
-	case "plugin":
-		err := plugin.Verify("", req.Raw, id)
-		result := createSimpleResult(err)
-		return c.JSON(http.StatusOK, map[string]interface{}{
-			"valid":    result.IsValid,
-			"errors":   result.Errors,
-			"warnings": result.Warnings,
-		})
-	case "agent":
-		err := agent.Verify("", req.Raw)
-		result := createSimpleResult(err)
-		return c.JSON(http.StatusOK, map[string]interface{}{
-			"valid":    result.IsValid,
-			"errors":   result.Errors,
-			"warnings": result.Warnings,
-		})
-	case "skill":
-		err := skill.Verify("", req.Raw)
-		result := createSimpleResult(err)
-		return c.JSON(http.StatusOK, map[string]interface{}{
-			"valid":    result.IsValid,
-			"errors":   result.Errors,
-			"warnings": result.Warnings,
-		})
+	case "input", "output", "ruleset", "project", "plugin", "agent", "skill":
 	default:
 		return c.JSON(http.StatusBadRequest, map[string]string{"error": "unsupported component type"})
 	}
+	if req.Raw == nil {
+		err = fmt.Errorf("no saved content for %s %q", singularType, id)
+	} else if strings.TrimSpace(*req.Raw) == "" {
+		err = fmt.Errorf("%s configuration is empty", singularType)
+	} else if singularType == "ruleset" {
+		result, err = rules_engine.ValidateWithDetails("", *req.Raw)
+	} else {
+		err = verifyPendingChangeContent(singularType, id, *req.Raw)
+	}
+	if result == nil {
+		result = componentDiagnostics(singularType, err)
+	}
+	response := map[string]any{"valid": result.IsValid, "errors": result.Errors, "warnings": result.Warnings}
+	if !result.IsValid {
+		// Older clients, including the local load and pending-change dialogs,
+		// only read the plain error field.
+		messages := make([]string, len(result.Errors))
+		for i, issue := range result.Errors {
+			messages[i] = issue.Error()
+		}
+		response["error"] = strings.Join(messages, "\n")
+	}
+	return c.JSON(http.StatusOK, response)
+}
+
+var componentLine = regexp.MustCompile(`(?i)\b(?:yaml-)?line[ :]+(\d+)(?:,? column (\d+))?`)
+var pluginPosition = regexp.MustCompile(`(?:^|[ :])(\d+):(\d+):`)
+
+func componentDiagnostics(kind string, err error) *rules_engine.ValidationResult {
+	result := &rules_engine.ValidationResult{IsValid: err == nil, Errors: []rules_engine.ValidationError{}, Warnings: []rules_engine.ValidationWarning{}}
+	if err == nil {
+		return result
+	}
+	messages := []string{err.Error()}
+	var fields *yaml.TypeError
+	if errors.As(err, &fields) && len(fields.Errors) > 0 {
+		messages = fields.Errors
+	}
+	for _, msg := range messages {
+		issue := rules_engine.ValidationError{Message: msg, Stage: "validate"}
+		match := componentLine.FindStringSubmatch(msg)
+		if kind == "plugin" && match == nil {
+			match = pluginPosition.FindStringSubmatch(msg)
+		}
+		if match != nil {
+			issue.Line, _ = strconv.Atoi(match[1])
+			issue.Column, _ = strconv.Atoi(match[2])
+		}
+		result.Errors = append(result.Errors, issue)
+	}
+	return result
 }
 
 // Cancel upgrade functions - delete both memory and temp files
@@ -2981,9 +2932,8 @@ func ruleExistsInXML(xmlContent, ruleId string) bool {
 // validateAndExtractRuleId validates rule XML syntax and returns (ruleID, ruleName)
 func validateAndExtractRuleId(ruleRaw string) (string, string, error) {
 	// Create a temporary ruleset XML with just this rule to validate it
-	tempXML := fmt.Sprintf(`<root>
-	%s
-</root>`, ruleRaw)
+	// Keep syntax error lines relative to the submitted fragment.
+	tempXML := "<root>" + ruleRaw + "</root>"
 
 	// Parse to check XML syntax
 	var tempRuleset struct {
@@ -2997,7 +2947,7 @@ func validateAndExtractRuleId(ruleRaw string) (string, string, error) {
 
 	decoder := xml.NewDecoder(strings.NewReader(tempXML))
 	if err := decoder.Decode(&tempRuleset); err != nil {
-		return "", "", fmt.Errorf("XML syntax error: %v", err)
+		return "", "", fmt.Errorf("rule fragment: %w", err)
 	}
 
 	if decoder.InputOffset() != int64(len(tempXML)) {

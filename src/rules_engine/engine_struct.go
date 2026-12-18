@@ -2,14 +2,17 @@ package rules_engine
 
 import (
 	"AgentSmith-HUB/common"
+	timeutil "AgentSmith-HUB/local_plugin/time"
 	"AgentSmith-HUB/logger"
 	"AgentSmith-HUB/plugin"
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	regexpgo "regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -125,8 +128,9 @@ type EngineOperator struct {
 }
 
 type Rule struct {
-	ID   string `xml:"id,attr"`
-	Name string `xml:"name,attr"`
+	source *xmlSource
+	ID     string `xml:"id,attr"`
+	Name   string `xml:"name,attr"`
 
 	Queue *[]EngineOperator
 
@@ -235,7 +239,7 @@ func (rule *Rule) thresholdGroupID(rulesetID, counterID string) string {
 
 // Checklist contains the logical condition and nodes to check.
 type Checklist struct {
-	sourceLine     int
+	source         *xmlSource
 	iterators      []checklistIterator
 	Condition      string       `xml:"condition,attr"`
 	CheckNodes     []CheckNodes `xml:"node"`
@@ -360,6 +364,7 @@ func (r *Ruleset) SetTestPipeline(pipeline *common.TestPipeline) {
 }
 
 type Iterator struct {
+	source         *xmlSource
 	Type           string       `xml:"type,attr"` // ANY, ALL
 	Field          string       `xml:"field,attr"`
 	FieldList      []string     `xml:"field_list,attr"`
@@ -371,15 +376,15 @@ type Iterator struct {
 
 // CheckNodes represents a single check operation in a checklist.
 type CheckNodes struct {
-	sourceLine int
-	ruleID     string
-	ID         string                              `xml:"id,attr"`
-	Type       string                              `xml:"type,attr"`
-	CheckFunc  func(string, string) (bool, string) // function pointer for check logic
-	Field      string                              `xml:"field,attr"`
-	FieldList  []string                            // parsed field path
-	Logic      string                              `xml:"logic,attr"`
-	Delimiter  string                              `xml:"delimiter,attr"`
+	source    *xmlSource
+	ruleID    string
+	ID        string                              `xml:"id,attr"`
+	Type      string                              `xml:"type,attr"`
+	CheckFunc func(string, string) (bool, string) // function pointer for check logic
+	Field     string                              `xml:"field,attr"`
+	FieldList []string                            // parsed field path
+	Logic     string                              `xml:"logic,attr"`
+	Delimiter string                              `xml:"delimiter,attr"`
 
 	DelimiterFieldList []string
 	Value              string `xml:",chardata"`
@@ -418,6 +423,7 @@ type PluginArg struct {
 // Threshold defines aggregation and counting logic for a rule.
 // It supports grouping by fields, time-based ranges, and different counting methods.
 type Threshold struct {
+	source         *xmlSource
 	shared         bool                // referenced by more than one checklist in this rule
 	counterID      string              // identifies this declaration's counter within its rule
 	ID             string              `xml:"id,attr"` // ID for referencing in checklist conditions
@@ -437,9 +443,11 @@ type Threshold struct {
 // It holds event definitions, a condition expression, and configuration
 // for temporal pattern matching across multiple events.
 type Sequence struct {
-	Within    string // Time window string (e.g., "5m", "1h")
-	WithinMs  int64  // Parsed time window in milliseconds
-	WithinSec int    // Parsed time window in seconds (for TTL)
+	source          *xmlSource
+	conditionSource *xmlSource
+	Within          string // Time window string (e.g., "5m", "1h")
+	WithinMs        int64  // Parsed time window in milliseconds
+	WithinSec       int    // Parsed time window in seconds (for TTL)
 
 	GroupBy     string   // Default correlation field(s), comma-separated
 	GroupByList []string // Parsed default group_by fields
@@ -460,6 +468,7 @@ type Sequence struct {
 
 // EventDef defines the matching criteria for a single event within a sequence.
 type EventDef struct {
+	source    *xmlSource
 	ID        string // Unique identifier, referenced in condition expression
 	EventTime string // Field name containing the event's timestamp (optional)
 	// Pre-parsed event_time field path for faster timestamp extraction
@@ -479,6 +488,7 @@ type EventDef struct {
 // Append defines additional fields to append after rule matching.
 // It supports both static values and plugin-based dynamic values.
 type Append struct {
+	source    *xmlSource
 	Type      string `xml:"type,attr"`  // Type of append (PLUGIN)
 	FieldName string `xml:"field,attr"` // Name of field to append
 	Value     string `xml:",chardata"`  // Value to append
@@ -491,6 +501,7 @@ type Append struct {
 // - If FieldName is not empty: assign plugin result to the field
 // - If FieldName is empty: replace the original data with the plugin result (must be a map)
 type Modify struct {
+	source    *xmlSource
 	Type      string `xml:"type,attr"` // "" or "PLUGIN"
 	FieldName string `xml:"field,attr"`
 	Value     string `xml:",chardata"`
@@ -508,24 +519,10 @@ type Mask struct {
 
 // Plugin represents a plugin configuration with its execution parameters
 type Plugin struct {
+	source     *xmlSource
 	Value      string         `xml:",chardata"` // Plugin value/configuration
 	Plugin     *plugin.Plugin // Plugin instance
 	PluginArgs []*PluginArg   // Arguments for plugin execution
-}
-
-// ValidationError represents a validation error with line number
-type ValidationError struct {
-	cause   error
-	Line    int    `json:"line"`
-	Message string `json:"message"`
-	Detail  string `json:"detail,omitempty"`
-}
-
-// ValidationWarning represents a validation warning with line number
-type ValidationWarning struct {
-	Line    int    `json:"line"`
-	Message string `json:"message"`
-	Detail  string `json:"detail,omitempty"`
 }
 
 // ValidationResult represents the complete validation result
@@ -547,11 +544,8 @@ func ValidateWithDetails(path string, raw string) (*ValidationResult, error) {
 	if result.IsValid {
 		// Run the same compiler as startup, without allocating runtime stores.
 		if err := buildRuleset(rs, true); err != nil {
-			result.IsValid = false
-			result.Errors = append(result.Errors, ValidationError{
-				Line: extractLineFromXMLError(err.Error()), Message: err.Error(),
-				Detail: err.Error(), cause: err,
-			})
+			result.failure("compile", err)
+			result.finish(rawRuleset)
 		}
 	}
 	return result, nil
@@ -564,289 +558,72 @@ func parseAndValidate(rawRuleset []byte) (*Ruleset, *ValidationResult) {
 		Warnings: []ValidationWarning{},
 	}
 
-	// Parse XML using new ParseRuleset function
+	defer result.finish(rawRuleset)
 	ruleset, err := ParseRuleset(rawRuleset)
 	if err != nil {
-		// Extract line number from error if possible
-		lineNum := extractLineFromXMLError(err.Error())
-		result.IsValid = false
-		result.Errors = append(result.Errors, ValidationError{
-			Line:    lineNum,
-			Message: "XML parsing error",
-			Detail:  err.Error(),
-			cause:   fmt.Errorf("XML parsing error: %w", err),
-		})
+		result.failure("parse", err)
 		return nil, result
 	}
-
-	// Perform detailed validation
-	validateRulesetStructure(ruleset, string(rawRuleset), result)
-
+	validateRulesetStructure(ruleset, result)
 	return ruleset, result
 }
 
-// extractLineFromXMLError extracts line number from XML parsing error message
-func extractLineFromXMLError(errorMsg string) int {
-	// Try to extract line number from XML error messages
-	re := regexpgo.MustCompile(`line (\d+)`)
-	matches := re.FindStringSubmatch(errorMsg)
-	if len(matches) > 1 {
-		if lineNum, err := strconv.Atoi(matches[1]); err == nil {
-			return lineNum
+func validateRulesetStructure(rs *Ruleset, result *ValidationResult) {
+	ids := make(map[string]int)
+	for i := range rs.Rules {
+		rule := &rs.Rules[i]
+		id := strings.TrimSpace(rule.ID)
+		if line, exists := ids[id]; exists {
+			result.IsValid = false
+			result.Errors = append(result.Errors, ValidationError{source: rule.source, Message: "Duplicate rule ID: " + id, Detail: fmt.Sprintf("First declared on line %d", line)})
+		} else {
+			ids[id] = rule.source.line
 		}
-	}
-	return 1
-}
-
-// extractLineFromEnhancedError extracts line number from enhanced error message
-func extractLineFromEnhancedError(errorMsg string) int {
-	// Try to extract line number from enhanced error messages like "at line 18"
-	re := regexpgo.MustCompile(`at line (\d+)`)
-	matches := re.FindStringSubmatch(errorMsg)
-	if len(matches) > 1 {
-		if lineNum, err := strconv.Atoi(matches[1]); err == nil {
-			return lineNum
-		}
-	}
-
-	// Try to extract line number from XML syntax error messages like "on line 18:"
-	re2 := regexpgo.MustCompile(`on line (\d+):`)
-	matches2 := re2.FindStringSubmatch(errorMsg)
-	if len(matches2) > 1 {
-		if lineNum, err := strconv.Atoi(matches2[1]); err == nil {
-			return lineNum
-		}
-	}
-
-	// Try to extract line number from our local_cache error messages like "at line 18)"
-	re3 := regexpgo.MustCompile(`\(found .* at line (\d+)\)`)
-	matches3 := re3.FindStringSubmatch(errorMsg)
-	if len(matches3) > 1 {
-		if lineNum, err := strconv.Atoi(matches3[1]); err == nil {
-			return lineNum
-		}
-	}
-
-	return 1
-}
-
-// getLineNumber finds the line number of a pattern in XML content
-func getLineNumber(xmlContent, pattern string, occurrence int) int {
-	lines := strings.Split(xmlContent, "\n")
-	count := 0
-	for i, line := range lines {
-		if strings.Contains(line, pattern) {
-			if count == occurrence {
-				return i + 1
-			}
-			count++
-		}
-	}
-	return 1
-}
-
-// findElementInRule finds the line number of an element within a specific rule
-func findElementInRule(xmlContent, ruleID, pattern string, ruleIndex, elementIndex int) int {
-	lines := strings.Split(xmlContent, "\n")
-	var ruleStartLine, ruleEndLine int
-	if ruleID != "" {
-		for i, line := range lines {
-			if strings.Contains(line, "<rule") && strings.Contains(line, fmt.Sprintf(`id="%s"`, ruleID)) {
-				ruleStartLine = i + 1
-				break
-			}
-		}
-	}
-	// Valid XML can use single quotes or split the start tag across lines.
-	// Never index lines[-1] when the literal ID search misses.
-	if ruleStartLine == 0 {
-		ruleStartLine = getLineNumber(xmlContent, "<rule", ruleIndex)
-	}
-
-	// Find the end of current rule
-	for i := ruleStartLine; i < len(lines); i++ {
-		if strings.Contains(lines[i], "</rule>") {
-			ruleEndLine = i + 1
-			break
-		}
-	}
-	if ruleEndLine == 0 {
-		ruleEndLine = len(lines) // fallback to end of file
-	}
-
-	// Search for pattern within the rule boundaries
-	patternCount := 0
-	for i := ruleStartLine - 1; i < ruleEndLine; i++ {
-		if strings.Contains(lines[i], pattern) {
-			if patternCount == elementIndex {
-				return i + 1
-			}
-			patternCount++
-		}
-	}
-
-	return ruleStartLine
-}
-
-// findThresholdElementLine finds the exact line number of the threshold element
-func findThresholdElementLine(xmlContent, ruleID string, ruleIndex int) int {
-	return findElementInRule(xmlContent, ruleID, "<threshold", ruleIndex, 0)
-}
-
-// validateRulesetStructure performs detailed validation of ruleset structure
-func validateRulesetStructure(ruleset *Ruleset, xmlContent string, result *ValidationResult) {
-	// Validate root element type
-	if ruleset.Type != "" && ruleset.Type != "DETECTION" && ruleset.Type != "EXCLUDE" {
-		result.IsValid = false
-		result.Errors = append(result.Errors, ValidationError{
-			Line:    getLineNumber(xmlContent, "<root", 0),
-			Message: "Root type must be 'DETECTION' or 'EXCLUDE'",
-		})
-	}
-
-	// Check for duplicate rule IDs
-	ruleIDMap := make(map[string]int)
-	for i, rule := range ruleset.Rules {
-		if rule.ID != "" {
-			if prevIndex, exists := ruleIDMap[rule.ID]; exists {
-				result.IsValid = false
-				// Find the second occurrence of this rule ID
-				lines := strings.Split(xmlContent, "\n")
-				duplicateLine := 1
-				ruleCount := 0
-				for lineIndex, line := range lines {
-					if strings.Contains(line, "<rule") && strings.Contains(line, fmt.Sprintf(`id="%s"`, rule.ID)) {
-						ruleCount++
-						if ruleCount == 2 { // Second occurrence
-							duplicateLine = lineIndex + 1
-							break
-						}
-					}
+		for _, seq := range rule.SequenceMap {
+			for _, eventID := range seq.EventOrder {
+				event := seq.Events[eventID]
+				for j := range event.CheckNodes {
+					validateCheck(&event.CheckNodes[j], id, result)
 				}
-				result.Errors = append(result.Errors, ValidationError{
-					Line:    duplicateLine,
-					Message: fmt.Sprintf("Duplicate rule ID: %s", rule.ID),
-					Detail:  fmt.Sprintf("First occurrence at rule index %d", prevIndex),
-				})
-			} else {
-				ruleIDMap[rule.ID] = i
+				for j := range event.Checklists {
+					validateChecklist(&event.Checklists[j], id, result)
+				}
+				for j := range event.Thresholds {
+					validateThreshold(&event.Thresholds[j], id, result)
+				}
+				for j := range event.Appends {
+					validateAppend(&event.Appends[j], id, result)
+				}
 			}
 		}
-	}
-
-	// Validate each rule
-	for ruleIndex, rule := range ruleset.Rules {
-		validateRule(&rule, xmlContent, ruleIndex, result)
-	}
-}
-
-// validateRule validates a single rule
-func validateRule(rule *Rule, xmlContent string, ruleIndex int, result *ValidationResult) {
-	ruleID := rule.ID
-	var ruleLine int
-
-	if ruleID != "" && strings.TrimSpace(ruleID) != "" {
-		// Find rule line by ID - only match rule tags, not other elements
-		lines := strings.Split(xmlContent, "\n")
-		for i, line := range lines {
-			if strings.Contains(line, "<rule") && strings.Contains(line, fmt.Sprintf(`id="%s"`, ruleID)) {
-				ruleLine = i + 1
-				break
-			}
+		for _, node := range rule.CheckMap {
+			validateCheck(&node, id, result)
 		}
-		if ruleLine == 0 {
-			ruleLine = getLineNumber(xmlContent, "<rule", ruleIndex)
+		for _, cl := range rule.ChecklistMap {
+			validateChecklist(&cl, id, result)
 		}
-	} else {
-		ruleLine = getLineNumber(xmlContent, "<rule", ruleIndex)
-	}
-
-	// Check required attributes
-	if rule.ID == "" || strings.TrimSpace(rule.ID) == "" {
-		result.IsValid = false
-		result.Errors = append(result.Errors, ValidationError{
-			Line:    ruleLine,
-			Message: "Rule id cannot be empty",
-		})
-	}
-
-	// Check for duplicate elements within this rule
-	validateRuleDuplicateElements(xmlContent, ruleID, ruleIndex, result)
-
-	// CEP events use the same local checks and checklist scopes as the rule.
-	for _, seq := range rule.SequenceMap {
-		for _, id := range seq.EventOrder {
-			event := seq.Events[id]
-			for i := range event.CheckNodes {
-				validateCheck(&event.CheckNodes[i], xmlContent, ruleID, ruleIndex, i, result)
-			}
-			for i := range event.Checklists {
-				validateChecklist(&event.Checklists[i], xmlContent, ruleID, ruleIndex, result)
-			}
-			for i := range event.Appends {
-				validateAppend(&event.Appends[i], xmlContent, ruleID, ruleIndex, i, result)
-			}
+		for _, threshold := range rule.ThresholdMap {
+			validateThreshold(&threshold, id, result)
+		}
+		for _, iterator := range rule.IteratorMap {
+			validateIterator(&iterator, id, result)
+		}
+		for _, a := range rule.AppendsMap {
+			validateAppend(&a, id, result)
+		}
+		for _, m := range rule.ModifyMap {
+			validateModify(&m, id, result)
+		}
+		for _, p := range rule.PluginMap {
+			validatePlugin(&p, id, result)
 		}
 	}
-
-	// Validate standalone checks in CheckMap
-	checkCount := 0
-	for _, checkNode := range rule.CheckMap {
-		validateCheck(&checkNode, xmlContent, ruleID, ruleIndex, checkCount, result)
-		checkCount++
-	}
-
-	// Validate checklists in ChecklistMap
-	for _, checklist := range rule.ChecklistMap {
-		validateChecklist(&checklist, xmlContent, ruleID, ruleIndex, result)
-	}
-
-	// Validate thresholds in ThresholdMap
-	for _, threshold := range rule.ThresholdMap {
-		validateThreshold(&threshold, xmlContent, ruleID, ruleIndex, result)
-	}
-
-	// Validate iterators in IteratorMap
-	for _, iterator := range rule.IteratorMap {
-		validateIterator(&iterator, xmlContent, ruleID, ruleIndex, result)
-	}
-
-	// Validate appends in AppendsMap
-	appendCount := 0
-	for _, appendElem := range rule.AppendsMap {
-		validateAppend(&appendElem, xmlContent, ruleID, ruleIndex, appendCount, result)
-		appendCount++
-	}
-
-	// Validate plugins in PluginMap
-	pluginCount := 0
-	for _, plugin := range rule.PluginMap {
-		validatePlugin(&plugin, xmlContent, ruleID, ruleIndex, pluginCount, result)
-		pluginCount++
-	}
-
-	// Validate modifies in ModifyMap
-	modifyCount := 0
-	for _, modify := range rule.ModifyMap {
-		validateModify(&modify, xmlContent, ruleID, ruleIndex, modifyCount, result)
-		modifyCount++
-	}
-}
-
-// validateRuleDuplicateElements checks for duplicate elements within a rule
-// Since all elements now support multiple instances, this function is kept for future validation needs
-func validateRuleDuplicateElements(xmlContent, ruleID string, ruleIndex int, result *ValidationResult) {
-	// All elements (check, del, append, checklist, plugin, threshold) now support multiple instances
-	// No duplicate element validation is needed
-	// This function is kept for potential future validation requirements
 }
 
 // validateCheck applies the same field, type and plugin contract in every scope
-func validateCheck(checkNode *CheckNodes, xmlContent, ruleID string, ruleIndex, checkIndex int, result *ValidationResult) {
-	checkLine := checkNode.sourceLine
-	if checkLine == 0 {
-		checkLine = findElementInRule(xmlContent, ruleID, "<check", ruleIndex, checkIndex)
-	}
+func validateCheck(checkNode *CheckNodes, ruleID string, result *ValidationResult) {
+	defer result.scope(checkNode.source)()
+	checkLine := checkNode.source.line
 
 	// Check required attributes
 	if checkNode.Type == "" || strings.TrimSpace(checkNode.Type) == "" {
@@ -876,8 +653,8 @@ func validateCheck(checkNode *CheckNodes, xmlContent, ruleID string, ruleIndex, 
 			result.IsValid = false
 			result.Errors = append(result.Errors, ValidationError{
 				Line:    checkLine,
-				Message: "Check type must be one of: PLUGIN, END, START, NEND, NSTART, INCL, NI, NCS_END, NCS_START, NCS_NEND, NCS_NSTART, NCS_INCL, NCS_NI, MT, LT, REGEX, ISNULL, NOTNULL, EQU, NEQ, NCS_EQU, NCS_NEQ",
-				Detail:  fmt.Sprintf("Rule ID: %s, Current value: '%s'", ruleID, checkNode.Type),
+				Message: fmt.Sprintf("Unknown check type %q", checkNode.Type),
+				Detail:  "Supported types: " + strings.Join(validTypes, ", "),
 			})
 		}
 	}
@@ -909,6 +686,11 @@ func validateCheck(checkNode *CheckNodes, xmlContent, ruleID string, ruleIndex, 
 		}
 	}
 
+	if checkNode.Delimiter != "" && !strings.Contains(strings.TrimSpace(checkNode.Value), checkNode.Delimiter) {
+		result.IsValid = false
+		result.Errors = append(result.Errors, ValidationError{Message: fmt.Sprintf("check node value does not contain delimiter %q", checkNode.Delimiter), Detail: "Separate the values with this delimiter or remove both logic and delimiter for a single value."})
+	}
+
 	// Validate logic and delimiter combination
 	if checkNode.Logic != "" && checkNode.Delimiter == "" {
 		result.IsValid = false
@@ -929,126 +711,72 @@ func validateCheck(checkNode *CheckNodes, xmlContent, ruleID string, ruleIndex, 
 }
 
 // validateChecklist validates checklist elements
-func validateChecklist(checklist *Checklist, xmlContent, ruleID string, ruleIndex int, result *ValidationResult) {
+func validateChecklist(checklist *Checklist, ruleID string, result *ValidationResult) {
+	defer result.scope(checklist.source)()
 	if checklist.nodeCount() == 0 {
 		result.IsValid = false
 		result.Errors = append(result.Errors, ValidationError{
-			Line:    findElementInRule(xmlContent, ruleID, "<checklist", ruleIndex, 0),
+			Line:    checklist.source.line,
 			Message: "Checklist must have at least one check node or threshold node",
 			Detail:  fmt.Sprintf("Rule ID: %s", ruleID),
 		})
 		return
 	}
 
-	// Check for duplicate node IDs
-	nodeIDMap := make(map[string]int)
-	hasCondition := checklist.Condition != "" && strings.TrimSpace(checklist.Condition) != ""
-
-	// Validate check nodes
-	for nodeIndex, node := range checklist.CheckNodes {
-		validateCheck(&node, xmlContent, ruleID, ruleIndex, nodeIndex, result)
-		nodeLine := node.sourceLine
-		if nodeLine == 0 {
-			nodeLine = findElementInRule(xmlContent, ruleID, "<check", ruleIndex, nodeIndex)
-		}
-		// Check node ID if condition is present
-		if hasCondition {
-			if node.ID == "" || strings.TrimSpace(node.ID) == "" {
-				result.IsValid = false
-				result.Errors = append(result.Errors, ValidationError{
-					Line:    nodeLine,
-					Message: "Check node id cannot be empty when condition is used",
-					Detail:  fmt.Sprintf("Rule ID: %s", ruleID),
-				})
-			} else if prevIndex, exists := nodeIDMap[node.ID]; exists {
-				result.IsValid = false
-				result.Errors = append(result.Errors, ValidationError{
-					Line:    nodeLine,
-					Message: fmt.Sprintf("Duplicate node ID: %s", node.ID),
-					Detail:  fmt.Sprintf("Rule ID: %s, first occurrence at node index %d", ruleID, prevIndex),
-				})
-			} else {
-				nodeIDMap[node.ID] = nodeIndex
-			}
-		}
+	// Checks and thresholds are stored separately. Condition binding can
+	// also move an earlier declaration to the end of either list.
+	first := make(map[string]*xmlSource)
+	type duplicate struct {
+		id  string
+		src *xmlSource
 	}
-
-	// Validate threshold nodes
-	for thresholdIndex, threshold := range checklist.ThresholdNodes {
-		thresholdLine := findElementInRule(xmlContent, ruleID, "<threshold", ruleIndex, thresholdIndex)
-
-		// Validate threshold attributes
-		if threshold.group_by == "" || strings.TrimSpace(threshold.group_by) == "" {
-			result.IsValid = false
-			result.Errors = append(result.Errors, ValidationError{
-				Line:    thresholdLine,
-				Message: "Threshold group_by cannot be empty",
-				Detail:  fmt.Sprintf("Rule ID: %s", ruleID),
-			})
+	var duplicates []duplicate
+	register := func(id string, src *xmlSource) {
+		prev := first[id]
+		if prev == nil {
+			first[id] = src
+			return
 		}
-
-		if threshold.Range == "" || strings.TrimSpace(threshold.Range) == "" {
-			result.IsValid = false
-			result.Errors = append(result.Errors, ValidationError{
-				Line:    thresholdLine,
-				Message: "Threshold range cannot be empty",
-				Detail:  fmt.Sprintf("Rule ID: %s", ruleID),
-			})
+		if src.offset < prev.offset {
+			first[id], src = src, prev
 		}
-
-		if threshold.Value <= 0 {
-			result.IsValid = false
-			result.Errors = append(result.Errors, ValidationError{
-				Line:    thresholdLine,
-				Message: "Threshold value must be a positive integer (greater than 0)",
-				Detail:  fmt.Sprintf("Rule ID: %s, Current value: %d", ruleID, threshold.Value),
-			})
-		}
-
-		// Validate count_type
-		if threshold.CountType != "" && threshold.CountType != "SUM" && threshold.CountType != "CLASSIFY" {
-			result.IsValid = false
-			result.Errors = append(result.Errors, ValidationError{
-				Line:    thresholdLine,
-				Message: "Threshold count_type must be empty (default count mode), 'SUM', or 'CLASSIFY'",
-				Detail:  fmt.Sprintf("Rule ID: %s, Current value: '%s'", ruleID, threshold.CountType),
-			})
-		}
-
-		// Validate count_field for SUM and CLASSIFY types
-		if (threshold.CountType == "SUM" || threshold.CountType == "CLASSIFY") &&
-			(threshold.CountField == "" || strings.TrimSpace(threshold.CountField) == "") {
-			result.IsValid = false
-			result.Errors = append(result.Errors, ValidationError{
-				Line:    thresholdLine,
-				Message: "Threshold count_field cannot be empty when count_type is 'SUM' or 'CLASSIFY'",
-				Detail:  fmt.Sprintf("Rule ID: %s", ruleID),
-			})
-		}
-
-		// Check threshold ID for condition checking
-		if hasCondition {
-			thresholdID := threshold.ID
-			if thresholdID == "" {
-				thresholdID = fmt.Sprintf("threshold_%d", thresholdIndex)
-			}
-
-			if prevIndex, exists := nodeIDMap[thresholdID]; exists {
-				result.IsValid = false
-				result.Errors = append(result.Errors, ValidationError{
-					Line:    thresholdLine,
-					Message: fmt.Sprintf("Duplicate threshold ID: %s", thresholdID),
-					Detail:  fmt.Sprintf("Rule ID: %s, first occurrence at index %d", ruleID, prevIndex),
-				})
-			} else {
-				nodeIDMap[thresholdID] = thresholdIndex
-			}
-		}
+		duplicates = append(duplicates, duplicate{id, src})
 	}
-
-	if err := checklist.validateConditionReferences(); err != nil {
+	for _, node := range checklist.CheckNodes {
+		validateCheck(&node, ruleID, result)
+		if !checklist.ConditionFlag {
+			continue
+		}
+		if node.ID == "" {
+			result.IsValid = false
+			result.Errors = append(result.Errors, ValidationError{source: node.source, Message: "Check node id cannot be empty when condition is used"})
+			continue
+		}
+		register(node.ID, node.source)
+	}
+	for i, threshold := range checklist.ThresholdNodes {
+		validateThreshold(&threshold, ruleID, result)
+		if !checklist.ConditionFlag {
+			continue
+		}
+		id := threshold.ID
+		if id == "" {
+			id = fmt.Sprintf("threshold_%d", i)
+		}
+		register(id, threshold.source)
+	}
+	for _, dup := range duplicates {
 		result.IsValid = false
-		line := checklist.sourceLine
+		result.Errors = append(result.Errors, ValidationError{
+			source:  dup.src,
+			Message: fmt.Sprintf("Duplicate checklist ID %q", dup.id),
+			Detail:  fmt.Sprintf("first declared on line %d", first[dup.id].line),
+		})
+	}
+
+	for _, err := range checklist.referenceErrors() {
+		result.IsValid = false
+		line := checklist.source.line
 		cause := fmt.Errorf("%w (rule %q, line %d)", err, ruleID, line)
 		result.Errors = append(result.Errors, ValidationError{
 			Line:    line,
@@ -1060,14 +788,20 @@ func validateChecklist(checklist *Checklist, xmlContent, ruleID string, ruleInde
 }
 
 // validateThreshold validates threshold elements
-func validateThreshold(threshold *Threshold, xmlContent, ruleID string, ruleIndex int, result *ValidationResult) {
+func validateThreshold(threshold *Threshold, ruleID string, result *ValidationResult) {
+	defer result.scope(threshold.source)()
 	if threshold.group_by == "" && threshold.Range == "" && threshold.Value == 0 {
 		// No threshold defined, skip validation
 		return
 	}
 
-	// Find the actual threshold element line with improved accuracy
-	thresholdLine := findThresholdElementLine(xmlContent, ruleID, ruleIndex)
+	thresholdLine := threshold.source.line
+	if threshold.Range != "" {
+		if _, err := common.ParseDurationToSecondsInt(threshold.Range); err != nil {
+			result.IsValid = false
+			result.Errors = append(result.Errors, ValidationError{Message: fmt.Sprintf("Invalid threshold range %q: %v", threshold.Range, err)})
+		}
+	}
 
 	if threshold.group_by == "" || strings.TrimSpace(threshold.group_by) == "" {
 		result.IsValid = false
@@ -1128,8 +862,9 @@ func validateThreshold(threshold *Threshold, xmlContent, ruleID string, ruleInde
 		}
 	}
 }
-func validateIterator(iterator *Iterator, xmlContent, ruleID string, ruleIndex int, result *ValidationResult) {
-	iteratorLine := findElementInRule(xmlContent, ruleID, "<iterator", ruleIndex, 0)
+func validateIterator(iterator *Iterator, ruleID string, result *ValidationResult) {
+	defer result.scope(iterator.source)()
+	iteratorLine := iterator.source.line
 
 	// Validate required fields
 	if iterator.Type == "" || strings.TrimSpace(iterator.Type) == "" {
@@ -1187,80 +922,26 @@ func validateIterator(iterator *Iterator, xmlContent, ruleID string, ruleIndex i
 	}
 
 	// Validate check nodes within iterator
-	for i, checkNode := range iterator.CheckNodes {
-		validateCheck(&checkNode, xmlContent, ruleID, ruleIndex, i, result)
+	for _, checkNode := range iterator.CheckNodes {
+		validateCheck(&checkNode, ruleID, result)
 	}
 
 	// Validate threshold nodes within iterator
-	for i, threshold := range iterator.ThresholdNodes {
-		validateIteratorThreshold(&threshold, xmlContent, ruleID, ruleIndex, i, result)
+	for _, threshold := range iterator.ThresholdNodes {
+		validateThreshold(&threshold, ruleID, result)
 	}
 
 	// Validate checklists within iterator
 	for _, cl := range iterator.Checklists {
 		// Reuse checklist validation
-		validateChecklist(&cl, xmlContent, ruleID, ruleIndex, result)
-	}
-}
-
-// validateIteratorThreshold validates threshold nodes within an iterator
-func validateIteratorThreshold(threshold *Threshold, xmlContent, ruleID string, ruleIndex, thresholdIndex int, result *ValidationResult) {
-	// Find the line number for this specific threshold node within the iterator
-	thresholdLine := findElementInRule(xmlContent, ruleID, "<threshold", ruleIndex, thresholdIndex)
-
-	// Validate required fields for threshold
-	if threshold.group_by == "" || strings.TrimSpace(threshold.group_by) == "" {
-		result.IsValid = false
-		result.Errors = append(result.Errors, ValidationError{
-			Line:    thresholdLine,
-			Message: "Iterator threshold group_by cannot be empty",
-			Detail:  fmt.Sprintf("Rule ID: %s", ruleID),
-		})
-	}
-
-	if threshold.Range == "" || strings.TrimSpace(threshold.Range) == "" {
-		result.IsValid = false
-		result.Errors = append(result.Errors, ValidationError{
-			Line:    thresholdLine,
-			Message: "Iterator threshold range cannot be empty",
-			Detail:  fmt.Sprintf("Rule ID: %s", ruleID),
-		})
-	}
-
-	if threshold.Value <= 0 {
-		result.IsValid = false
-		result.Errors = append(result.Errors, ValidationError{
-			Line:    thresholdLine,
-			Message: "Iterator threshold value must be a positive integer (greater than 0)",
-			Detail:  fmt.Sprintf("Rule ID: %s, got: %d", ruleID, threshold.Value),
-		})
-	}
-
-	// Validate count_type if present
-	if threshold.CountType != "" && threshold.CountType != "SUM" && threshold.CountType != "CLASSIFY" {
-		result.IsValid = false
-		result.Errors = append(result.Errors, ValidationError{
-			Line:    thresholdLine,
-			Message: "Iterator threshold count_type must be empty (default count mode), 'SUM', or 'CLASSIFY'",
-			Detail:  fmt.Sprintf("Rule ID: %s, got: %s", ruleID, threshold.CountType),
-		})
-	}
-
-	// Validate count_field for SUM and CLASSIFY types
-	if (threshold.CountType == "SUM" || threshold.CountType == "CLASSIFY") &&
-		(threshold.CountField == "" || strings.TrimSpace(threshold.CountField) == "") {
-		result.IsValid = false
-		result.Errors = append(result.Errors, ValidationError{
-			Line:    thresholdLine,
-			Message: "Iterator threshold count_field cannot be empty when count_type is 'SUM' or 'CLASSIFY'",
-			Detail:  fmt.Sprintf("Rule ID: %s, count_type: %s", ruleID, threshold.CountType),
-		})
+		validateChecklist(&cl, ruleID, result)
 	}
 }
 
 // validateAppend validates append elements
-func validateAppend(appendElem *Append, xmlContent, ruleID string, ruleIndex, appendIndex int, result *ValidationResult) {
-	appendLine := findElementInRule(xmlContent, ruleID, "<append", ruleIndex, appendIndex)
+func validateAppend(appendElem *Append, ruleID string, result *ValidationResult) {
+	defer result.scope(appendElem.source)()
+	appendLine := appendElem.source.line
 
 	if appendElem.FieldName == "" || strings.TrimSpace(appendElem.FieldName) == "" {
 		result.IsValid = false
@@ -1341,8 +1022,9 @@ func validateAppend(appendElem *Append, xmlContent, ruleID string, ruleIndex, ap
 }
 
 // validateModify validates modify elements
-func validateModify(modifyElem *Modify, xmlContent, ruleID string, ruleIndex, modifyIndex int, result *ValidationResult) {
-	modifyLine := findElementInRule(xmlContent, ruleID, "<modify", ruleIndex, modifyIndex)
+func validateModify(modifyElem *Modify, ruleID string, result *ValidationResult) {
+	defer result.scope(modifyElem.source)()
+	modifyLine := modifyElem.source.line
 
 	mtype := strings.TrimSpace(modifyElem.Type)
 	if mtype != "" && mtype != "PLUGIN" {
@@ -1430,8 +1112,9 @@ func validateModify(modifyElem *Modify, xmlContent, ruleID string, ruleIndex, mo
 }
 
 // validatePlugin validates plugin elements
-func validatePlugin(pluginElem *Plugin, xmlContent, ruleID string, ruleIndex, pluginIndex int, result *ValidationResult) {
-	pluginLine := findElementInRule(xmlContent, ruleID, "<plugin", ruleIndex, pluginIndex)
+func validatePlugin(pluginElem *Plugin, ruleID string, result *ValidationResult) {
+	defer result.scope(pluginElem.source)()
+	pluginLine := pluginElem.source.line
 
 	value := strings.TrimSpace(pluginElem.Value)
 	if value == "" {
@@ -1604,7 +1287,7 @@ func validatePluginParameters(p *plugin.Plugin, args []*PluginArg, pluginCall st
 		return
 	}
 
-	pluginParams := p.Parameters
+	pluginParams := ruleParameters(p)
 	providedArgCount := len(args)
 	expectedParamCount := len(pluginParams)
 
@@ -1627,39 +1310,14 @@ func validatePluginParameters(p *plugin.Plugin, args []*PluginArg, pluginCall st
 		return
 	}
 
-	// Special handling for known pseudo-variadic plugins
-	if isPseudoVariadicPlugin(p.Name, pluginParams) {
-		// For plugins like isLocalIP that use variadic but only handle specific argument counts
-		expectedCount := getExpectedArgumentCount(p.Name)
-		if expectedCount > 0 && providedArgCount != expectedCount {
-			if providedArgCount > expectedCount {
-				result.Warnings = append(result.Warnings, ValidationWarning{
-					Line:    line,
-					Message: fmt.Sprintf("Plugin '%s' only uses the first %d argument(s), extra arguments will be ignored", p.Name, expectedCount),
-					Detail:  fmt.Sprintf("Rule ID: %s, Provided %d arguments but only %d will be used", ruleID, providedArgCount, expectedCount),
-				})
-			} else if providedArgCount < expectedCount {
-				result.IsValid = false
-				result.Errors = append(result.Errors, ValidationError{
-					Line:    line,
-					Message: fmt.Sprintf("Plugin '%s' expects exactly %d argument(s)", p.Name, expectedCount),
-					Detail:  fmt.Sprintf("Rule ID: %s, Expected %d arguments, got %d", ruleID, expectedCount, providedArgCount),
-				})
-				return
-			}
-		}
-	} else {
-		// Check if too many arguments provided (for non-variadic functions)
-		isVariadic := expectedParamCount > 0 && strings.HasPrefix(pluginParams[expectedParamCount-1].Type, "...")
-		if !isVariadic && providedArgCount > expectedParamCount {
-			result.IsValid = false
-			result.Errors = append(result.Errors, ValidationError{
-				Line:    line,
-				Message: fmt.Sprintf("Too many arguments for plugin '%s'", p.Name),
-				Detail:  fmt.Sprintf("Rule ID: %s, Expected %d arguments, got %d. Expected parameters: %s", ruleID, expectedParamCount, providedArgCount, formatExpectedParameters(pluginParams)),
-			})
-			return
-		}
+	isVariadic := strings.HasPrefix(pluginParams[expectedParamCount-1].Type, "...")
+	if !isVariadic && providedArgCount > expectedParamCount {
+		result.IsValid = false
+		result.Errors = append(result.Errors, ValidationError{
+			Line: line, Message: fmt.Sprintf("Too many arguments for plugin '%s'", p.Name),
+			Detail: fmt.Sprintf("Expected %d arguments, got %d. Expected parameters: %s", expectedParamCount, providedArgCount, formatExpectedParameters(pluginParams)),
+		})
+		return
 	}
 
 	// Validate each argument type
@@ -1677,12 +1335,15 @@ func validatePluginParameters(p *plugin.Plugin, args []*PluginArg, pluginCall st
 			expectedType = strings.TrimPrefix(expectedType, "...")
 		}
 
-		// Basic type validation
+		// Local timestamp arguments accept integer literals and integral JSON numbers.
+		if p.Type == plugin.LOCAL_PLUGIN && expectedType == "int64" {
+			expectedType = "whole seconds"
+		}
 		if !isArgumentTypeCompatible(arg, expectedType) {
 			result.IsValid = false
 			result.Errors = append(result.Errors, ValidationError{
 				Line:    line,
-				Message: fmt.Sprintf("Type mismatch for parameter '%s' of plugin '%s'", param.Name, p.Name),
+				Message: fmt.Sprintf("Type mismatch for parameter '%s' of plugin '%s' (argument %d)", param.Name, p.Name, i+1),
 				Detail:  fmt.Sprintf("Rule ID: %s, Expected type: %s, but argument appears to be: %s", ruleID, expectedType, getArgumentTypeDescription(arg)),
 			})
 		}
@@ -1705,28 +1366,54 @@ func validatePluginParameters(p *plugin.Plugin, args []*PluginArg, pluginCall st
 	}
 }
 
-// isPseudoVariadicPlugin checks if a plugin is pseudo-variadic (uses variadic syntax but only handles specific argument counts)
-func isPseudoVariadicPlugin(pluginName string, params []plugin.PluginParameter) bool {
-	// Check if the plugin has exactly one variadic parameter
-	if len(params) == 1 && strings.HasPrefix(params[0].Type, "...") {
-		// Known pseudo-variadic plugins
-		pseudoVariadicPlugins := map[string]bool{
-			"isLocalIP": true,
-			// Add other pseudo-variadic plugins here as needed
+// Eval(...interface{}) hides positional constraints on built-ins. Use these
+// contracts only for XML calls, leaving the Agent tool schema unchanged.
+func ruleParameters(p *plugin.Plugin) []plugin.PluginParameter {
+	if p.Type != plugin.LOCAL_PLUGIN || len(p.Parameters) != 1 || !strings.HasPrefix(p.Parameters[0].Type, "...") {
+		return p.Parameters
+	}
+	stringsOnly := func(names ...string) []plugin.PluginParameter {
+		params := make([]plugin.PluginParameter, len(names))
+		for i, name := range names {
+			params[i] = plugin.PluginParameter{Name: name, Type: "string", Required: true}
 		}
-		return pseudoVariadicPlugins[pluginName]
+		return params
 	}
-	return false
-}
-
-// getExpectedArgumentCount returns the expected argument count for known pseudo-variadic plugins
-func getExpectedArgumentCount(pluginName string) int {
-	switch pluginName {
-	case "isLocalIP":
-		return 1 // isLocalIP only processes exactly 1 argument
-	default:
-		return 0 // Unknown plugin, no specific requirement
+	switch p.Name {
+	case "isPrivateIP":
+		return stringsOnly("ip")
+	case "cidrMatch":
+		return stringsOnly("ip", "cidr")
+	case "geoMatch":
+		return stringsOnly("ip", "countryISO")
+	case "hashMD5", "hashSHA1", "hashSHA256", "parseJSON", "parseUA", "parseURI", "extractDomain", "extractSubdomain", "extractTLD":
+		return stringsOnly("input")
+	case "replace":
+		return stringsOnly("input", "old", "new")
+	case "regexExtract":
+		return stringsOnly("input", "pattern")
+	case "regexReplace":
+		return stringsOnly("input", "pattern", "replacement")
+	case "addRule":
+		return []plugin.PluginParameter{{Name: "rulesetId", Type: "string", Required: true}, {Name: "ruleContent", Type: "string", Required: true}, {Name: "autoApply", Type: "bool"}}
+	case "getConfig":
+		return []plugin.PluginParameter{{Name: "componentType", Type: "string", Required: true}, {Name: "options", Type: "...interface{}"}}
+	case "llmCall":
+		return []plugin.PluginParameter{{Name: "systemPrompt", Type: "string", Required: true}, {Name: "options", Type: "...interface{}"}}
+	case "tsToDate", "dayOfWeek", "hourOfDay":
+		return []plugin.PluginParameter{{Name: "timestamp", Type: "int64", Required: p.Name == "tsToDate"}}
+	case "suppress", "suppressOnce":
+		first, second := "window", "key"
+		if p.Name == "suppressOnce" {
+			first, second = second, first
+		}
+		return []plugin.PluginParameter{{Name: first, Type: "interface{}", Required: true}, {Name: second, Type: "interface{}", Required: true}, {Name: "extra", Type: "...interface{}"}}
+	case "threatBook":
+		return []plugin.PluginParameter{{Name: "query", Type: "string", Required: true}, {Name: "type", Type: "string", Required: true}, {Name: "apiKey", Type: "string"}}
+	case "virusTotal", "shodan":
+		return []plugin.PluginParameter{{Name: "query", Type: "string", Required: true}, {Name: "apiKey", Type: "string"}}
 	}
+	return p.Parameters
 }
 
 // isArgumentTypeCompatible checks if an argument is compatible with the expected type
@@ -1747,6 +1434,9 @@ func isArgumentTypeCompatible(arg *PluginArg, expectedType string) bool {
 
 	// Check literal value types (Type == 0)
 	switch expectedType {
+	case "whole seconds":
+		_, ok := timeutil.IntegerSeconds(arg.Value)
+		return ok
 	case "string":
 		_, ok := arg.Value.(string)
 		return ok
@@ -1838,10 +1528,7 @@ func (v *ValidationResult) firstError() error {
 	if len(v.Errors) == 0 {
 		return nil
 	}
-	if first := v.Errors[0]; first.cause != nil {
-		return first.cause
-	}
-	return errors.New(v.Errors[0].Message)
+	return v.Errors[0]
 }
 
 func Verify(path string, raw string) error {
@@ -1849,7 +1536,14 @@ func Verify(path string, raw string) error {
 	if err != nil {
 		return err
 	}
-	return result.firstError()
+	if len(result.Errors) < 2 {
+		return result.firstError()
+	}
+	issues := make([]error, len(result.Errors))
+	for i := range result.Errors {
+		issues[i] = result.Errors[i]
+	}
+	return errors.Join(issues...)
 }
 
 // NewInvalidRuleset preserves rejected configuration for display and repair.
@@ -1892,7 +1586,9 @@ func newRuleset(path, raw, id, pns string, testing bool) (*Ruleset, error) {
 	err = RulesetBuild(ruleset)
 	if err != nil {
 		ruleset.cleanup()
-		return nil, fmt.Errorf("ruleset build error: %s %w", id, err)
+		validation.failure("compile", err)
+		validation.finish(rawRuleset)
+		return nil, fmt.Errorf("ruleset build error: %s %w", id, validation.firstError())
 	}
 
 	ruleset.Path = path
@@ -2064,7 +1760,7 @@ func ParseFunctionCall(input string) (string, []*PluginArg, error) {
 
 	args, err := parseArgs(argStr)
 	if err != nil {
-		return "", nil, fmt.Errorf("failed to parse function arguments: %w", err)
+		return "", nil, fmt.Errorf("plugin %q: %w", funcName, err)
 	}
 
 	return funcName, args, nil
@@ -2103,7 +1799,10 @@ func parseArgs(s string) ([]*PluginArg, error) {
 		}
 		val, err := parseValue(token)
 		if err != nil {
-			return err
+			if strings.HasPrefix(token, FromRawSymbol) {
+				return fmt.Errorf("argument %d: use a bare field path instead of the _$ prefix (except _$ORIDATA)", len(args)+1)
+			}
+			return fmt.Errorf("argument %d: %w", len(args)+1, err)
 		}
 		args = append(args, val)
 		current.Reset()
@@ -2131,11 +1830,11 @@ func parseArgs(s string) ([]*PluginArg, error) {
 			}
 		case closed:
 			if !unicode.IsSpace(ch) {
-				return nil, errors.New("expected comma after quoted argument")
+				return nil, fmt.Errorf("argument %d: expected comma after quoted argument", len(args)+1)
 			}
 		case ch == '"' || ch == '\'':
 			if strings.TrimSpace(current.String()) != "" {
-				return nil, errors.New("unexpected quote in argument")
+				return nil, fmt.Errorf("argument %d: unexpected quote in argument", len(args)+1)
 			}
 			quote = ch
 			current.WriteRune(ch)
@@ -2144,7 +1843,7 @@ func parseArgs(s string) ([]*PluginArg, error) {
 		}
 	}
 	if quote != 0 {
-		return nil, errors.New("unterminated string in arguments")
+		return nil, fmt.Errorf("argument %d: unterminated string in arguments", len(args)+1)
 	}
 	if err := flush(); err != nil {
 		return nil, err
@@ -2210,7 +1909,9 @@ func RulesetBuild(ruleset *Ruleset) error {
 	return buildRuleset(ruleset, false)
 }
 
-func buildRuleset(ruleset *Ruleset, verifyOnly bool) error {
+func buildRuleset(ruleset *Ruleset, verifyOnly bool) (buildErr error) {
+	var src *xmlSource
+	defer func() { buildErr = atSource(src, buildErr) }()
 	var err error
 	// Verification compiles every operation but needs no counters or state.
 	createLocalCache := verifyOnly
@@ -2226,6 +1927,7 @@ func buildRuleset(ruleset *Ruleset, verifyOnly bool) error {
 
 	for i := range ruleset.Rules {
 		rule := &ruleset.Rules[i]
+		src = rule.source
 
 		// Validate required fields for rule
 		if strings.TrimSpace(rule.ID) == "" {
@@ -2252,6 +1954,7 @@ func buildRuleset(ruleset *Ruleset, verifyOnly bool) error {
 
 		// Process checklists in ChecklistMap
 		for id, checklist := range rule.ChecklistMap {
+			src = checklist.source
 			// Validate that checklist has at least one check node or threshold node
 			if checklist.nodeCount() == 0 {
 				return errors.New("checklist must have at least one check node or threshold node: " + rule.ID)
@@ -2327,6 +2030,7 @@ func buildRuleset(ruleset *Ruleset, verifyOnly bool) error {
 
 		// Process standalone check nodes in CheckMap
 		for id, checkNode := range rule.CheckMap {
+			src = checkNode.source
 			err := processCheckNode(&checkNode, nil, rule.ID)
 			if err != nil {
 				return err
@@ -2337,6 +2041,7 @@ func buildRuleset(ruleset *Ruleset, verifyOnly bool) error {
 
 		// Process appends in AppendsMap
 		for id, appendNode := range rule.AppendsMap {
+			src = appendNode.source
 			appendType := strings.TrimSpace(appendNode.Type)
 			appendValue := strings.TrimSpace(appendNode.Value)
 
@@ -2372,6 +2077,7 @@ func buildRuleset(ruleset *Ruleset, verifyOnly bool) error {
 
 		// Process plugins in PluginMap
 		for id, pluginNode := range rule.PluginMap {
+			src = pluginNode.source
 			value := strings.TrimSpace(pluginNode.Value)
 
 			if value == "" {
@@ -2400,6 +2106,7 @@ func buildRuleset(ruleset *Ruleset, verifyOnly bool) error {
 
 		// Process modifies in ModifyMap
 		for id, modifyNode := range rule.ModifyMap {
+			src = modifyNode.source
 			mtype := strings.TrimSpace(modifyNode.Type)
 			if !(mtype == "" || mtype == "PLUGIN") {
 				return errors.New("modify type must be empty or 'PLUGIN': " + rule.ID)
@@ -2442,6 +2149,7 @@ func buildRuleset(ruleset *Ruleset, verifyOnly bool) error {
 
 		// Process thresholds in ThresholdMap
 		for id, threshold := range rule.ThresholdMap {
+			src = threshold.source
 			if threshold.group_by == "" && threshold.Range == "" && threshold.Value == 0 {
 				// No threshold configured, skip
 				continue
@@ -2503,6 +2211,7 @@ func buildRuleset(ruleset *Ruleset, verifyOnly bool) error {
 
 		// Process iterators in IteratorMap
 		for id, iterator := range rule.IteratorMap {
+			src = iterator.source
 			// Parse iterator field path
 			if iterator.Field != "" {
 				iterator.FieldList = common.StringToList(strings.TrimSpace(iterator.Field))
@@ -2570,6 +2279,7 @@ func buildRuleset(ruleset *Ruleset, verifyOnly bool) error {
 
 		// Process checklists within iterator
 		for id, iterator := range rule.IteratorMap {
+			src = iterator.source
 			for j := range iterator.Checklists {
 				cl := &iterator.Checklists[j]
 				if err := cl.prepareCondition(); err != nil {
@@ -2627,8 +2337,10 @@ func buildRuleset(ruleset *Ruleset, verifyOnly bool) error {
 		// Process del operations in DelMap (no additional processing needed as DelMap already contains parsed field paths)
 
 		// Process sequences in SequenceMap
-		for id, seq := range rule.SequenceMap {
+		for _, id := range slices.Sorted(maps.Keys(rule.SequenceMap)) {
+			seq := rule.SequenceMap[id]
 			// Parse the condition expression
+			src = seq.conditionSource
 			cepCondition, err := ParseCEPCondition(seq.ConditionExpr)
 			if err != nil {
 				return fmt.Errorf("sequence condition parse error in rule '%s': %w", rule.ID, err)
@@ -2636,9 +2348,10 @@ func buildRuleset(ruleset *Ruleset, verifyOnly bool) error {
 			seq.Condition = cepCondition
 
 			// Parse the 'within' duration
+			src = seq.source
 			withinSec, err := common.ParseDurationToSecondsInt(seq.Within)
 			if err != nil {
-				return fmt.Errorf("sequence 'within' parse error in rule '%s': %w", rule.ID, err)
+				return fmt.Errorf("sequence 'within' %q parse error in rule '%s': %w", seq.Within, rule.ID, err)
 			}
 			seq.WithinSec = withinSec
 			seq.WithinMs = int64(withinSec) * 1000
@@ -2669,23 +2382,25 @@ func buildRuleset(ruleset *Ruleset, verifyOnly bool) error {
 			}
 
 			// Validate: all event IDs in condition must have a corresponding <event> definition
-			for eventID := range cepCondition.AllEvents {
+			src = seq.conditionSource
+			for _, eventID := range slices.Sorted(maps.Keys(cepCondition.AllEvents)) {
 				if _, exists := seq.Events[eventID]; !exists {
 					return fmt.Errorf("sequence condition references undefined event '%s' in rule '%s'", eventID, rule.ID)
 				}
 			}
 			// Validate: all <event> definitions must be referenced in the condition
-			for eventID := range seq.Events {
+			for _, eventID := range seq.EventOrder {
+				src = seq.Events[eventID].source
 				if !cepCondition.AllEvents[eventID] {
 					return fmt.Errorf("event '%s' is defined but not referenced in sequence condition in rule '%s'", eventID, rule.ID)
 				}
 			}
 
 			// Process each event definition
-			hasNoGroupBy := false
 			groupByFieldCount := -1
 			for _, eventID := range seq.EventOrder {
 				eventDef := seq.Events[eventID]
+				src = eventDef.source
 
 				// Parse per-event group_by
 				if eventDef.GroupBy != "" {
@@ -2710,17 +2425,14 @@ func buildRuleset(ruleset *Ruleset, verifyOnly bool) error {
 					effectiveGroupBy = eventDef.GroupByList
 				}
 				if len(effectiveGroupBy) == 0 {
-					hasNoGroupBy = true
-				} else {
-					// Validate field count consistency across events.
-					// Note: field names may differ across events (e.g., "src_ip" vs "client_ip")
-					// as long as they represent the same logical correlation entity.
-					if groupByFieldCount == -1 {
-						groupByFieldCount = len(effectiveGroupBy)
-					} else if len(effectiveGroupBy) != groupByFieldCount {
-						return fmt.Errorf("inconsistent group_by field count across events in sequence in rule '%s': expected %d, got %d for event '%s'",
-							rule.ID, groupByFieldCount, len(effectiveGroupBy), eventID)
-					}
+					return fmt.Errorf("sequence group_by is required: missing on event %q in rule %q. Set group_by on <sequence> or on every <event>", eventID, rule.ID)
+				}
+				// Fields may have different names, but must correspond by position.
+				if groupByFieldCount == -1 {
+					groupByFieldCount = len(effectiveGroupBy)
+				} else if len(effectiveGroupBy) != groupByFieldCount {
+					return fmt.Errorf("inconsistent group_by field count across events in sequence in rule '%s': expected %d, got %d for event '%s'",
+						rule.ID, groupByFieldCount, len(effectiveGroupBy), eventID)
 				}
 
 				// Process check nodes in the event
@@ -2821,11 +2533,7 @@ func buildRuleset(ruleset *Ruleset, verifyOnly bool) error {
 				}
 			}
 
-			// Validate: group_by is required — must be set on <sequence> or on every <event>
-			if len(seq.GroupByList) == 0 && hasNoGroupBy {
-				return fmt.Errorf("sequence group_by is required: set group_by on <sequence> or on every <event> in rule '%s'", rule.ID)
-			}
-
+			src = seq.source
 			// Check if this sequence has absence stages (for absence scanner)
 			if cepCondition.HasAbsenceStages() {
 				ruleset.hasAbsenceSequences = true
@@ -2852,7 +2560,9 @@ func buildRuleset(ruleset *Ruleset, verifyOnly bool) error {
 	hasSequences := false
 	seqUseLocal := -1 // -1=unset, 0=false, 1=true
 	for _, rule := range ruleset.Rules {
-		for _, seq := range rule.SequenceMap {
+		for _, id := range slices.Sorted(maps.Keys(rule.SequenceMap)) {
+			seq := rule.SequenceMap[id]
+			src = seq.source
 			hasSequences = true
 			localVal := 0
 			if seq.LocalCache {
@@ -3115,20 +2825,26 @@ func (cl *Checklist) conditionIDs() (map[string]bool, error) {
 	return ids, nil
 }
 
-func (cl *Checklist) validateConditionReferences() error {
+func (cl *Checklist) referenceErrors() []error {
 	if !cl.ConditionFlag {
 		return nil
 	}
 	ids, err := cl.conditionIDs()
 	if err != nil {
-		return err
+		return []error{err}
 	}
+	var missing []error
 	for _, token := range cl.ConditionAST.Tokens {
 		if token.Type == Literal && !ids[token.Data] {
-			return fmt.Errorf("%w %q", ErrUnknownConditionReference, token.Data)
+			missing = append(missing, fmt.Errorf("%w %q", ErrUnknownConditionReference, token.Data))
+			ids[token.Data] = true
 		}
 	}
-	return nil
+	return missing
+}
+
+func (cl *Checklist) validateConditionReferences() error {
+	return errors.Join(cl.referenceErrors()...)
 }
 
 func (cl *Checklist) prepareCondition() error {
@@ -3144,7 +2860,8 @@ func (cl *Checklist) prepareCondition() error {
 }
 
 // processCheckNode handles the common logic for processing check nodes
-func processCheckNode(node *CheckNodes, checklist *Checklist, ruleID string) error {
+func processCheckNode(node *CheckNodes, checklist *Checklist, ruleID string) (errOut error) {
+	defer func() { errOut = atSource(node.source, errOut) }()
 	node.FieldList = common.StringToList(strings.TrimSpace(node.Field))
 
 	if checklist != nil && checklist.ConditionFlag {

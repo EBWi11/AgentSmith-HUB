@@ -82,6 +82,14 @@ func TestSequenceNestedThresholdCountsOnce(t *testing.T) {
 			}
 			t.Cleanup(rs.cleanup)
 			for i, kind := range []string{"a", "b", "b"} {
+				// Checking a draft between events must preserve both the active
+				// sequence and its nested threshold counter.
+				if i > 0 {
+					verifyEngineFixture(t, raw)
+					if err := Verify("", strings.Replace(raw, "a -> b", "a -> missing", 1)); err == nil {
+						t.Fatal("Verify accepted an undefined event")
+					}
+				}
 				got := len(rs.EngineCheck(map[string]any{"user": "alice", "kind": kind}))
 				if got != []int{0, 0, 1}[i] {
 					t.Errorf("group=%q cond=%q step %d: hits=%d", group, cond, i, got)

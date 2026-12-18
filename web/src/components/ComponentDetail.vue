@@ -3,11 +3,13 @@
   <div v-else-if="error" class="flex items-center justify-center h-full text-red-400 text-lg">{{ error }}</div>
   
   <!-- Create Mode -->
-  <div v-else-if="props.item && props.item.isNew" class="h-full flex flex-col">
+  <div v-else-if="props.item && props.item.isNew" class="h-full flex flex-col relative">
+    <ValidationPanel :result="validationResult" :open="showValidationPanel"
+      @dismiss="dismissValidationPanel" @show="showValidationPanel = true" @locate="locateIssue" />
     <!-- Special layout for projects: Split view with live preview -->
     <div v-if="isProject" class="project-split">
       <div class="project-pane">
-        <MonacoEditor v-model:value="editorValue" :language="props.item.type === 'rulesets' ? 'xml' : (props.item.type === 'plugins' ? 'go' : 'yaml')" :read-only="false" :error-lines="errorLines" class="h-full" @save="saveNew" @line-change="handleLineChange" @test="handleTestShortcut" :component-id="props.item?.id" :component-type="props.item?.type" />
+        <MonacoEditor ref="sourceEditor" v-model:value="editorValue" :language="props.item.type === 'rulesets' ? 'xml' : (props.item.type === 'plugins' ? 'go' : 'yaml')" :read-only="false" :error-lines="errorLines" class="h-full" @save="saveNew" @line-change="handleLineChange" @test="handleTestShortcut" :component-id="props.item?.id" :component-type="props.item?.type" />
       </div>
       <div class="project-pane project-preview">
         <div class="p-3 bg-gray-50 border-b border-gray-200">
@@ -23,7 +25,7 @@
       </div>
     </div>
     <!-- Default full-screen editor for other component types -->
-          <MonacoEditor v-else v-model:value="editorValue" :language="props.item.type === 'rulesets' ? 'xml' : (props.item.type === 'plugins' ? 'go' : 'yaml')" :read-only="false" :error-lines="errorLines" class="flex-1" @save="saveNew" @line-change="handleLineChange" :component-id="props.item?.id" :component-type="props.item?.type" />
+          <MonacoEditor ref="sourceEditor" v-else v-model:value="editorValue" :language="props.item.type === 'rulesets' ? 'xml' : (props.item.type === 'plugins' ? 'go' : 'yaml')" :read-only="false" :error-lines="errorLines" class="flex-1" @save="saveNew" @line-change="handleLineChange" :component-id="props.item?.id" :component-type="props.item?.type" />
     <div v-if="realtimeValidationWarning" class="mx-4 mb-3 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
       {{ realtimeValidationWarning }}
     </div>
@@ -175,69 +177,13 @@
 
   <!-- Edit Mode -->
   <div v-else-if="props.item && props.item.isEdit && detail" class="h-full flex flex-col relative">
+    <ValidationPanel :result="validationResult" :open="showValidationPanel"
+      @dismiss="dismissValidationPanel" @show="showValidationPanel = true" @locate="locateIssue" />
     <div v-if="realtimeValidationWarning" class="mx-4 mt-4 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
       {{ realtimeValidationWarning }}
     </div>
 
-    <!-- Floating Validation Status (for Rulesets, Projects, Plugins, Outputs, and Inputs) -->
-    <div v-if="(isRuleset || isProject || isPlugin || isOutput || isInput || isAgent || isSkill) && (validationResult.errors.length > 0 || validationResult.warnings.length > 0) && showValidationPanel" 
-         class="absolute top-4 right-4 z-50 max-w-lg bg-white/95 border border-gray-200/60 rounded-xl shadow-2xl backdrop-blur-md">
-      <!-- Validation Errors -->
-      <div v-if="validationResult.errors.length > 0" class="validation-errors p-4 bg-red-50/60 border-l-4 border-red-400/70 text-red-800 rounded-t-xl backdrop-blur-sm">
-        <div class="flex justify-between items-start mb-3">
-          <h3 class="font-semibold text-sm text-red-900">{{ isPlugin ? 'Compilation' : (isOutput ? 'Output Validation' : (isInput ? 'Input Validation' : (isProject ? 'Project Validation' : 'Validation'))) }} Errors</h3>
-          <button @click="dismissValidationPanel()" class="text-red-400 hover:text-red-600 ml-2 transition-colors duration-150">
-            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path>
-            </svg>
-          </button>
-        </div>
-        <ul class="text-xs space-y-2">
-          <li v-for="(error, index) in validationResult.errors" :key="index" class="flex flex-col">
-            <span class="font-medium text-red-900">Line {{ error.line }}:</span> 
-            <span class="text-red-700 ml-1 break-words leading-relaxed">{{ error.message }}</span>
-            <span v-if="error.detail" class="text-red-600 text-xs mt-1 ml-4 italic opacity-80 break-words">{{ error.detail }}</span>
-          </li>
-        </ul>
-      </div>
-
-      <!-- Validation Warnings -->
-      <div v-if="validationResult.warnings.length > 0" 
-           class="validation-warnings p-4 bg-amber-50/60 border-l-4 border-amber-400/70 text-amber-800 backdrop-blur-sm"
-           :class="{ 'rounded-t-xl': validationResult.errors.length === 0, 'rounded-b-xl': true }">
-        <div v-if="validationResult.errors.length === 0" class="flex justify-between items-start mb-3">
-          <h3 class="font-semibold text-sm text-amber-900">{{ isPlugin ? 'Compilation' : (isOutput ? 'Output Validation' : (isInput ? 'Input Validation' : (isProject ? 'Project Validation' : 'Validation'))) }} Warnings</h3>
-          <button @click="dismissValidationPanel()" class="text-amber-400 hover:text-amber-600 ml-2 transition-colors duration-150">
-            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path>
-            </svg>
-          </button>
-        </div>
-        <h3 v-else class="font-semibold text-sm mb-3 text-amber-900">{{ isPlugin ? 'Compilation' : (isOutput ? 'Output Validation' : (isInput ? 'Input Validation' : (isProject ? 'Project Validation' : 'Validation'))) }} Warnings</h3>
-        <ul class="text-xs space-y-2">
-          <li v-for="(warning, index) in validationResult.warnings" :key="index" class="flex flex-col">
-            <span class="font-medium text-amber-900">Line {{ warning.line }}:</span> 
-            <span class="text-amber-700 ml-1 break-words leading-relaxed">{{ warning.message }}</span>
-            <span v-if="warning.detail" class="text-amber-600 text-xs mt-1 ml-4 italic opacity-80 break-words">{{ warning.detail }}</span>
-          </li>
-        </ul>
-      </div>
-    </div>
-
-    <!-- Validation Status Indicator -->
-    <div v-if="(isRuleset || isProject || isPlugin || isOutput || isInput || isAgent || isSkill) && (validationResult.errors.length > 0 || validationResult.warnings.length > 0) && !showValidationPanel"
-         class="absolute top-4 right-4 z-50">
-      <button @click="showValidationPanel = true" 
-              class="flex items-center space-x-1 px-2 py-1 rounded-full text-white text-xs shadow-lg transition-all hover:scale-105"
-              :class="validationResult.errors.length > 0 ? 'bg-gradient-to-r from-red-500 to-red-600 hover:from-red-600 hover:to-red-700' : 'bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600'">
-        <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
-        </svg>
-        <span>{{ validationResult.errors.length > 0 ? `${validationResult.errors.length} Error${validationResult.errors.length > 1 ? 's' : ''}` : `${validationResult.warnings.length} Warning${validationResult.warnings.length > 1 ? 's' : ''}` }}</span>
-      </button>
-    </div>
-    
-         <!-- Special layout for projects: Split view with live preview -->
+    <!-- Special layout for projects: Split view with live preview -->
      <div v-if="isProject" class="h-full flex flex-col">
        <!-- Unified header for project edit mode -->
        <div class="workspace-toolbar component-toolbar">
@@ -261,7 +207,7 @@
        
        <div class="project-split">
          <div class="project-pane">
-           <MonacoEditor v-model:value="editorValue" :language="props.item.type === 'rulesets' ? 'xml' : (props.item.type === 'plugins' ? 'go' : 'yaml')" :read-only="false" :error-lines="errorLines" class="h-full" @save="saveEdit" @line-change="handleLineChange" @test="handleTestShortcut" :component-id="props.item?.id" :component-type="props.item?.type" />
+           <MonacoEditor ref="sourceEditor" v-model:value="editorValue" :language="props.item.type === 'rulesets' ? 'xml' : (props.item.type === 'plugins' ? 'go' : 'yaml')" :read-only="false" :error-lines="errorLines" class="h-full" @save="saveEdit" @line-change="handleLineChange" @test="handleTestShortcut" :component-id="props.item?.id" :component-type="props.item?.type" />
          </div>
          <div class="project-pane project-preview">
           <div class="p-3 bg-gray-50 border-b border-gray-200">
@@ -304,7 +250,7 @@
         </div>
       </div>
       
-      <MonacoEditor v-model:value="editorValue" :language="props.item.type === 'rulesets' ? 'xml' : (props.item.type === 'plugins' ? 'go' : 'yaml')" :read-only="false" :error-lines="errorLines" class="flex-1" @save="saveEdit" @line-change="handleLineChange" @test="handleTestShortcut" :component-id="props.item?.id" :component-type="props.item?.type" />
+      <MonacoEditor ref="sourceEditor" v-model:value="editorValue" :language="props.item.type === 'rulesets' ? 'xml' : (props.item.type === 'plugins' ? 'go' : 'yaml')" :read-only="false" :error-lines="errorLines" class="flex-1" @save="saveEdit" @line-change="handleLineChange" @test="handleTestShortcut" :component-id="props.item?.id" :component-type="props.item?.type" />
     </div>
     <div class="flex justify-end mt-3 px-3 space-x-1.5 border-t pt-3 pb-2 button-group-container">
       <!-- Cancel Button -->
@@ -493,7 +439,9 @@
   </div>
 
   <!-- Special layout for projects -->
-  <div v-else-if="props.item && props.item.type === 'projects' && detail && typeof detail.raw === 'string'" class="h-full flex flex-col">
+  <div v-else-if="props.item && props.item.type === 'projects' && detail && typeof detail.raw === 'string'" class="h-full flex flex-col relative">
+    <ValidationPanel :result="validationResult" :open="showValidationPanel"
+      @dismiss="dismissValidationPanel" @show="showValidationPanel = true" @locate="locateIssue" />
     <!-- Unified header for project view mode -->
     <div class="workspace-toolbar component-toolbar">
       <div class="flex items-center">
@@ -516,7 +464,7 @@
     
     <div class="project-split">
       <div class="project-pane">
-         <MonacoEditor :value="detail.raw" :language="props.item.type === 'rulesets' ? 'xml' : (props.item.type === 'plugins' ? 'go' : 'yaml')" :read-only="true" class="h-full" :component-id="props.item?.id" :component-type="props.item?.type" />
+         <MonacoEditor ref="sourceEditor" :value="detail.raw" :language="props.item.type === 'rulesets' ? 'xml' : (props.item.type === 'plugins' ? 'go' : 'yaml')" :read-only="true" class="h-full" :component-id="props.item?.id" :component-type="props.item?.type" />
       </div>
       <div class="project-pane project-preview">
         <ProjectWorkflow :projectContent="detail.raw" :projectId="props.item?.id || detail.id" :enableMessages="detail.status === 'running'" />
@@ -525,7 +473,9 @@
   </div>
 
   <!-- Default layout for other components -->
-  <div v-else-if="detail && typeof detail.raw === 'string'" class="h-full flex flex-col">
+  <div v-else-if="detail && typeof detail.raw === 'string'" class="h-full flex flex-col relative">
+    <ValidationPanel :result="validationResult" :open="showValidationPanel"
+      @dismiss="dismissValidationPanel" @show="showValidationPanel = true" @locate="locateIssue" />
     <div class="workspace-toolbar component-toolbar">
       <div class="flex items-center">
         <!-- Component type and filename -->
@@ -629,7 +579,7 @@
         </div>
       </div>
     </div>
-    <MonacoEditor :value="detail.raw" :language="props.item.type === 'rulesets' ? 'xml' : (props.item.type === 'plugins' ? 'go' : 'yaml')" :read-only="true" class="flex-1 min-h-0" :component-id="props.item?.id" :component-type="props.item?.type" />
+    <MonacoEditor ref="sourceEditor" :value="detail.raw" :language="props.item.type === 'rulesets' ? 'xml' : (props.item.type === 'plugins' ? 'go' : 'yaml')" :read-only="true" class="flex-1 min-h-0" :component-id="props.item?.id" :component-type="props.item?.type" />
     <!-- LLM analysis (input read-only only) -->
     <div v-if="isInput && detail.llm_analysis && detail.llm_analysis.ArchitectOutput" class="flex-shrink-0 border-t border-gray-200 bg-gray-50 rounded-b">
       <div class="px-4 py-2 border-b border-gray-200 flex items-center justify-between gap-3">
@@ -719,6 +669,7 @@ import { ref, watch, inject, computed, onMounted, onBeforeUnmount, onUnmounted, 
 import { hubApi } from '../api'
 import { useDataCacheStore } from '../stores/dataCache'
 // Cache management integrated into DataCache
+import ValidationPanel from './ValidationPanel.vue'
 import MonacoEditor from '@/components/MonacoEditor.vue'
 import ProjectWorkflow from './Visualization/ProjectWorkflow.vue'
 import RulesetTestModal from './RulesetTestModal.vue'
@@ -1008,6 +959,17 @@ watch(editorValue, (newContent) => {
     }
   }
 }, { deep: true })
+
+const sourceEditor = ref(null)
+function locateIssue(issue) {
+  const editor = sourceEditor.value?.getEditor()
+  const model = editor?.getModel()
+  if (!model || issue.line < 1 || issue.line > model.getLineCount()) return
+  const position = model.validatePosition({ lineNumber: issue.line, column: issue.column || 1 })
+  editor.setPosition(position)
+  editor.revealPositionInCenter(position)
+  editor.focus()
+}
 
 // Track last cursor line for validation
 const lastCursorLine = ref(1)
