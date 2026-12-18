@@ -3043,6 +3043,10 @@ func Eval(args ...interface{}) (interface{}, bool, error) {
 
 ### 9.4 Yaegi插件的有状态特性
 
+HUB 使用 Yaegi v2。加载时需要可写的临时目录。校验不会执行全局变量初始化或 `init()`，手动测试会执行两者，也可能写入 Redis 或调用外部服务。升级前请查看[迁移说明与性能对比](yaegi-v2-migration.md)。
+
+插件可通过 `flag.Lookup("config_root")` 读取 HUB 启动时指定的配置目录。每个插件使用独立副本，修改该参数不会影响 HUB 或其他插件。
+
 #### 状态保持机制
 ```go
 // Yaegi插件支持全局变量和init函数

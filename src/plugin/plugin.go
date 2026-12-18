@@ -12,13 +12,11 @@ import (
 	"go/parser"
 	"go/token"
 	"reflect"
-	regexpgo "regexp"
-	"strings"
+	"strconv"
 	"sync"
 	"sync/atomic"
 
-	"github.com/traefik/yaegi/interp"
-	"github.com/traefik/yaegi/stdlib"
+	"github.com/traefik/yaegi/v2/vm"
 )
 
 const (
@@ -31,8 +29,10 @@ type Plugin struct {
 	Path    string
 	Payload []byte
 
-	yaegiIntp *interp.Interpreter
-	f         reflect.Value
+	program  *vm.Plugin
+	argTypes []reflect.Type
+	entry    string
+	f        reflect.Value
 
 	// 0 local
 	// 1 yaegi
@@ -76,8 +76,8 @@ var PluginsMu sync.RWMutex
 var pluginLifecycleMu sync.Mutex
 
 const (
-	pluginRedisImportPath  = "AgentSmith-HUB/pluginapi/redis"
-	pluginRedisPackagePath = pluginRedisImportPath + "/redis"
+	pluginRedisImportPath = "AgentSmith-HUB/pluginapi/redis"
+	redisBridgePath       = "AgentSmith-HUB/pluginapi/internal/bridge"
 )
 
 var (
@@ -186,12 +186,8 @@ func Verify(path string, raw string, name string) error {
 		}
 	}
 
-	if _, err = inspectPluginCode(string(content)); err != nil {
-		return err
-	}
-
-	p := &Plugin{Name: name, Path: path, Payload: content, Type: YAEGI_PLUGIN}
-	return p.yaegiCompile()
+	_, err = inspectPluginCode(string(content))
+	return err
 }
 
 // Inspect validates a plugin without executing package initializers and returns
@@ -204,11 +200,6 @@ func Inspect(path string, raw string, name string) ([]PluginParameter, string, e
 
 	info, err := inspectPluginCode(string(content))
 	if err != nil {
-		return nil, "", err
-	}
-
-	p := &Plugin{Name: name, Path: path, Payload: content, Type: YAEGI_PLUGIN}
-	if err := p.yaegiCompile(); err != nil {
 		return nil, "", err
 	}
 
@@ -259,6 +250,7 @@ func InstallPlugin(path string, raw string, name string, pluginType int, commit 
 	}
 	if commit != nil {
 		if err := commit(); err != nil {
+			p.resetLoadState()
 			return err
 		}
 	}
@@ -295,7 +287,12 @@ func (p *Plugin) pluginIdentifier() string {
 }
 
 func (p *Plugin) resetLoadState() {
-	p.yaegiIntp = nil
+	if p.program != nil {
+		_ = p.program.Close()
+		p.program = nil
+	}
+	p.entry = ""
+	p.argTypes = nil
 	p.f = reflect.Value{}
 	p.Parameters = nil
 	p.ReturnType = ""
@@ -310,71 +307,6 @@ func (p *Plugin) recoverLoadPanic(err *error) {
 	}
 }
 
-func (p *Plugin) newInterpreter() (*interp.Interpreter, error) {
-	i := interp.New(interp.Options{})
-	if err := i.Use(stdlib.Symbols); err != nil {
-		return nil, err
-	}
-	if err := i.Use(p.redisSymbols()); err != nil {
-		return nil, err
-	}
-	return i, nil
-}
-
-// yaegiCompile validates that Yaegi can compile the plugin without executing
-// package variables or init functions.
-func (p *Plugin) yaegiCompile() (err error) {
-	defer p.recoverLoadPanic(&err)
-
-	i, err := p.newInterpreter()
-	if err != nil {
-		return err
-	}
-	_, err = i.Compile(string(p.Payload))
-	return err
-}
-
-func (p *Plugin) yaegiLoad() (err error) {
-	defer p.recoverLoadPanic(&err)
-	defer func() {
-		if err != nil {
-			p.resetLoadState()
-		}
-	}()
-
-	if _, err := inspectPluginCode(string(p.Payload)); err != nil {
-		return err
-	}
-
-	p.yaegiIntp, err = p.newInterpreter()
-	if err != nil {
-		return err
-	}
-
-	_, err = p.yaegiIntp.Eval(string(p.Payload))
-	if err != nil {
-		return err
-	}
-
-	v, err := p.yaegiIntp.Eval("plugin.Eval")
-	if err != nil {
-		return err
-	}
-
-	p.f = reflect.ValueOf(v.Interface())
-
-	// Validate function signature
-	err = p.validateFunctionSignature()
-	if err != nil {
-		return err
-	}
-
-	// Parse plugin parameters for autocomplete
-	p.parsePluginParameters()
-
-	return nil
-}
-
 func IsBuiltinName(name string) bool {
 	if name == "llmCall" {
 		return true
@@ -387,11 +319,22 @@ func IsBuiltinName(name string) bool {
 }
 
 type pluginSourceInfo struct {
+	argTypes   []reflect.Type
+	usesRedis  bool
+	usesFlag   bool
+	wrapper    string
+	entry      string
 	Parameters []PluginParameter
 	ReturnType string
 }
 
-func inspectPluginCode(source string) (*pluginSourceInfo, error) {
+func inspectPluginCode(source string) (info *pluginSourceInfo, err error) {
+	defer func() {
+		if v := recover(); v != nil {
+			info = nil
+			err = fmt.Errorf("plugin type check failed: %v", v)
+		}
+	}()
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, "", source, parser.ParseComments)
 	if err != nil {
@@ -402,13 +345,23 @@ func inspectPluginCode(source string) (*pluginSourceInfo, error) {
 		return nil, fmt.Errorf("plugin package must be 'plugin', found: %s", getPackageName(file))
 	}
 
+	info = &pluginSourceInfo{entry: "Eval"}
 	for _, importSpec := range file.Imports {
 		if importSpec.Path == nil {
 			continue
 		}
-		importPath := strings.Trim(importSpec.Path.Value, `"`)
-		if importPath == pluginRedisImportPath {
+		importPath, err := strconv.Unquote(importSpec.Path.Value)
+		if err != nil {
+			return nil, err
+		}
+		switch importPath {
+		case pluginRedisImportPath:
+			info.usesRedis = true
 			continue
+		case "flag":
+			info.usesFlag = true
+		case "os/exec", "plugin", "unsafe":
+			return nil, fmt.Errorf("%s: import %q is unavailable in the restricted plugin runtime", fset.Position(importSpec.Pos()), importPath)
 		}
 		if !isStandardLibraryPackage(importPath) {
 			return nil, fmt.Errorf("plugin can only import Go standard library packages, found external package: %s", importPath)
@@ -427,43 +380,11 @@ func inspectPluginCode(source string) (*pluginSourceInfo, error) {
 		return nil, fmt.Errorf("plugin must contain an 'Eval' function")
 	}
 
-	return inspectEvalSignature(fset, evalFunc)
-}
-
-func inspectEvalSignature(fset *token.FileSet, evalFunc *ast.FuncDecl) (*pluginSourceInfo, error) {
-	resultTypes := flattenFieldTypes(evalFunc.Type.Results)
-	if len(resultTypes) != 2 && len(resultTypes) != 3 {
-		return nil, fmt.Errorf(
-			"plugin Eval function must return 2 values (bool, error) or 3 values (interface{}, bool, error), but returns %d values",
-			len(resultTypes),
-		)
+	info.Parameters = inspectParameters(fset, evalFunc.Type.Params)
+	if err = checkPlugin(fset, file, evalFunc, info); err != nil {
+		return nil, err
 	}
-
-	if len(resultTypes) == 2 {
-		if isDefinitelyWrongBuiltin(resultTypes[0], "bool") {
-			return nil, fmt.Errorf("plugin Eval function with 2 return values must have first return value as bool")
-		}
-		if isDefinitelyWrongBuiltin(resultTypes[1], "error") {
-			return nil, fmt.Errorf("plugin Eval function second return value must be error")
-		}
-	} else {
-		if isDefinitelyWrongBuiltin(resultTypes[1], "bool") {
-			return nil, fmt.Errorf("plugin Eval function with 3 return values must have second return value as bool")
-		}
-		if isDefinitelyWrongBuiltin(resultTypes[2], "error") {
-			return nil, fmt.Errorf("plugin Eval function third return value must be error")
-		}
-	}
-
-	returnType := "interface{}"
-	if len(resultTypes) == 2 {
-		returnType = "bool"
-	}
-
-	return &pluginSourceInfo{
-		Parameters: inspectParameters(fset, evalFunc.Type.Params),
-		ReturnType: returnType,
-	}, nil
+	return info, nil
 }
 
 func flattenFieldTypes(fields *ast.FieldList) []ast.Expr {
@@ -482,22 +403,6 @@ func flattenFieldTypes(fields *ast.FieldList) []ast.Expr {
 		}
 	}
 	return result
-}
-
-func isDefinitelyWrongBuiltin(expr ast.Expr, expected string) bool {
-	ident, ok := expr.(*ast.Ident)
-	if !ok {
-		return false
-	}
-
-	builtins := map[string]bool{
-		"any": true, "bool": true, "byte": true, "complex64": true, "complex128": true,
-		"error": true, "float32": true, "float64": true, "int": true, "int8": true,
-		"int16": true, "int32": true, "int64": true, "rune": true, "string": true,
-		"uint": true, "uint8": true, "uint16": true, "uint32": true, "uint64": true,
-		"uintptr": true,
-	}
-	return builtins[ident.Name] && ident.Name != expected
 }
 
 func inspectParameters(fset *token.FileSet, fields *ast.FieldList) []PluginParameter {
@@ -540,213 +445,6 @@ func formatASTType(fset *token.FileSet, expr ast.Expr) string {
 		return "interface{}"
 	}
 	return buf.String()
-}
-
-func (p *Plugin) redisSymbols() interp.Exports {
-	return interp.Exports{
-		pluginRedisPackagePath: {
-			"Get": reflect.ValueOf(func(key string) (string, error) {
-				scopedKey, err := p.scopedRedisKey(key)
-				if err != nil {
-					return "", err
-				}
-				return pluginRedisGet(scopedKey)
-			}),
-			"Set": reflect.ValueOf(func(key string, value interface{}, expiration int) (string, error) {
-				scopedKey, err := p.scopedRedisKey(key)
-				if err != nil {
-					return "", err
-				}
-				return pluginRedisSet(scopedKey, value, expiration)
-			}),
-			"SetNX": reflect.ValueOf(func(key string, value interface{}, expiration int) (bool, error) {
-				scopedKey, err := p.scopedRedisKey(key)
-				if err != nil {
-					return false, err
-				}
-				return pluginRedisSetNX(scopedKey, value, expiration)
-			}),
-			"Incr": reflect.ValueOf(func(key string) (int64, error) {
-				scopedKey, err := p.scopedRedisKey(key)
-				if err != nil {
-					return 0, err
-				}
-				return pluginRedisIncrBy(scopedKey, 1)
-			}),
-			"IncrBy": reflect.ValueOf(func(key string, value int64) (int64, error) {
-				scopedKey, err := p.scopedRedisKey(key)
-				if err != nil {
-					return 0, err
-				}
-				return pluginRedisIncrBy(scopedKey, value)
-			}),
-			"Del": reflect.ValueOf(func(key string) error {
-				scopedKey, err := p.scopedRedisKey(key)
-				if err != nil {
-					return err
-				}
-				return pluginRedisDel(scopedKey)
-			}),
-			"Expire": reflect.ValueOf(func(key string, expiration int) error {
-				scopedKey, err := p.scopedRedisKey(key)
-				if err != nil {
-					return err
-				}
-				return pluginRedisExpire(scopedKey, expiration)
-			}),
-			"HSet": reflect.ValueOf(func(key string, field string, value interface{}) error {
-				scopedKey, err := p.scopedRedisKey(key)
-				if err != nil {
-					return err
-				}
-				return pluginRedisHSet(scopedKey, field, value)
-			}),
-			"HGet": reflect.ValueOf(func(key string, field string) (string, error) {
-				scopedKey, err := p.scopedRedisKey(key)
-				if err != nil {
-					return "", err
-				}
-				return pluginRedisHGet(scopedKey, field)
-			}),
-			"HGetAll": reflect.ValueOf(func(key string) (map[string]string, error) {
-				scopedKey, err := p.scopedRedisKey(key)
-				if err != nil {
-					return nil, err
-				}
-				return pluginRedisHGetAll(scopedKey)
-			}),
-			"HDel": reflect.ValueOf(func(key string, field string) error {
-				scopedKey, err := p.scopedRedisKey(key)
-				if err != nil {
-					return err
-				}
-				return pluginRedisHDel(scopedKey, field)
-			}),
-			"LPush": reflect.ValueOf(func(key string, value interface{}, maxLen int64) error {
-				scopedKey, err := p.scopedRedisKey(key)
-				if err != nil {
-					return err
-				}
-				return pluginRedisLPush(scopedKey, value, maxLen)
-			}),
-			"LRange": reflect.ValueOf(func(key string, start int64, stop int64) ([]string, error) {
-				scopedKey, err := p.scopedRedisKey(key)
-				if err != nil {
-					return nil, err
-				}
-				return pluginRedisLRange(scopedKey, start, stop)
-			}),
-			"SAdd": reflect.ValueOf(func(key string, member interface{}) (int64, error) {
-				scopedKey, err := p.scopedRedisKey(key)
-				if err != nil {
-					return 0, err
-				}
-				return pluginRedisSAdd(scopedKey, member)
-			}),
-			"SRem": reflect.ValueOf(func(key string, member interface{}) (int64, error) {
-				scopedKey, err := p.scopedRedisKey(key)
-				if err != nil {
-					return 0, err
-				}
-				return pluginRedisSRem(scopedKey, member)
-			}),
-			"SMembers": reflect.ValueOf(func(key string) ([]string, error) {
-				scopedKey, err := p.scopedRedisKey(key)
-				if err != nil {
-					return nil, err
-				}
-				return pluginRedisSMembers(scopedKey)
-			}),
-			"ZAdd": reflect.ValueOf(func(key string, score float64, member interface{}) (int64, error) {
-				scopedKey, err := p.scopedRedisKey(key)
-				if err != nil {
-					return 0, err
-				}
-				return pluginRedisZAdd(scopedKey, score, member)
-			}),
-			"ZRevRange": reflect.ValueOf(func(key string, start int64, stop int64) ([]string, error) {
-				scopedKey, err := p.scopedRedisKey(key)
-				if err != nil {
-					return nil, err
-				}
-				return pluginRedisZRevRange(scopedKey, start, stop)
-			}),
-			"ZRemRangeByRank": reflect.ValueOf(func(key string, start int64, stop int64) (int64, error) {
-				scopedKey, err := p.scopedRedisKey(key)
-				if err != nil {
-					return 0, err
-				}
-				return pluginRedisZRemRangeByRank(scopedKey, start, stop)
-			}),
-			"ZRemRangeByScore": reflect.ValueOf(func(key string, min string, max string) (int64, error) {
-				scopedKey, err := p.scopedRedisKey(key)
-				if err != nil {
-					return 0, err
-				}
-				return pluginRedisZRemRangeByScore(scopedKey, min, max)
-			}),
-		},
-	}
-}
-
-func (p *Plugin) scopedRedisKey(key string) (string, error) {
-	if p.Name == "" {
-		return "", fmt.Errorf("plugin redis key namespace requires plugin name")
-	}
-	if key == "" {
-		return "", fmt.Errorf("plugin redis key cannot be empty")
-	}
-	return "plugin:" + p.Name + ":" + key, nil
-}
-
-// validateFunctionSignature checks if the plugin Eval function has the correct signature
-func (p *Plugin) validateFunctionSignature() error {
-	if !p.f.IsValid() {
-		return fmt.Errorf("plugin function is not valid")
-	}
-
-	funcType := p.f.Type()
-	if funcType.Kind() != reflect.Func {
-		return fmt.Errorf("plugin Eval is not a function")
-	}
-
-	// Check number of return values
-	numOut := funcType.NumOut()
-	if numOut != 2 && numOut != 3 {
-		return fmt.Errorf("plugin Eval function must return 2 values (bool, error) or 3 values (interface{}, bool, error), but returns %d values", numOut)
-	}
-
-	errorInterface := reflect.TypeOf((*error)(nil)).Elem()
-
-	if numOut == 2 {
-		// Two return values: (bool, error) - for checknode plugins
-		firstReturnType := funcType.Out(0)
-		if firstReturnType.Kind() != reflect.Bool {
-			return fmt.Errorf("plugin Eval function with 2 return values must have first return value as bool, but is %s", firstReturnType.String())
-		}
-
-		secondReturnType := funcType.Out(1)
-		if !secondReturnType.Implements(errorInterface) {
-			return fmt.Errorf("plugin Eval function second return value must be error, but is %s", secondReturnType.String())
-		}
-
-		p.ReturnType = "bool"
-	} else if numOut == 3 {
-		// Three return values: (interface{}, bool, error) - for other plugins
-		secondReturnType := funcType.Out(1)
-		if secondReturnType.Kind() != reflect.Bool {
-			return fmt.Errorf("plugin Eval function with 3 return values must have second return value as bool, but is %s", secondReturnType.String())
-		}
-
-		thirdReturnType := funcType.Out(2)
-		if !thirdReturnType.Implements(errorInterface) {
-			return fmt.Errorf("plugin Eval function third return value must be error, but is %s", thirdReturnType.String())
-		}
-
-		p.ReturnType = "interface{}"
-	}
-
-	return nil
 }
 
 // parsePluginParameters extracts parameter information from the plugin function
@@ -793,14 +491,6 @@ func (p *Plugin) parsePluginParameters() {
 		paramType := funcType.In(i)
 		paramName := fmt.Sprintf("arg%d", i+1)
 
-		// Try to get better parameter names from function signature
-		if p.Type == YAEGI_PLUGIN {
-			// For Yaegi plugins, we can try to extract parameter names from the source code
-			if paramNames := p.extractParameterNamesFromSource(); len(paramNames) > i {
-				paramName = paramNames[i]
-			}
-		}
-
 		// Convert Go type to readable string
 		typeStr := p.formatTypeString(paramType)
 
@@ -820,60 +510,6 @@ func (p *Plugin) parsePluginParameters() {
 			Required: isRequired,
 		})
 	}
-}
-
-// extractParameterNamesFromSource tries to extract parameter names from plugin source code
-func (p *Plugin) extractParameterNamesFromSource() []string {
-	if p.Type != YAEGI_PLUGIN {
-		return nil
-	}
-
-	source := string(p.Payload)
-
-	// Look for function Eval definition
-	funcPattern := `func\s+Eval\s*\(\s*([^)]*)\s*\)`
-	re := regexpgo.MustCompile(funcPattern)
-	matches := re.FindStringSubmatch(source)
-
-	if len(matches) < 2 {
-		return nil
-	}
-
-	paramStr := strings.TrimSpace(matches[1])
-	if paramStr == "" {
-		return nil
-	}
-
-	// Parse parameter list
-	params := strings.Split(paramStr, ",")
-	names := make([]string, 0, len(params))
-
-	for _, param := range params {
-		param = strings.TrimSpace(param)
-		if param == "" {
-			continue
-		}
-
-		// Handle variadic parameters (args ...interface{})
-		if strings.Contains(param, "...") {
-			parts := strings.Fields(param)
-			if len(parts) > 0 {
-				names = append(names, parts[0])
-			}
-			continue
-		}
-
-		// Handle normal parameters (name type)
-		parts := strings.Fields(param)
-		if len(parts) >= 2 {
-			names = append(names, parts[0])
-		} else if len(parts) == 1 {
-			// Handle cases like "string" without parameter name
-			names = append(names, fmt.Sprintf("arg%d", len(names)+1))
-		}
-	}
-
-	return names
 }
 
 // formatTypeString converts reflect.Type to a readable string
@@ -898,7 +534,10 @@ func (p *Plugin) formatTypeString(t reflect.Type) string {
 }
 
 func (p *Plugin) FuncEvalCheckNode(funcArgs ...interface{}) (bool, error) {
-	var realArgs []reflect.Value
+	return p.FuncEvalCheckNodeContext(context.Background(), funcArgs...)
+}
+
+func (p *Plugin) FuncEvalCheckNodeContext(ctx context.Context, funcArgs ...interface{}) (bool, error) {
 
 	switch p.Type {
 	case 0: // local plugin
@@ -930,62 +569,9 @@ func (p *Plugin) FuncEvalCheckNode(funcArgs ...interface{}) (bool, error) {
 			p.RecordInvocation(false)
 			return false, err
 		}
-	case 1: // yaegi plugin
-		// Execute with panic recovery
-		var result bool
-		var err error
-
-		func() {
-			defer func() {
-				if r := recover(); r != nil {
-					logger.PluginError("plugin execution panicked", "plugin", p.Name, "panic", r)
-					result = false
-					err = fmt.Errorf("plugin execution panicked: %v", r)
-				}
-			}()
-
-			var res1 bool
-			var res2 error
-			var ok bool
-			var out []reflect.Value
-
-			for _, v := range funcArgs {
-				realArgs = append(realArgs, reflect.ValueOf(v))
-			}
-
-			if len(realArgs) == 0 {
-				out = p.f.Call(nil)
-			} else {
-				out = p.f.Call(realArgs)
-			}
-
-			if len(out) != 2 {
-				err = fmt.Errorf("plugin returned unexpected number of results: %d", len(out))
-				logger.PluginError("plugin returned unexpected number of results", "name", p.Name, "len of out", len(out))
-				result = false
-				return
-			}
-
-			if res1, ok = out[0].Interface().(bool); !ok {
-				err = fmt.Errorf("plugin returned unexpected type: %v", reflect.TypeOf(out[0].Interface()))
-				logger.PluginError("plugin returned unexpected type", "plugin", p.Name, "type", reflect.TypeOf(out[0].Interface()))
-				result = false
-				return
-			}
-
-			if res2, ok = out[1].Interface().(error); ok && res2 != nil {
-				logger.PluginError("plugin returned error", "plugin", p.Name, "error", res2)
-				result = res1
-				err = res2
-				return
-			}
-
-			result = res1
-			err = nil
-		}()
-
-		p.RecordInvocation(err == nil)
-		return result, err
+	case YAEGI_PLUGIN:
+		_, ok, err := p.callYaegi(ctx, "bool", funcArgs)
+		return ok, err
 	}
 	p.RecordInvocation(false)
 	return false, fmt.Errorf("unknown plugin type")
@@ -996,7 +582,6 @@ func (p *Plugin) FuncEvalOther(funcArgs ...interface{}) (interface{}, bool, erro
 }
 
 func (p *Plugin) FuncEvalOtherContext(ctx context.Context, funcArgs ...interface{}) (interface{}, bool, error) {
-	var realArgs []reflect.Value
 
 	switch p.Type {
 	case 0: // local plugin
@@ -1034,68 +619,8 @@ func (p *Plugin) FuncEvalOtherContext(ctx context.Context, funcArgs ...interface
 			p.RecordInvocation(false)
 			return nil, false, err
 		}
-	case 1: // yaegi plugin
-		// Execute with panic recovery
-		var result interface{}
-		var success bool
-		var err error
-
-		func() {
-			defer func() {
-				if r := recover(); r != nil {
-					logger.PluginError("plugin execution panicked", "plugin", p.Name, "panic", r)
-					result = nil
-					success = false
-					err = fmt.Errorf("plugin execution panicked: %v", r)
-				}
-			}()
-
-			var out []reflect.Value
-			var res2 bool
-			var res3 error
-			var ok bool
-
-			for _, v := range funcArgs {
-				realArgs = append(realArgs, reflect.ValueOf(v))
-			}
-
-			if len(realArgs) == 0 {
-				out = p.f.Call(nil)
-			} else {
-				out = p.f.Call(realArgs)
-			}
-
-			if len(out) != 3 {
-				err = fmt.Errorf("plugin returned unexpected number of results: %d", len(out))
-				logger.PluginError("plugin returned unexpected number of results", "plugin", p.Name, "len of out", len(out))
-				result = nil
-				success = false
-				return
-			}
-
-			if res2, ok = out[1].Interface().(bool); !ok {
-				err = fmt.Errorf("plugin returned unexpected type for second result: %v", reflect.TypeOf(out[1].Interface()))
-				logger.PluginError("plugin returned unexpected type for second result", "plugin", p.Name, "type", reflect.TypeOf(out[1].Interface()))
-				result = nil
-				success = false
-				return
-			}
-
-			if res3, ok = out[2].Interface().(error); ok && res3 != nil {
-				logger.PluginError("plugin returned error", "name", p.Name, "error", res3)
-				result = out[0].Interface()
-				success = res2
-				err = res3
-				return
-			}
-
-			result = out[0].Interface()
-			success = res2
-			err = nil
-		}()
-
-		p.RecordInvocation(err == nil)
-		return result, success, err
+	case YAEGI_PLUGIN:
+		return p.callYaegi(ctx, "interface{}", funcArgs)
 	}
 	p.RecordInvocation(false)
 	return nil, false, fmt.Errorf("unknown plugin type")
@@ -1194,7 +719,6 @@ func isStandardLibraryPackage(pkg string) bool {
 
 		// OS packages
 		"os":      true,
-		"os/exec": true,
 		"os/user": true,
 
 		// Log packages
@@ -1227,15 +751,9 @@ func isStandardLibraryPackage(pkg string) bool {
 		"database/sql":        true,
 		"database/sql/driver": true,
 
-		// Plugin packages
-		"plugin": true,
-
 		// Runtime packages
 		"runtime":       true,
 		"runtime/debug": true,
-
-		// Unsafe (though should be used carefully)
-		"unsafe": true,
 	}
 
 	return stdLibPackages[pkg]

@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/traefik/yaegi/interp"
+	"github.com/traefik/yaegi/v2/vm"
 )
 
 func TestRecoverLoadPanicConvertsPanicToError(t *testing.T) {
@@ -16,8 +16,8 @@ func TestRecoverLoadPanicConvertsPanicToError(t *testing.T) {
 		Parameters: []PluginParameter{
 			{Name: "arg1", Type: "string", Required: true},
 		},
-		yaegiIntp: interp.New(interp.Options{}),
-		f:         reflect.ValueOf(func() {}),
+		program: &vm.Plugin{M: &vm.Machine{}},
+		f:       reflect.ValueOf(func() {}),
 	}
 
 	var err error
@@ -36,7 +36,7 @@ func TestRecoverLoadPanicConvertsPanicToError(t *testing.T) {
 	if !strings.Contains(err.Error(), "boom") {
 		t.Fatalf("expected error to include panic value, got %v", err)
 	}
-	if p.yaegiIntp != nil {
+	if p.program != nil {
 		t.Fatal("expected yaegi interpreter to be cleared after panic")
 	}
 	if p.f.IsValid() {

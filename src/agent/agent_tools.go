@@ -205,7 +205,7 @@ func executePlugin(ctx context.Context, name string, args map[string]interface{}
 		return string(data), err
 	}
 
-	boolResult, err := p.FuncEvalCheckNode(funcArgs...)
+	boolResult, err := p.FuncEvalCheckNodeContext(ctx, funcArgs...)
 	if err != nil {
 		return "", err
 	}

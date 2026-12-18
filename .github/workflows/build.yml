@@ -138,8 +138,8 @@ jobs:
       run: |
         export LD_LIBRARY_PATH="$PWD/../lib/linux/amd64"
         export CGO_LDFLAGS="-L$LD_LIBRARY_PATH"
-        go test -count=1 ./upgrade ./cluster
-        go test -count=1 -run 'Test(Shutdown|Kafka|Yaegi|UpgradeManagementBoundary|ESAndClickHouseFlushTail)' . ./common ./plugin ./project ./api
+        go test -count=1 ./upgrade ./cluster ./plugin
+        go test -count=1 -run 'Test(Shutdown|Kafka|Matrix|Yaegi|SavedYaegi|PluginContentTest|ProductionPluginReload|PluginReloadFailure|UpgradeManagementBoundary|ESAndClickHouseFlushTail)' . ./common ./project ./api ./agent ./rules_engine
 
     - name: Verify AMD64 CPU compatibility
       if: matrix.arch == 'amd64'

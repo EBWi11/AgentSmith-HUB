@@ -3052,6 +3052,10 @@ func Eval(args ...interface{}) (interface{}, bool, error) {
 
 ### 9.4 Stateful Features of Yaegi Plugins
 
+Yaegi v2 requires a writable temporary directory during load. Verification skips package initialization. Manual tests run initializers and may write to Redis or call external services. See [migration notes and benchmarks](yaegi-v2-migration.md).
+
+Use `flag.Lookup("config_root")` to read the configured HUB directory. Each plugin has its own copy, so changing this flag cannot affect HUB or other plugins.
+
 #### State Maintenance Mechanism
 ```go
 // Yaegi plugins support global variables and init functions

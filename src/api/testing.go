@@ -362,8 +362,6 @@ func testPlugin(c echo.Context) error {
 		}
 
 		pluginToTest = tempPlugin
-
-		// No cleanup needed since plugin was never added to global registry
 	} else if id != "" {
 		// Original logic to find plugin by ID (for /test-plugin/:id endpoint)
 		// Check if plugin exists in memory
@@ -422,6 +420,8 @@ func testPlugin(c echo.Context) error {
 		})
 	}
 
+	defer pluginToTest.CloseTest()
+
 	// Process parameter values, try to convert to appropriate types
 	args, err := buildPluginTestArgs(req.Data)
 	if err != nil {
@@ -474,7 +474,7 @@ func testPlugin(c echo.Context) error {
 		// Execute plugin based on return type
 		if pluginToTest.ReturnType == "bool" {
 			// For check-type plugins (bool return type), use FuncEvalCheckNode
-			boolResult, err := pluginToTest.FuncEvalCheckNode(args...)
+			boolResult, err := pluginToTest.FuncEvalCheckNodeContext(c.Request().Context(), args...)
 			result = boolResult
 			if err != nil {
 				success = false
@@ -484,7 +484,7 @@ func testPlugin(c echo.Context) error {
 			}
 		} else {
 			// For interface{} type plugins, use FuncEvalOther
-			interfaceResult, boolResult, err := pluginToTest.FuncEvalOther(args...)
+			interfaceResult, boolResult, err := pluginToTest.FuncEvalOtherContext(c.Request().Context(), args...)
 			result = map[string]interface{}{
 				"result":  interfaceResult,
 				"success": boolResult,
