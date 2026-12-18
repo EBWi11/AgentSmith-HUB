@@ -785,11 +785,17 @@ func parseSequence(element xml.StartElement, decoder *XMLDecoder, elementLine in
 		case "group_by":
 			groupBy := strings.TrimSpace(attr.Value)
 			if groupBy != "" {
+				if !hasGroupField(groupBy) {
+					return seq, fmt.Errorf("sequence group_by cannot be empty at line %d", elementLine)
+				}
 				seq.GroupBy = groupBy
 			}
 		case "local_cache":
 			val := strings.TrimSpace(strings.ToLower(attr.Value))
-			seq.LocalCache = (val == "true")
+			if val != "" && val != "true" && val != "false" {
+				return seq, fmt.Errorf("sequence local_cache must be 'true' or 'false', got '%s' at line %d", val, elementLine)
+			}
+			seq.LocalCache = val == "true"
 		case "compress":
 			return seq, fmt.Errorf("sequence attribute 'compress' has been removed (compression is always enabled) at line %d", elementLine)
 		}
@@ -901,6 +907,9 @@ func parseSequenceEvent(element xml.StartElement, decoder *XMLDecoder, elementLi
 		case "group_by":
 			gb := strings.TrimSpace(attr.Value)
 			if gb != "" {
+				if !hasGroupField(gb) {
+					return eventDef, fmt.Errorf("event group_by cannot be empty at line %d", elementLine)
+				}
 				eventDef.GroupBy = gb
 			}
 		}
@@ -1076,7 +1085,7 @@ func parseThreshold(element xml.StartElement, decoder *XMLDecoder, elementLine i
 			threshold.ID = strings.TrimSpace(attr.Value)
 		case "group_by":
 			group_by := strings.TrimSpace(attr.Value)
-			if group_by == "" {
+			if !hasGroupField(group_by) {
 				return threshold, fmt.Errorf("threshold group_by cannot be empty at line %d", elementLine)
 			}
 			threshold.group_by = group_by
@@ -1430,4 +1439,15 @@ func parseDel(element xml.StartElement, decoder *XMLDecoder, elementLine int) ([
 			}
 		}
 	}
+}
+
+// Grouping ignores blank entries. A list made entirely of separators would
+// turn a grouped threshold into a single counter for every tenant.
+func hasGroupField(group string) bool {
+	for field := range strings.SplitSeq(group, ",") {
+		if strings.TrimSpace(field) != "" {
+			return true
+		}
+	}
+	return false
 }

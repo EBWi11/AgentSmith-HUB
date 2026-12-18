@@ -1339,7 +1339,7 @@ func TestCEP_Execute_MultiSourceSequence_DifferentEventGroupByFields(t *testing.
 	if len(preMatchStage1) != 1 || preMatchStage1[0] != "fw_block" {
 		t.Fatalf("unexpected stage1 pre-match event IDs: %+v", preMatchStage1)
 	}
-	key1Vals := rs.extractCorrelateValuesForStateLookup(&seq, preMatchStage1, stage1, map[string]common.CheckCoreCache{})
+	key1Vals := rs.extractCorrelateValues(&seq, preMatchStage1, stage1, map[string]common.CheckCoreCache{})
 	key1 := BuildStateKey(seq.GroupByID, key1Vals)
 	if key1Vals == "" {
 		t.Fatal("expected non-empty group_by values for stage1")
@@ -1356,7 +1356,7 @@ func TestCEP_Execute_MultiSourceSequence_DifferentEventGroupByFields(t *testing.
 	if len(preMatchStage2) != 1 || preMatchStage2[0] != "auth_success" {
 		t.Fatalf("unexpected stage2 pre-match event IDs: %+v", preMatchStage2)
 	}
-	key2Vals := rs.extractCorrelateValuesForStateLookup(&seq, preMatchStage2, stage2, map[string]common.CheckCoreCache{})
+	key2Vals := rs.extractCorrelateValues(&seq, preMatchStage2, stage2, map[string]common.CheckCoreCache{})
 	key2 := BuildStateKey(seq.GroupByID, key2Vals)
 	if key2Vals == "" {
 		t.Fatal("expected non-empty group_by values for stage2")

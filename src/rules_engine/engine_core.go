@@ -1349,7 +1349,7 @@ func (r *Ruleset) executeSequence(rule *Rule, operationID int, data map[string]i
 
 	// Never join records on a partial key, even when the same value happens
 	// to be present in different positions of a multi-field group.
-	correlateValues := r.extractCorrelateValuesForStateLookup(&seq, matchedEventIDs, data, ruleCache)
+	correlateValues := r.extractCorrelateValues(&seq, matchedEventIDs, data, ruleCache)
 	if correlateValues == "" {
 		return false, nil
 	}
@@ -1390,12 +1390,20 @@ func (r *Ruleset) executeSequence(rule *Rule, operationID int, data map[string]i
 		}
 	}
 
-	// Re-evaluate event matching with sequence context available.
-	// (When "_@" is not used, behavior is equivalent to the first evaluation pass.)
+	// Only candidates from the selected tuple may read or advance its state.
+	// Filtering in place is safe: each candidate produces at most one match.
+	candidates := seq.EventOrder
+	if len(seq.GroupByList) == 0 {
+		candidates = matchedEventIDs
+	}
 	matchMap := make(map[string]bool, len(seq.Events))
 	matchedEventIDs = matchedEventIDs[:0]
-	for _, eventID := range seq.EventOrder {
+	for _, eventID := range candidates {
 		eventDef := seq.Events[eventID]
+		if len(seq.GroupByList) == 0 && len(candidates) > 1 &&
+			correlationTuple(eventDef.GroupByList, eventDef.GroupByFieldPaths, data, ruleCache) != correlateValues {
+			continue
+		}
 		matched := r.evaluateEventDef(eventDef, seqEvalData, ruleCache)
 		matchMap[eventID] = matched
 		if matched {
@@ -1598,13 +1606,19 @@ func (r *Ruleset) cleanupStateValueRefs(state *SequenceState) {
 	}
 }
 
-// evaluateEventDefChecksOnly evaluates an event definition's checks and checklists
-// only, WITHOUT evaluating thresholds. Used in the first-pass correlation key
-// extraction to avoid double-counting threshold side effects when the second
-// pass (with sequence context) re-evaluates the same event definitions.
+// Until the state key is known, comparisons against sequence context are
+// undecided. A missing input field still rules out a match.
+func (n *CheckNodes) pendingSequenceContext(data map[string]any) bool {
+	if !n.usesSequenceContext {
+		return false
+	}
+	_, present := common.GetCheckDataWithType(data, n.FieldList)
+	return present
+}
+
 func (r *Ruleset) evaluateEventDefChecksOnly(eventDef *EventDef, data map[string]interface{}, ruleCache map[string]common.CheckCoreCache) bool {
 	for i := range eventDef.CheckNodes {
-		if !r.executeCheckNode(&eventDef.CheckNodes[i], data, ruleCache) {
+		if !eventDef.CheckNodes[i].pendingSequenceContext(data) && !r.executeCheckNode(&eventDef.CheckNodes[i], data, ruleCache) {
 			return false
 		}
 	}
@@ -1656,6 +1670,9 @@ func (r *Ruleset) evaluateEventChecklist(cl *Checklist, data map[string]interfac
 
 	for i := range cl.CheckNodes {
 		checkNode := &cl.CheckNodes[i]
+		if checksOnly && checkNode.pendingSequenceContext(data) {
+			continue
+		}
 		result := r.executeCheckNode(checkNode, data, ruleCache)
 		if cl.ConditionFlag {
 			conditionMap[checkNode.ID] = result
@@ -1664,7 +1681,7 @@ func (r *Ruleset) evaluateEventChecklist(cl *Checklist, data map[string]interfac
 		}
 	}
 
-	if checksOnly && len(cl.ThresholdNodes) > 0 {
+	if checksOnly {
 		return !cl.ConditionFlag || possibleCondition(cl.ConditionAST.ExprAST, conditionMap, true)
 	}
 	for i := range cl.ThresholdNodes {
@@ -1731,19 +1748,6 @@ func (r *Ruleset) extractCorrelateValues(seq *Sequence, matchedEventIDs []string
 		}
 	}
 	return ""
-}
-
-func (r *Ruleset) extractCorrelateValuesForStateLookup(seq *Sequence, matchedEventIDs []string, data map[string]interface{}, cache map[string]common.CheckCoreCache) string {
-	// A context-dependent check can only match after loading state. Fall
-	// back to declaration order only if no event matched the preliminary pass.
-	if len(matchedEventIDs) == 0 {
-		return r.extractCorrelateValuesForStateLookupWithSequenceFallback(seq, data, cache)
-	}
-	return r.extractCorrelateValues(seq, matchedEventIDs, data, cache)
-}
-
-func (r *Ruleset) extractCorrelateValuesForStateLookupWithSequenceFallback(seq *Sequence, data map[string]interface{}, cache map[string]common.CheckCoreCache) string {
-	return r.extractCorrelateValues(seq, seq.EventOrder, data, cache)
 }
 
 // hasEventGroupBy checks if any event in the sequence has a per-event group_by.

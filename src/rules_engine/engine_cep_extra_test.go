@@ -186,8 +186,7 @@ func TestParseRefFromExpiryKey_Empty(t *testing.T) {
 var _ = bytes.Compare
 
 // ============================================================
-// engine_core.go — extractCorrelateValues, hasEventGroupBy,
-//                  extractCorrelateValuesForStateLookupWithSequenceFallback
+// engine_core.go — extractCorrelateValues, hasEventGroupBy
 // ============================================================
 
 func TestExtractCorrelateValues_SequenceLevelGroupBy(t *testing.T) {
@@ -288,7 +287,7 @@ func TestHasEventGroupBy_False(t *testing.T) {
 	}
 }
 
-func TestExtractCorrelateValuesWithSequenceFallback_FieldPresent(t *testing.T) {
+func TestExtractCorrelateValuesMultipleCandidates_FieldPresent(t *testing.T) {
 	rs := buildTestRuleset(t, `
 <root type="DETECTION" name="fallback-test">
   <rule id="r1" name="r1">
@@ -302,13 +301,13 @@ func TestExtractCorrelateValuesWithSequenceFallback_FieldPresent(t *testing.T) {
 
 	seq := getFirstSequenceFromRuleset(t, rs)
 	data := map[string]interface{}{"src_ip": "192.168.1.1", "dst_ip": "10.0.0.1"}
-	result := rs.extractCorrelateValuesForStateLookupWithSequenceFallback(&seq, data, map[string]common.CheckCoreCache{})
-	if result == "" {
-		t.Error("expected non-empty result when group_by field is present in data")
+	result := rs.extractCorrelateValues(&seq, seq.EventOrder, data, map[string]common.CheckCoreCache{})
+	if result != "192.168.1.1|" {
+		t.Errorf("expected a key from the first complete candidate, got %q", result)
 	}
 }
 
-func TestExtractCorrelateValuesWithSequenceFallback_NoFields(t *testing.T) {
+func TestExtractCorrelateValuesMultipleCandidates_NoFields(t *testing.T) {
 	rs := buildTestRuleset(t, `
 <root type="DETECTION" name="fallback-empty">
   <rule id="r1" name="r1">
@@ -321,9 +320,9 @@ func TestExtractCorrelateValuesWithSequenceFallback_NoFields(t *testing.T) {
 </root>`)
 
 	seq := getFirstSequenceFromRuleset(t, rs)
-	// No src_ip in data — fallback returns ""
+	// No src_ip in data — no complete tuple
 	data := map[string]interface{}{"type": "login"}
-	result := rs.extractCorrelateValuesForStateLookupWithSequenceFallback(&seq, data, map[string]common.CheckCoreCache{})
+	result := rs.extractCorrelateValues(&seq, seq.EventOrder, data, map[string]common.CheckCoreCache{})
 	if result != "" {
 		t.Errorf("expected empty result when group_by field absent, got %q", result)
 	}

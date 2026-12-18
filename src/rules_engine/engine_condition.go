@@ -217,7 +217,7 @@ func (a *ReCepAST) ExprASTResult(e ExprAST, tokenVal map[string]bool) bool {
 	return false
 }
 
-// During CEP key selection thresholds are unknown. A condition may select
+// During CEP key selection thresholds and context comparisons are unknown. A condition may select
 // a candidate unless its known checks rule it out, including under NOT.
 func possibleCondition(expr ExprAST, known map[string]bool, want bool) bool {
 	switch node := expr.(type) {

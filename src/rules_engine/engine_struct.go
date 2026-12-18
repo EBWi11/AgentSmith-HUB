@@ -399,9 +399,10 @@ type CheckNodes struct {
 	// that is exactly an ASCII case fold, so one lookup replaces a full scan.
 	valueLowerSet map[string]struct{}
 
-	Plugin     *plugin.Plugin
-	PluginArgs []*PluginArg
-	IsNegated  bool // Whether the plugin result should be negated (for ! prefix)
+	Plugin              *plugin.Plugin
+	PluginArgs          []*PluginArg
+	IsNegated           bool // Whether the plugin result should be negated (for ! prefix)
+	usesSequenceContext bool
 }
 
 type PluginArg struct {
@@ -2966,6 +2967,14 @@ func processCheckNode(node *CheckNodes, checklist *Checklist, ruleID string) (er
 		} else {
 			return errors.New("check node value does not contain delimiter: " + ruleID)
 		}
+	}
+
+	// Avoid scanning a potentially large candidate list for every CEP event.
+	if node.Type != "PLUGIN" && node.Type != "ISNULL" && node.Type != "NOTNULL" {
+		isContext := func(value string) bool {
+			return strings.HasPrefix(value, SequenceCtxSymbol) || strings.HasPrefix(value, FromRawSymbol+"#ctx.")
+		}
+		node.usesSequenceContext = isContext(node.Value) || slices.ContainsFunc(node.DelimiterFieldList, isContext)
 	}
 
 	if node.Type == "REGEX" && node.Regex == nil && node.DelimiterRegex == nil {
